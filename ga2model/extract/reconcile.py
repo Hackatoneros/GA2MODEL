@@ -14,6 +14,7 @@ from ga2model.config import AGREE_ABS_MM, AGREE_REL
 from ga2model.extract.candidates import Candidate
 from ga2model.extract.units import STANDARD_DN, normalize
 from ga2model.schema import (
+    HORIZONTAL_VESSEL,
     DocumentRef,
     Equipment,
     Finding,
@@ -45,6 +46,8 @@ DEFAULT_HEAD_KIND = "ellipsoidal_2_1"
 DEFAULT_EQUIPMENT_TYPE = "vertical_vessel"
 DEFAULT_SHELL_THICKNESS_MM = 12.0
 DEFAULT_SUPPORT_HEIGHT_MM = 2000.0
+DEFAULT_SADDLE_CLEARANCE_MM = 600.0  # base of the saddles to the bottom of the shell
+DEFAULT_SADDLE_SPACING_RATIO = 0.6  # of TL-TL: saddles about 0.2 L in from each tangent line
 DEFAULT_PROJECTION_OUTSIDE_MM = 200.0  # flange face beyond the shell outer surface
 HEAD_NOZZLE_OFFSET_RATIO = 0.5  # of the outer radius
 DEFAULT_CONFIDENCE = 0.2
@@ -152,11 +155,36 @@ def _fill(eq: Equipment, path: str, value: Value) -> None:
         set_value(eq, path, value)
 
 
-def _derive(eq: Equipment) -> None:
+def _derive_type(eq: Equipment) -> None:
+    """Saddles only carry horizontal vessels, so a read saddle support settles the type."""
+    if eq.support.kind.value == "saddles":
+        note = "saddle support"
+        _fill(eq, "equipment_type", _derived(HORIZONTAL_VESSEL, None, [eq.support.kind], note))
     _fill(eq, "equipment_type", _default(DEFAULT_EQUIPMENT_TYPE, None, "no type keyword found"))
+
+
+def _derive_support(eq: Equipment) -> None:
+    if not eq.horizontal:
+        _fill(eq, "support.height", _default(DEFAULT_SUPPORT_HEIGHT_MM, "mm", "not found"))
+        _fill(eq, "support.kind", _default("skirt", None, "not found"))
+        return
+    _fill(eq, "support.kind", _default("saddles", None, "horizontal vessel"))
+    diameter, thickness = eq.shell.inner_diameter.number, eq.shell.thickness.number
+    if diameter is not None and thickness is not None:
+        height = round(diameter / 2 + thickness + DEFAULT_SADDLE_CLEARANCE_MM, 1)
+        note = f"axis = OD/2 + {DEFAULT_SADDLE_CLEARANCE_MM:g}"
+        _fill(eq, "support.height", _default(height, "mm", note))
+    length = eq.shell.tangent_length.number
+    if length is not None:
+        spacing = round(length * DEFAULT_SADDLE_SPACING_RATIO, 1)
+        note = f"{DEFAULT_SADDLE_SPACING_RATIO} x TL-TL"
+        _fill(eq, "support.spacing", _default(spacing, "mm", note))
+
+
+def _derive(eq: Equipment) -> None:
+    _derive_type(eq)
     _fill(eq, "shell.thickness", _default(DEFAULT_SHELL_THICKNESS_MM, "mm", "not found"))
-    _fill(eq, "support.height", _default(DEFAULT_SUPPORT_HEIGHT_MM, "mm", "not found"))
-    _fill(eq, "support.kind", _default("skirt", None, "not found"))
+    _derive_support(eq)
     diameter = eq.shell.inner_diameter
     for position in ("top", "bottom"):
         _fill(eq, f"heads.{position}.kind", _default(DEFAULT_HEAD_KIND, None, "not found"))
@@ -171,10 +199,12 @@ def _derive(eq: Equipment) -> None:
 
 
 def _tangent_lines(eq: Equipment) -> tuple[float, float] | None:
-    support, length = eq.support.height.number, eq.shell.tangent_length.number
-    if support is None or length is None:
+    """Positions of the two tangent lines on the nozzle `elevation` axis (Z, or X if horizontal)."""
+    length = eq.shell.tangent_length.number
+    start = 0.0 if eq.horizontal else eq.support.height.number
+    if start is None or length is None:
         return None
-    return support, support + length
+    return start, start + length
 
 
 def _derive_nozzles(eq: Equipment) -> None:

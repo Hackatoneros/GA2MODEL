@@ -311,10 +311,11 @@ def write_hdm(path: Path) -> None:
     wb.save(path)
 
 
-def truth_equipment(rev: int) -> Equipment:
+def truth_equipment(rev: int, data: dict | None = None) -> Equipment:
+    """The truth of `rev` as an `Equipment` (`data` defaults to this vessel's truth)."""
     eq = Equipment(revision=f"rev{rev}")
     source = Source(document="(truth)", method="human")
-    for path, value in truth(rev).items():
+    for path, value in (data or truth(rev)).items():
         set_value(eq, path, Value(value=value, confidence=1.0, sources=[source]))
     for head in eq.heads:
         head.depth = Value(
