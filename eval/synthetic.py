@@ -5,6 +5,7 @@ Writes to `data/SYNTH-V101/` (gitignored, like the real data), following the TR 
   HDM_SYNTH-V101.xlsx                                 Spanish data sheet (not updated for rev2)
   SYNTH-V101.ifc                                      reference model built from the rev2 truth
   truth/truth_rev1.json, truth/truth_rev2.json        ground truth as {path: value}
+and `data/SYNTH-V102/GAD_SYNTH-V102_rev1.png`: the rev1 GA as a raster image only.
 
 Rev2 changes (as in the brief): skirt +150 mm (every elevation follows), N3 +200 mm in Z on top,
 operating weight +800 kg, N6 rating 300# -> 600#, new nozzle N8.
@@ -28,6 +29,8 @@ from ga2model.ifc import write_ifc
 from ga2model.schema import Equipment, Source, Value, set_value
 
 TAG = "SYNTH-V101"
+SCAN_TAG = "SYNTH-V102"  # same vessel, GA as a raster image only (tests the image path)
+SCAN_DPI = 200
 PAGE_W, PAGE_H = 1191, 842  # A3 landscape, pt
 SCALE = 0.055  # pt per mm
 BASE_Y = 790.0
@@ -285,6 +288,12 @@ def truth_equipment(rev: int) -> Equipment:
     return eq
 
 
+def write_scan(pdf: Path, png: Path) -> None:
+    """A raster copy of a GA (no text layer), as a scanned drawing or a photo would arrive."""
+    with pymupdf.open(pdf) as doc:
+        doc[0].get_pixmap(dpi=SCAN_DPI).save(png)
+
+
 def main() -> None:
     folder = DATA_DIR / TAG
     (folder / "truth").mkdir(parents=True, exist_ok=True)
@@ -294,7 +303,12 @@ def main() -> None:
     write_hdm(folder / f"HDM_{TAG}.xlsx")
     reference = truth_equipment(2)
     write_ifc(reference, build_parts(reference), folder / f"{TAG}.ifc")
-    print(f"synthetic equipment written to {folder}")
+    scan_folder = DATA_DIR / SCAN_TAG
+    (scan_folder / "truth").mkdir(parents=True, exist_ok=True)
+    write_scan(folder / f"GAD_{TAG}_rev1.pdf", scan_folder / f"GAD_{SCAN_TAG}_rev1.png")
+    scan_truth = truth(1) | {"tag": SCAN_TAG}
+    (scan_folder / "truth" / "truth_rev1.json").write_text(json.dumps(scan_truth, indent=2))
+    print(f"synthetic equipment written to {folder} and {scan_folder}")
 
 
 if __name__ == "__main__":
