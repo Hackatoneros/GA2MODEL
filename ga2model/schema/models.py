@@ -44,6 +44,13 @@ class Source(BaseModel):
     cell: str | None = None
     raw_text: str = ""
     method: Method
+    component: str | None = None
+    region_kind: str | None = None
+    reference: str | None = None
+    original_value: float | str | None = None
+    original_unit: str | None = None
+    view_bbox: BBox | None = None
+    endpoints: list[tuple[float, float]] = Field(default_factory=list)
 
 
 class Value(BaseModel):
@@ -67,16 +74,20 @@ class Shell(BaseModel):
     inner_diameter: Value = Field(default_factory=Value)
     thickness: Value = Field(default_factory=Value)
     tangent_length: Value = Field(default_factory=Value)
+    length_kind: Value = Field(default_factory=Value)
 
 
 class Head(BaseModel):
     position: Literal["top", "bottom"]
     kind: Value = Field(default_factory=Value)
     depth: Value = Field(default_factory=Value)
+    thickness: Value = Field(default_factory=Value)
 
 
 class Nozzle(BaseModel):
     mark: str
+    kind: Value = Field(default_factory=Value)
+    state: Value = Field(default_factory=Value)
     service: Value = Field(default_factory=Value)
     size_dn: Value = Field(default_factory=Value)
     rating: Value = Field(default_factory=Value)
@@ -106,6 +117,7 @@ class Weights(BaseModel):
     empty: Value = Field(default_factory=Value)
     operating: Value = Field(default_factory=Value)
     test: Value = Field(default_factory=Value)
+    full: Value = Field(default_factory=Value)
 
 
 class Finding(BaseModel):
