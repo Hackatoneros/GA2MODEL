@@ -3,23 +3,25 @@
     uv run python -m ga2model.pipeline --tag <TAG> [--rev rev1|rev2|all] [--reader rules]
     uv run python -m ga2model.pipeline --all
 
-Outputs go to `outputs/<TAG>/<rev>/` (equipment.json, model.ifc, review.json) and
+Outputs go to `outputs/<TAG>/<rev>/` (equipment.json, model.ifc, review.json, trace.jsonl) and
 `outputs/<TAG>/delta_<from>_<to>.{json,md}`. Earlier revisions are never overwritten.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from pathlib import Path
 
 from ga2model.config import DATA_DIR, OUTPUTS_DIR, VLM_URL
 from ga2model.delta import compare, page_text_diff, to_markdown
+from ga2model.extract.candidates import Candidate
 from ga2model.extract.ga import read_pages, tag_from_filename, tag_type_candidates
 from ga2model.extract.hdm import read_hdm
 from ga2model.extract.readers import local_vlm
-from ga2model.extract.reconcile import assemble
+from ga2model.extract.reconcile import assemble, trace
 from ga2model.extract.vesor import read_vesor
 from ga2model.geometry import build_parts
 from ga2model.ifc import validate_ifc, write_ifc
@@ -31,9 +33,13 @@ from ga2model.versioning import commit
 READERS = ("rules", "rules+local")
 EQUIPMENT_FILE = "equipment.json"
 IFC_FILE = "model.ifc"
+TRACE_FILE = "trace.jsonl"
 
 
-def extract_revision(docs: TagDocuments, revision: str, reader: str) -> Equipment:
+def extract_revision(
+    docs: TagDocuments, revision: str, reader: str, readings: list[Candidate] | None = None
+) -> Equipment:
+    """`readings`, when given, receives every candidate read, for the trace."""
     ga_path = docs.ga[revision]
     ga_pages = load_pages(ga_path)
     candidates = [
@@ -56,7 +62,10 @@ def extract_revision(docs: TagDocuments, revision: str, reader: str) -> Equipmen
             raise RuntimeError(f"no local model at {VLM_URL}: start llama-server or Ollama")
         extra = local_vlm.read_gaps(ga_pages, eq, model)
         if extra:
-            eq = assemble(docs.tag, revision, candidates + extra, documents)
+            candidates += extra
+            eq = assemble(docs.tag, revision, candidates, documents)
+    if readings is not None:
+        readings.extend(candidates)
     return eq
 
 
@@ -81,6 +90,11 @@ def publish(eq: Equipment, out_dir: Path, previous: Equipment | None = None) -> 
     return validate_ifc(ifc_path)
 
 
+def write_trace(records: list[dict], path: Path) -> None:
+    lines = (json.dumps(r, ensure_ascii=False, default=str) for r in records)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def load_equipment(out_dir: Path) -> Equipment:
     return Equipment.model_validate_json((out_dir / EQUIPMENT_FILE).read_text(encoding="utf-8"))
 
@@ -102,9 +116,11 @@ def run_tag(docs: TagDocuments, revisions: list[str], reader: str, out_root: Pat
     previous: Equipment | None = None
     for rev in revisions:
         start = time.perf_counter()
-        eq = extract_revision(docs, rev, reader)
+        readings: list[Candidate] = []
+        eq = extract_revision(docs, rev, reader, readings)
         issues = publish(eq, tag_dir / rev, previous)
         eq = load_equipment(tag_dir / rev)
+        write_trace(trace(eq, readings), tag_dir / rev / TRACE_FILE)
         elapsed = time.perf_counter() - start
         print(
             f"{docs.tag} {rev}: {len(eq.nozzles)} nozzles, {len(eq.findings)} findings, "
