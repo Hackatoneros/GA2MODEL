@@ -232,7 +232,9 @@ uv add <package>                                   # add a dependency (only when
    must be explained or fixed. Report with an evidence crop per value: `outputs/check/check.md`.
    To look at one equipment by eye: `uv run python -m eval.show --tag <TAG>` writes
    `outputs/show/<TAG>_<rev>/index.html` (GA with every value boxed where it was read, coloured by
-   confidence, next to front and top views of our IFC drawn to scale).
+   confidence, next to front and top views of our IFC drawn to scale). `--random` (or `--zooms N`)
+   adds random pieces of the GA, untouched vs annotated, with the numbers it did not use in grey;
+   the printed `--seed` brings back the same pieces after a change.
 6. New dependencies: say so in the commit / PR. Prefer light packages.
 7. No secrets, `.env`, API keys, dataset files, generated outputs or model weights in git.
 8. **Feature freeze: Fri 27 Nov, 08:00.** After that only `fix:` for the demo; `main` must always

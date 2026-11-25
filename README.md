@@ -74,6 +74,7 @@ uv run python -m eval.score                                   # outputs/eval/rep
 uv run python -m eval.check                                   # real TR drawings vs data/tr_truth: outputs/check/check.md
 uv run python -m eval.check --save-baseline                   # make this run the reference the next ones compare to
 uv run python -m eval.show --tag BF-C-0003                    # by eye: GA with every value boxed + our model's views
+uv run python -m eval.show --random                           # random TAG + 6 random zooms: drawing vs what was read
 uv run uvicorn viewer.app:app --port 8000                     # viewer + review queue at http://localhost:8000
 ```
 
