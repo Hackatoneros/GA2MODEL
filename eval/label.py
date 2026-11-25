@@ -25,18 +25,14 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill
 from openpyxl.worksheet.datavalidation import DataValidation
 
+from eval.health import NOZZLE_FIELDS, core_values
 from eval.sets import TR_DIR, truth_dir
 from ga2model.config import OUTPUTS_DIR
 from ga2model.ingest import TagDocuments, discover
 from ga2model.pipeline import EQUIPMENT_FILE, load_equipment
-from ga2model.schema import Equipment, Value
-from ga2model.schema.paths import iter_values
+from ga2model.schema import Value
 
 STATUSES = ("ok", "fix", "absent", "unsure")
-CORE_GROUPS = ("tag", "equipment_type", "shell.", "support.kind", "support.height", "design.")
-CORE_GROUPS += ("weights.",)
-HEAD_FIELDS = ("kind",)
-NOZZLE_FIELDS = ("size_dn", "rating", "facing", "service", "elevation", "orientation")
 NUMERIC_UNITS = {"mm", "deg", "kg", "barg", "degC", "DN"}
 COLUMNS = (
     "path",
@@ -56,22 +52,6 @@ STATUS_COL = COLUMNS.index("status") + 1
 HEADER_FILL = PatternFill("solid", fgColor="DDDDDD")
 LABEL_FILL = PatternFill("solid", fgColor="FFF2CC")
 META_KEYS = ("labelled_by", "checked_by", "nozzles_complete", "date")
-
-
-def is_core(path: str) -> bool:
-    parts = path.split(".")
-    if parts[0] == "heads":
-        return parts[-1] in HEAD_FIELDS
-    if parts[0] == "nozzles":
-        return parts[-1] in NOZZLE_FIELDS
-    return path.startswith(CORE_GROUPS)
-
-
-def core_values(eq: Equipment) -> dict[str, Value]:
-    values = {p: v for p, v in iter_values(eq) if is_core(p)}
-    for position in ("top", "bottom"):
-        values.setdefault(f"heads.{position}.kind", Value())
-    return values
 
 
 def label_path(docs: TagDocuments, rev: str, kind: str) -> Path:
