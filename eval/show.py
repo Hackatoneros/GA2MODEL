@@ -42,7 +42,8 @@ VIEW_PX = 900  # height of the model views
 MID_CONFIDENCE = 0.5
 GREEN, ORANGE, RED, BLUE = (0.1, 0.6, 0.1), (0.95, 0.55, 0.0), (0.85, 0.1, 0.1), (0.1, 0.3, 0.9)
 GREY = (0.5, 0.5, 0.5)
-ZOOM_PT = (320.0, 220.0)  # size of a random zoom on the page, in PDF points
+ZOOM_PT = (640.0, 440.0)  # size of a random zoom on the page, in PDF points
+THUMB_PX = 360  # width of the "where on the sheet" thumbnail
 ZOOM_PX = 900  # rendered width of a zoom
 DEFAULT_ZOOMS = 6
 HAS_DIGIT = re.compile(r"\d")
@@ -99,20 +100,37 @@ def _page_pngs(doc: pymupdf.Document, out: Path) -> list[str]:
     return names
 
 
+def _zoom_centres(pages, found: Found, unused: dict, n: int, rng: random.Random) -> list:
+    """Half around values that were read (are they right?), half around numbers that were not
+    (was something important missed?), so every zoom has something to judge."""
+    by_number = {p.number: p for p in pages}
+    read = [(by_number[n_], rect.x0 + rect.width / 2, rect.y0 + rect.height / 2, "read")
+            for n_, items in found.items() if n_ in by_number for _, _, rect in items]  # fmt: skip
+    missed = [(by_number[n_], t.cx, t.cy, "not used")
+              for n_, tokens in unused.items() if n_ in by_number for t in tokens]  # fmt: skip
+    half = n // 2
+    picks = rng.sample(read, min(half, len(read)))
+    picks += rng.sample(missed, min(n - len(picks), len(missed)))
+    return picks
+
+
 def _zooms(ga: Path, doc: pymupdf.Document, pages, found: Found, unused: dict, n: int,
            rng: random.Random, out: Path) -> list[dict]:  # fmt: skip
-    """Random pieces of the GA around numbers: untouched and annotated, with what is inside."""
-    numbers = [(p, t) for p in pages for t in p.tokens if HAS_DIGIT.search(t.text)]
+    """Random pieces of the GA: untouched and annotated, where on the sheet, and what is inside."""
     clean = pymupdf.open(ga)
     zooms = []
-    for i, (page, token) in enumerate(rng.sample(numbers, min(n, len(numbers)))):
+    for i, (page, cx, cy, why) in enumerate(_zoom_centres(pages, found, unused, n, rng)):
         w, h = ZOOM_PT
-        clip = pymupdf.Rect(token.cx - w / 2, token.cy - h / 2, token.cx + w / 2, token.cy + h / 2)
+        clip = pymupdf.Rect(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2)
         clip &= clean[page.number - 1].rect
         dpi = round(72 * ZOOM_PX / clip.width)
-        names = [f"zoom{i + 1}_drawing.png", f"zoom{i + 1}_read.png"]
+        names = [f"zoom{i + 1}_drawing.png", f"zoom{i + 1}_read.png", f"zoom{i + 1}_where.png"]
         clean[page.number - 1].get_pixmap(dpi=dpi, clip=clip).save(out / names[0])
         doc[page.number - 1].get_pixmap(dpi=dpi, clip=clip).save(out / names[1])
+        sheet = pymupdf.open(ga)  # a fresh copy: the red frame must not stay on the page
+        sheet[page.number - 1].draw_rect(clip, color=RED, width=max(4.0, clip.width / 40))
+        thumb_dpi = round(72 * THUMB_PX / sheet[page.number - 1].rect.width)
+        sheet[page.number - 1].get_pixmap(dpi=thumb_dpi).save(out / names[2])
         read = [
             (path, value)
             for path, value, rect in found.get(page.number, [])
@@ -120,13 +138,29 @@ def _zooms(ga: Path, doc: pymupdf.Document, pages, found: Found, unused: dict, n
         ]
         missed = [t.text for t in unused.get(page.number, []) if pymupdf.Point(t.cx, t.cy) in clip]
         zooms.append(
-            {"page": page.number, "images": names, "read": read, "missed": missed, "clip": clip}
-        )
+            {"page": page.number, "images": names, "read": read, "missed": missed,
+             "clip": clip, "why": why}
+        )  # fmt: skip
     return zooms
 
 
+HOW_TO_CHECK = """<div class='guide'><b>How to check each zoom</b><ol>
+<li><b>Where is it?</b> The small sheet on the left shows it framed in red. What is that part of
+the drawing: the main view, a section, a detail, the nozzle schedule, the design data table, a
+title or notes block?</li>
+<li><b>Is there equipment data in it?</b> The things the model needs: shell inside diameter,
+tangent-to-tangent length, head type, support (skirt, legs, saddles) and its height, nozzle mark
+with its size, elevation and orientation, design pressure / temperature / material, weights.</li>
+<li><b>Coloured box = it was read.</b> Check the value next to it against the drawing: right
+number, right field? (green = confident, orange / red = it will go to review).</li>
+<li><b>Grey dashed = not used.</b> Fine if it is not equipment data (part numbers, loads,
+detail dimensions, stiffening rings, table cells of other things). A <b>miss</b> if it is.</li>
+<li>Note each problem as: <i>zoom N - field - what the drawing says - what we read</i>.</li>
+</ol></div>"""
+
+
 def _zoom_html(zooms: list[dict]) -> str:
-    parts = []
+    parts = [HOW_TO_CHECK]
     for i, z in enumerate(zooms, start=1):
         read = "".join(
             f"<li><code>{html.escape(p)}</code> = {html.escape(str(v.value))} "
@@ -134,9 +168,11 @@ def _zoom_html(zooms: list[dict]) -> str:
             for p, v in z["read"]
         )
         missed = html.escape(", ".join(z["missed"])) or "none"
+        why = "around a value that was read" if z["why"] == "read" else "around a number not used"
         parts.append(
-            f"<h3>Zoom {i} (page {z['page']}, x {z['clip'].x0:.0f}-{z['clip'].x1:.0f}, "
-            f"y {z['clip'].y0:.0f}-{z['clip'].y1:.0f})</h3><div class='pair'>"
+            f"<h3>Zoom {i} <small>(page {z['page']}, {why})</small></h3><div class='pair'>"
+            f"<figure class='where'><img src='{z['images'][2]}'>"
+            f"<figcaption>Where on the sheet</figcaption></figure>"
             f"<figure><img src='{z['images'][0]}'><figcaption>Drawing</figcaption></figure>"
             f"<figure><img src='{z['images'][1]}'><figcaption>What was read</figcaption></figure>"
             f"</div><p><b>Read here:</b></p><ul>{read or '<li>nothing</li>'}</ul>"
@@ -254,7 +290,8 @@ def show(
 <style>body{{font-family:sans-serif;margin:16px}} img{{max-width:100%;border:1px solid #ccc}}
 table{{border-collapse:collapse;font-size:13px}} td{{border:1px solid #ddd;padding:3px 6px}}
 .ok td{{background:#eef8ee}} .review td{{background:#fff3e0}}
-.pair{{display:flex;gap:8px}} .pair figure{{margin:0;flex:1}}</style>
+.pair{{display:flex;gap:8px}} .pair figure{{margin:0;flex:3}} .pair figure.where{{flex:1}}
+.guide{{background:#f4f6fb;border:1px solid #ccd;padding:8px 12px;max-width:1100px}}</style>
 <h1>{tag} {revision} <small>reader: {reader}</small></h1>
 <p>Boxes on the drawing: <b style="color:green">green</b> confidence &ge; {REVIEW_THRESHOLD},
 <b style="color:orange">orange</b> &ge; {MID_CONFIDENCE}, <b style="color:red">red</b> below,
