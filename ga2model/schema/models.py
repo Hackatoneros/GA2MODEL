@@ -1,0 +1,147 @@
+"""JSON contract shared by every pipeline step.
+
+Every extracted quantity is a `Value`: value + unit + sources + confidence. A value without a
+source and a confidence is a bug.
+
+Conventions (to be checked against the reference IFCs once the TR dataset is available):
+- Lengths in mm, masses in kg, pressures in barg, temperatures in degC, angles in deg.
+- Origin on the vessel axis at the bottom of the support (base ring / grade), Z up.
+- Nozzle `elevation` is the Z of the nozzle axis (shell nozzles) or of the flange face
+  (head nozzles), measured from that origin. `projection` is the distance from the vessel axis to
+  the flange face (shell nozzles); `offset` the radial distance of a head nozzle from the axis.
+- Plan angle (`orientation`): 0 deg = plant North = +Y, growing clockwise seen from above.
+"""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+SCHEMA_VERSION = "0.1"
+
+Method = Literal["pdf_text", "ocr", "vector", "excel", "model", "derived", "default", "human"]
+ReviewState = Literal["draft", "approved", "corrected"]
+BBox = tuple[float, float, float, float]
+
+
+class Source(BaseModel):
+    """Where a value was read: document, page and region (PDF points) or Excel cell."""
+
+    document: str
+    page: int | None = None
+    bbox: BBox | None = None
+    cell: str | None = None
+    raw_text: str = ""
+    method: Method
+
+
+class Value(BaseModel):
+    value: float | str | None = None
+    unit: str | None = None
+    confidence: float = 0.0
+    sources: list[Source] = Field(default_factory=list)
+    checks: list[str] = Field(default_factory=list)
+    review: ReviewState = "draft"
+
+    @property
+    def number(self) -> float | None:
+        return self.value if isinstance(self.value, int | float) else None
+
+    @property
+    def known(self) -> bool:
+        return self.value is not None
+
+
+class Shell(BaseModel):
+    inner_diameter: Value = Field(default_factory=Value)
+    thickness: Value = Field(default_factory=Value)
+    tangent_length: Value = Field(default_factory=Value)
+
+
+class Head(BaseModel):
+    position: Literal["top", "bottom"]
+    kind: Value = Field(default_factory=Value)
+    depth: Value = Field(default_factory=Value)
+
+
+class Nozzle(BaseModel):
+    mark: str
+    service: Value = Field(default_factory=Value)
+    size_dn: Value = Field(default_factory=Value)
+    rating: Value = Field(default_factory=Value)
+    facing: Value = Field(default_factory=Value)
+    location: Value = Field(default_factory=Value)
+    elevation: Value = Field(default_factory=Value)
+    orientation: Value = Field(default_factory=Value)
+    projection: Value = Field(default_factory=Value)
+    offset: Value = Field(default_factory=Value)  # head nozzles: radial distance from the axis
+
+
+class Support(BaseModel):
+    kind: Value = Field(default_factory=Value)
+    height: Value = Field(default_factory=Value)
+
+
+class DesignData(BaseModel):
+    pressure: Value = Field(default_factory=Value)
+    temperature: Value = Field(default_factory=Value)
+    material: Value = Field(default_factory=Value)
+    code: Value = Field(default_factory=Value)
+    corrosion_allowance: Value = Field(default_factory=Value)
+
+
+class Weights(BaseModel):
+    empty: Value = Field(default_factory=Value)
+    operating: Value = Field(default_factory=Value)
+    test: Value = Field(default_factory=Value)
+
+
+class Finding(BaseModel):
+    """Something the engineer should look at: a conflict between sources or a failed check."""
+
+    path: str
+    severity: Literal["info", "warning", "conflict"]
+    message: str
+    sources: list[Source] = Field(default_factory=list)
+
+
+class DocumentRef(BaseModel):
+    kind: str
+    name: str
+    pages: int = 0
+
+
+class Equipment(BaseModel):
+    schema_version: str = SCHEMA_VERSION
+    tag: Value = Field(default_factory=Value)
+    revision: str = ""
+    equipment_type: Value = Field(default_factory=Value)
+    shell: Shell = Field(default_factory=Shell)
+    heads: list[Head] = Field(default_factory=list)
+    nozzles: list[Nozzle] = Field(default_factory=list)
+    support: Support = Field(default_factory=Support)
+    design: DesignData = Field(default_factory=DesignData)
+    weights: Weights = Field(default_factory=Weights)
+    findings: list[Finding] = Field(default_factory=list)
+    documents: list[DocumentRef] = Field(default_factory=list)
+    status: Literal["DRAFT", "APPROVED"] = "DRAFT"
+
+
+class Change(BaseModel):
+    path: str
+    kind: Literal["added", "removed", "modified"]
+    old: Value | None = None
+    new: Value | None = None
+    delta: float | None = None
+    unit: str | None = None
+    disciplines: list[str] = Field(default_factory=list)
+    summary: str = ""
+
+
+class Delta(BaseModel):
+    tag: str
+    from_revision: str
+    to_revision: str
+    changes: list[Change] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
