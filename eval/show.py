@@ -3,13 +3,19 @@
     uv run python -m eval.show --tag BF-C-0003                 # rules only, rev1
     uv run python -m eval.show --tag 80V01 --rev rev2
     uv run python -m eval.show --tag BW-C-0001 --reader rules+local
+    uv run python -m eval.show --tag BF-C-0003 --zooms 6           # 6 random zooms of the GA
+    uv run python -m eval.show --random                            # random TAG, random zooms
+    uv run python -m eval.show --tag BF-C-0003 --zooms 6 --seed 42 # the same zooms again
 
 Writes `outputs/show/<TAG>_<rev>/index.html` (open it in a browser):
 - the GA pages with each extracted value boxed on the spot it came from, coloured by confidence
   (green >= 0.8, orange >= 0.5, red below) and labelled with the field and value;
 - our IFC drawn as a front view (elevation) and a top view (plan), to compare shapes with the GA:
   proportions, nozzle positions, support type;
-- a table of every value with its confidence and the exact text it was read from.
+- a table of every value with its confidence and the exact text it was read from;
+- random zooms: the same piece of the GA untouched and annotated side by side, with the numbers
+  the extraction did NOT use boxed in grey (dashed), to spot what it missed. The seed is printed:
+  rerun with --seed to look at the same pieces after a change.
 The 3D model itself is `model.ifc` in the same folder: open it in any IFC viewer.
 """
 
@@ -17,6 +23,8 @@ from __future__ import annotations
 
 import argparse
 import html
+import random
+import re
 import sys
 from pathlib import Path
 
@@ -24,16 +32,21 @@ import pymupdf
 
 from ga2model.config import DATA_DIR, OUTPUTS_DIR, REVIEW_THRESHOLD
 from ga2model.ifc.mesh import tessellate
-from ga2model.ingest import discover
+from ga2model.ingest import Token, discover, load_pages
 from ga2model.pipeline import IFC_FILE, extract_revision, publish
-from ga2model.schema import Equipment, iter_values
+from ga2model.schema import Equipment, Value, iter_values
 
 OUT_DIR = OUTPUTS_DIR / "show"
 PAGE_WIDTH_PX = 2400  # rendered width of each GA page
 VIEW_PX = 900  # height of the model views
 MID_CONFIDENCE = 0.5
 GREEN, ORANGE, RED, BLUE = (0.1, 0.6, 0.1), (0.95, 0.55, 0.0), (0.85, 0.1, 0.1), (0.1, 0.3, 0.9)
-LABELLED = ("tag", "equipment_type", "shell.", "support.", "heads.")  # nozzles: boxes only
+GREY = (0.5, 0.5, 0.5)
+ZOOM_PT = (320.0, 220.0)  # size of a random zoom on the page, in PDF points
+ZOOM_PX = 900  # rendered width of a zoom
+DEFAULT_ZOOMS = 6
+HAS_DIGIT = re.compile(r"\d")
+Found = dict[int, list[tuple[str, Value, pymupdf.Rect]]]  # page number -> (field, value, box)
 CLASS_COLOURS = {"IfcPipeFitting": BLUE}
 OTHER_COLOUR = (0.6, 0.6, 0.65)  # shell, heads, support
 
@@ -44,15 +57,18 @@ def _colour(confidence: float) -> tuple[float, float, float]:
     return ORANGE if confidence >= MID_CONFIDENCE else RED
 
 
-def _annotated_pages(eq: Equipment, ga: Path, out: Path) -> list[str]:
-    """Box every value read from the GA on its page; return the PNG names."""
+def _annotate(eq: Equipment, ga: Path, pages) -> tuple[pymupdf.Document, Found, dict]:
+    """The GA with every value it gave boxed and labelled, and every number it did not use boxed
+    in grey; also returns where each value and each unused number is."""
     doc = pymupdf.open(ga)
+    found: Found = {}
     for path, value in iter_values(eq):
         source = value.sources[0] if value.known and value.sources else None
         if source is None or source.document != ga.name or not source.bbox or not source.page:
             continue
         page = doc[source.page - 1]
         rect = pymupdf.Rect(source.bbox) + (-2, -2, 2, 2)
+        found.setdefault(source.page, []).append((path, value, rect))
         nozzle = path.startswith("nozzles.")
         colour = BLUE if nozzle else _colour(value.confidence)
         page.draw_rect(rect, color=colour, width=1.5)
@@ -61,6 +77,19 @@ def _annotated_pages(eq: Equipment, ga: Path, out: Path) -> list[str]:
         label = path.split(".")[1] if nozzle else f"{path} = {value.value} ({value.confidence:.2f})"
         size = max(5.0, page.rect.width / 260)
         page.insert_text(rect.bl + (0, size + 1), label, fontsize=size, color=colour)
+    unused: dict[int, list[Token]] = {}
+    for ingested in pages:
+        boxes = [rect for _, _, rect in found.get(ingested.number, [])]
+        for token in ingested.tokens:
+            centre = pymupdf.Point(token.cx, token.cy)
+            if HAS_DIGIT.search(token.text) and not any(centre in box for box in boxes):
+                unused.setdefault(ingested.number, []).append(token)
+                rect = pymupdf.Rect(token.bbox) + (-1, -1, 1, 1)
+                doc[ingested.number - 1].draw_rect(rect, color=GREY, width=0.6, dashes="[2] 0")
+    return doc, found, unused
+
+
+def _page_pngs(doc: pymupdf.Document, out: Path) -> list[str]:
     names = []
     for page in doc:
         name = f"ga_p{page.number + 1}.png"
@@ -68,6 +97,52 @@ def _annotated_pages(eq: Equipment, ga: Path, out: Path) -> list[str]:
         page.get_pixmap(dpi=dpi).save(out / name)
         names.append(name)
     return names
+
+
+def _zooms(ga: Path, doc: pymupdf.Document, pages, found: Found, unused: dict, n: int,
+           rng: random.Random, out: Path) -> list[dict]:  # fmt: skip
+    """Random pieces of the GA around numbers: untouched and annotated, with what is inside."""
+    numbers = [(p, t) for p in pages for t in p.tokens if HAS_DIGIT.search(t.text)]
+    clean = pymupdf.open(ga)
+    zooms = []
+    for i, (page, token) in enumerate(rng.sample(numbers, min(n, len(numbers)))):
+        w, h = ZOOM_PT
+        clip = pymupdf.Rect(token.cx - w / 2, token.cy - h / 2, token.cx + w / 2, token.cy + h / 2)
+        clip &= clean[page.number - 1].rect
+        dpi = round(72 * ZOOM_PX / clip.width)
+        names = [f"zoom{i + 1}_drawing.png", f"zoom{i + 1}_read.png"]
+        clean[page.number - 1].get_pixmap(dpi=dpi, clip=clip).save(out / names[0])
+        doc[page.number - 1].get_pixmap(dpi=dpi, clip=clip).save(out / names[1])
+        read = [
+            (path, value)
+            for path, value, rect in found.get(page.number, [])
+            if rect.intersects(clip)
+        ]
+        missed = [t.text for t in unused.get(page.number, []) if pymupdf.Point(t.cx, t.cy) in clip]
+        zooms.append(
+            {"page": page.number, "images": names, "read": read, "missed": missed, "clip": clip}
+        )
+    return zooms
+
+
+def _zoom_html(zooms: list[dict]) -> str:
+    parts = []
+    for i, z in enumerate(zooms, start=1):
+        read = "".join(
+            f"<li><code>{html.escape(p)}</code> = {html.escape(str(v.value))} "
+            f"({v.confidence:.2f})</li>"
+            for p, v in z["read"]
+        )
+        missed = html.escape(", ".join(z["missed"])) or "none"
+        parts.append(
+            f"<h3>Zoom {i} (page {z['page']}, x {z['clip'].x0:.0f}-{z['clip'].x1:.0f}, "
+            f"y {z['clip'].y0:.0f}-{z['clip'].y1:.0f})</h3><div class='pair'>"
+            f"<figure><img src='{z['images'][0]}'><figcaption>Drawing</figcaption></figure>"
+            f"<figure><img src='{z['images'][1]}'><figcaption>What was read</figcaption></figure>"
+            f"</div><p><b>Read here:</b></p><ul>{read or '<li>nothing</li>'}</ul>"
+            f"<p><b>Numbers here not used (grey):</b> {missed}</p>"
+        )
+    return "".join(parts)
 
 
 def _convex_hull(points: list[tuple[float, float]]) -> list[tuple[float, float]]:
@@ -158,7 +233,9 @@ def _table(eq: Equipment) -> str:
     return "\n".join(rows)
 
 
-def show(tag: str, revision: str, data: Path, reader: str, out_root: Path) -> Path:
+def show(
+    tag: str, revision: str, data: Path, reader: str, out_root: Path, zooms: int, seed: int
+) -> Path:
     docs = discover(data).get(tag)
     if docs is None or revision not in docs.ga:
         raise SystemExit(f"{tag} {revision}: no GA found in {data}")
@@ -166,17 +243,25 @@ def show(tag: str, revision: str, data: Path, reader: str, out_root: Path) -> Pa
     out.mkdir(parents=True, exist_ok=True)
     eq = extract_revision(docs, revision, reader)
     issues = publish(eq, out)
-    pages = _annotated_pages(eq, docs.ga[revision], out)
+    ingested = load_pages(docs.ga[revision])
+    doc, found, unused = _annotate(eq, docs.ga[revision], ingested)
+    pages = _page_pngs(doc, out)
+    rng = random.Random(seed)
+    zoom_list = _zooms(docs.ga[revision], doc, ingested, found, unused, zooms, rng, out)
     views = _model_views(out / IFC_FILE, out) if (out / IFC_FILE).exists() else None
     model = f"<img src='{views}'>" if views else f"<p class='review'>No IFC: {issues}</p>"
     body = f"""<!doctype html><meta charset="utf-8"><title>{tag} {revision}</title>
 <style>body{{font-family:sans-serif;margin:16px}} img{{max-width:100%;border:1px solid #ccc}}
 table{{border-collapse:collapse;font-size:13px}} td{{border:1px solid #ddd;padding:3px 6px}}
-.ok td{{background:#eef8ee}} .review td{{background:#fff3e0}}</style>
+.ok td{{background:#eef8ee}} .review td{{background:#fff3e0}}
+.pair{{display:flex;gap:8px}} .pair figure{{margin:0;flex:1}}</style>
 <h1>{tag} {revision} <small>reader: {reader}</small></h1>
 <p>Boxes on the drawing: <b style="color:green">green</b> confidence &ge; {REVIEW_THRESHOLD},
 <b style="color:orange">orange</b> &ge; {MID_CONFIDENCE}, <b style="color:red">red</b> below,
-<b style="color:blue">blue</b> nozzles. 3D model: <code>{out / IFC_FILE}</code>.</p>
+<b style="color:blue">blue</b> nozzles, <b style="color:grey">grey dashed</b> numbers not used.
+3D model: <code>{out / IFC_FILE}</code>.</p>
+<h2>Random zooms <small>(seed {seed}: rerun with --seed {seed} to see the same pieces)</small></h2>
+{_zoom_html(zoom_list)}
 <h2>Our model (to scale)</h2>{model}
 <h2>Values</h2><table><tr><td><b>Field</b></td><td><b>Value</b></td><td><b>Conf.</b></td>
 <td><b>Read from</b></td><td><b>Method</b></td></tr>{_table(eq)}</table>
@@ -188,13 +273,23 @@ table{{border-collapse:collapse;font-size:13px}} td{{border:1px solid #ddd;paddi
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Show one equipment's extraction by eye")
-    parser.add_argument("--tag", required=True)
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--tag")
+    target.add_argument("--random", action="store_true", help="pick a random TAG")
     parser.add_argument("--rev", default="rev1")
     parser.add_argument("--data", type=Path, default=DATA_DIR / "tr")
     parser.add_argument("--reader", choices=("rules", "rules+local"), default="rules")
     parser.add_argument("--out", type=Path, default=OUT_DIR)
+    parser.add_argument("--zooms", type=int, default=DEFAULT_ZOOMS, help="random zooms of the GA")
+    parser.add_argument("--seed", type=int, help="repeat the same TAG choice and zooms")
     args = parser.parse_args(argv)
-    print(show(args.tag, args.rev, args.data, args.reader, args.out))
+    seed = args.seed if args.seed is not None else random.randrange(10_000)
+    tag = args.tag
+    if args.random:
+        tags = sorted(t for t, d in discover(args.data).items() if args.rev in d.ga)
+        tag = random.Random(seed).choice(tags)
+    print(f"{tag} {args.rev}, seed {seed}")
+    print(show(tag, args.rev, args.data, args.reader, args.out, args.zooms, seed))
     return 0
 
 
