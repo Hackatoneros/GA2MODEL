@@ -62,8 +62,11 @@ commit message to **"Pull request title"**, and leave "Automatically delete head
 (personal branches are reused).
 
 ## Run it
-Everything runs locally and offline by default: rules on the PDF text layer and vector lines, no API
-keys. A local vision model (Ollama) is an optional extra reader for what the rules miss.
+By default (`--reader auto`) the pipeline reads with rules on the PDF text layer and vector lines
+**plus** the vision model `databricks-claude-haiku-5-5` on the team's Databricks workspace, for the
+key fields and what the rules miss. The token comes from the Databricks CLI (`databricks auth login
+-p hack`, it lasts ~1 h); with no token or no network it says so and runs rules only. Force one with
+`--reader rules` (offline, free, deterministic) or `--reader rules+local`.
 
 ```bash
 uv run python -m eval.synthetic                               # synthetic sample in data/SYNTH-V101 (until the TR data is in data/)
@@ -78,8 +81,8 @@ uv run python -m eval.show --random                           # random TAG + 6 r
 uv run uvicorn viewer.app:app --port 8000                     # viewer + review queue at http://localhost:8000
 ```
 
-Optional local vision model (reads what the rules miss, and image-only GAs): any server with an
-OpenAI-compatible API. Tested with llama.cpp (CUDA build) + Qwen2.5-VL-7B Q4 on an 8 GB laptop GPU:
+Another vision model instead of Haiku (`GA2MODEL_VLM_URL`, `GA2MODEL_VLM_MODEL`, `GA2MODEL_VLM_KEY`): any
+server with an OpenAI-compatible API. Tested with llama.cpp (CUDA build) + Qwen2.5-VL-7B Q4 on an 8 GB laptop GPU:
 
 ```bash
 llama-server -m Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf --mmproj mmproj-Qwen2.5-VL-7B-Instruct-Q8_0.gguf -ngl 99 -c 8192 --port 8080
