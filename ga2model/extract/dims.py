@@ -2,7 +2,8 @@
 
 The drawing scale is fitted across all dimensions (value / line length). A dimension that agrees
 with the fitted scale gets a confidence bonus; an outlier (misread, "not to scale") a penalty.
-Tangent-line (TL) and base marks then say what each vertical dimension measures.
+Tangent-line (TL) and base marks then say what each dimension measures: on a vertical vessel the
+vertical dimensions (TL-TL, base-TL), on a horizontal one the horizontal TL-TL dimension.
 """
 
 from __future__ import annotations
@@ -71,16 +72,27 @@ def _line_for(token: Token, segments: list[Segment]) -> Segment | None:
     return best
 
 
+def _between_marks(segment: Segment, mark_x: list[float]) -> bool:
+    """A horizontal line running from one TL mark to another (by x position)."""
+    if not segment.horizontal:
+        return False
+    left, right = sorted((segment.x0, segment.x1))
+    start, end = _near(left, mark_x), _near(right, mark_x)
+    return start is not None and end is not None and start != end
+
+
 def find_dimensions(page: Page) -> list[Dimension]:
+    tangent_x = _mark_x(page, TANGENT_MARKS)
     dims = []
     for token in page.tokens:
         parsed = _dimension_value(token.text)
-        # Plain horizontal numbers are mostly table cells; only rotated dimension texts and
-        # diameter callouts are read as dimensions for now (horizontal vessels will need more).
-        if parsed is None or not (token.vertical or parsed[1] == "diameter"):
+        if parsed is None:
             continue
         segment = _line_for(token, page.segments)
-        if segment is not None:
+        if segment is None:
+            continue
+        # Plain horizontal numbers are mostly table cells: keep them only on a TL-to-TL line.
+        if token.vertical or parsed[1] == "diameter" or _between_marks(segment, tangent_x):
             dims.append(Dimension(token, parsed[0], segment, parsed[1]))
     return dims
 
@@ -100,14 +112,22 @@ def _mark_positions(page: Page, marks: tuple[str, ...]) -> list[float]:
     return [t.cy for t in page.tokens if not t.vertical and normalize(t.text) in marks]
 
 
+def _mark_x(page: Page, marks: tuple[str, ...]) -> list[float]:
+    return [t.cx for t in page.tokens if not t.vertical and normalize(t.text) in marks]
+
+
 def _near(value: float, positions: list[float]) -> float | None:
     hits = [p for p in positions if abs(p - value) <= MARK_TOL_PT]
     return min(hits, key=lambda p: abs(p - value)) if hits else None
 
 
-def _meaning(dim: Dimension, tangents: list[float], bases: list[float]) -> str | None:
+def _meaning(
+    dim: Dimension, tangents: list[float], bases: list[float], tangent_x: list[float]
+) -> str | None:
     if dim.kind == "diameter":
         return "shell.inner_diameter"
+    if _between_marks(dim.segment, tangent_x):
+        return "shell.tangent_length"
     if not dim.segment.vertical:
         return None
     top, bottom = dim.ends  # page y grows downwards: `bottom` is the lower end on paper
@@ -124,9 +144,10 @@ def dimension_candidates(page: Page) -> list[Candidate]:
     bonus = _scale_bonus(dims)
     tangents = _mark_positions(page, TANGENT_MARKS)
     bases = _mark_positions(page, BASE_MARKS)
+    tangent_x = _mark_x(page, TANGENT_MARKS)
     found = []
     for dim in dims:
-        path = _meaning(dim, tangents, bases)
+        path = _meaning(dim, tangents, bases, tangent_x)
         if path is None:
             continue
         source = Source(

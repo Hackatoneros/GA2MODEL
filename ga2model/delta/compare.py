@@ -122,7 +122,7 @@ def compare(old: Equipment, new: Equipment) -> Delta:
         from_revision=old.revision,
         to_revision=new.revision,
         changes=changes,
-        notes=_cascade_note(changes),
+        notes=[] if new.horizontal else _cascade_note(changes),  # horizontal: X, not Z
     )
 
 

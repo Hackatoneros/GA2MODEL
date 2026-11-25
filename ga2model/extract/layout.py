@@ -13,7 +13,14 @@ from ga2model.extract.units import (
     parse_pressure,
     parse_temperature,
 )
-from ga2model.extract.vocab import FIELDS, HEAD_KINDS, SUPPORT_KINDS, FieldSpec, keyword_match
+from ga2model.extract.vocab import (
+    EQUIPMENT_TYPES,
+    FIELDS,
+    HEAD_KINDS,
+    SUPPORT_KINDS,
+    FieldSpec,
+    keyword_match,
+)
 from ga2model.ingest import Page, Token, union_bbox
 from ga2model.schema import Source
 
@@ -76,6 +83,7 @@ PARSERS: dict[str, Callable[[str], float | str | None]] = {
     "text": lambda t: t.strip(" :") or None,
     "head_kind": _canonical(HEAD_KINDS),
     "support_kind": _canonical(SUPPORT_KINDS),
+    "equipment_type": _canonical(EQUIPMENT_TYPES),
 }
 UNITS = {
     "length": "mm",

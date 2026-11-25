@@ -146,7 +146,7 @@ class _Writer:
         profile = self.f.create_entity(
             "IfcArbitraryClosedProfileDef", ProfileType="AREA", OuterCurve=curve
         )
-        radial = (1.0, 0.0, 0.0)
+        radial = _perpendicular(solid.axis)
         position = self._placement3d(solid.base, _cross(radial, solid.axis), radial)
         axis = self.f.create_entity(
             "IfcAxis1Placement", Location=self.point((0, 0, 0)), Axis=self.direction((0, 1, 0))
