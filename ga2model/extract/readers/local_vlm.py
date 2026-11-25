@@ -63,6 +63,7 @@ FIELD_MARKERS = {
 ELEVATION_MARKS = ("EL", "ELEV", "COTA", "+")
 SPEC_BY_PATH = {spec.path: spec for spec in reversed(FIELDS)}
 FIELD_HINTS = {
+    "equipment_type": "equipment type: vertical vessel, horizontal vessel, column or tank",
     "shell.inner_diameter": "inside diameter of the shell (ID, Ø)",
     "shell.tangent_length": "length between tangent lines (TL-TL, T/T)",
     "shell.thickness": "shell plate thickness",
@@ -118,6 +119,20 @@ def served_model() -> str | None:
     if VLM_MODEL:
         return VLM_MODEL if VLM_MODEL in models else None
     return models[0] if models else None
+
+
+# Always asked, even when the rules found them: the model is a second, independent reading of
+# what the geometry stands on, so a confident rule mistake shows up as a conflict for review.
+KEY_FIELDS = (
+    "equipment_type",
+    "shell.inner_diameter",
+    "shell.tangent_length",
+    "shell.thickness",
+    "support.kind",
+    "support.height",
+    "heads.top.kind",
+    "heads.bottom.kind",
+)
 
 
 def gaps(eq: Equipment) -> list[str]:
@@ -380,7 +395,8 @@ def _read_answer(page: Page, tile: BBox, answer: dict) -> list[Candidate]:
 
 
 def read_gaps(pages: list[Page], eq: Equipment, model: str) -> list[Candidate]:
-    paths = gaps(eq)
+    """The model reads the key fields plus whatever the rules left missing or weak."""
+    paths = [*KEY_FIELDS, *(p for p in gaps(eq) if p not in KEY_FIELDS)]
     want_nozzles = not eq.nozzles
     if not paths and not want_nozzles:
         return []
