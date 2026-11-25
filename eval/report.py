@@ -188,7 +188,7 @@ def main(argv: list[str] | None = None) -> int:
         f"# Números para el jurado: {run.name}",
         "",
         f"Commit {meta['git_sha']}{' (con cambios sin commitear)' if meta['dirty'] else ''}, "
-        f"lector `{meta['reader']}`. Respuestas: `data/tr_truth/` (leídas de los planos por el "
+        f"lector `{meta['reader']}`. Respuestas: `eval/answers/` (leídas de los planos por el "
         "equipo, sin revisar por TR).",
         "",
         *geometry(report, outputs),

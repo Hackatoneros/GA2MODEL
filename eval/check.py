@@ -4,7 +4,7 @@
     uv run python -m eval.check --save-baseline      # make this run the reference to compare to
     uv run python -m eval.check --reader rules+local # with the vision model (GA2MODEL_VLM_* env)
 
-For every TAG with a hand-read answer key (`data/tr_truth/<TAG>/truth_<rev>.json`) it runs the
+For every TAG with a hand-read answer key (`eval/answers/<TAG>/truth_<rev>.json`) it runs the
 pipeline, scores each field (correct / wrong / missing) and saves the crop of the drawing the
 value came from, so the number can be checked against the drawing by eye. It also records basic
 ingest figures per drawing (words, segments, circles) and, against the saved baseline, lists
@@ -19,12 +19,13 @@ import sys
 from pathlib import Path
 
 from eval.score import score_attributes
+from eval.sets import ANSWERS_DIR
 from ga2model.config import DATA_DIR, OUTPUTS_DIR
 from ga2model.ingest import TagDocuments, discover, load_pages, render_evidence
 from ga2model.pipeline import extract_revision, publish
 from ga2model.schema import Equipment, get_value
 
-TRUTH_DIR = DATA_DIR / "tr_truth"
+TRUTH_DIR = ANSWERS_DIR
 OUT_DIR = OUTPUTS_DIR / "check"
 RESULTS_FILE = "results.json"
 BASELINE_FILE = "baseline.json"
@@ -149,7 +150,7 @@ def to_markdown(results: dict, before: dict | None) -> str:
         "# Ingest + extraction check",
         "",
         f"Reader: `{results['reader']}`. **{ok}/{len(fields)} fields correct**, {wrong} wrong, "
-        f"{len(fields) - ok - wrong} missing. Answer key: `data/tr_truth/` (hand-read).",
+        f"{len(fields) - ok - wrong} missing. Answer key: `eval/answers/` (hand-read).",
         "",
         "## Changes since the baseline",
         "",
