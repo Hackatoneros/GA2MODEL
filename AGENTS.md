@@ -53,8 +53,31 @@ outputs/      generated JSON / IFC / reports, NEVER committed
 ## Data
 The TR dataset is real engineering data (anonymised). It lives in `data/` on each laptop and is
 shared outside git. **Never commit it**, never upload it to public services, never paste it into
-issues or PRs. File names follow `GAD_<TAG>_rev1|rev2`, `HDM_<TAG>`, `VESOR_<TAG>`,
-`ESTRUCTURA_<TAG>`, `<TAG>.ifc` (reference model, only for 4 equipments).
+issues or PRs.
+
+**Get it** (Databricks CLI logged in with profile `hack`, see README): it is in the workspace folder,
+not in the Unity Catalog volume (that one is empty).
+```bash
+databricks workspace export-dir /Workspace/Shared/Dataset-tecnicasreunidas ./data/tr -p hack   # 41 files, ~126 MB
+uv run python -m ga2model.pipeline --all --data data/tr --out outputs/tr
+```
+
+**Layout** (`data/tr/LEEME.txt` has TR's own description):
+```
+mechanical/                 6 GA PDFs of pumps and compressors: BOMBA-GA1-Rev0.pdf, COMPRESOR-GA2-Rev0.pdf...
+                            (own naming, RevN = issue order: not picked up by the pipeline yet)
+vessels/SET-A/<TAG>/        7 vessels / columns / tank. Reference IFC only for
+                            BF-C-0001, BF-C-0003, BF-C-0008, BW-C-0001 (what the 35% geometry is scored on)
+vessels/SET-B/<TAG>/        3 vessels / tank (62T02, 80V01, 81V01), with VESOR; 62T02 also ESTRUCTURA
+```
+File names: `GAD_<TAG>_rev1|rev2.pdf`, `HDM_<TAG>.pdf`, `VESOR_<TAG>.pdf`, `ESTRUCTURA_<TAG>.pdf`,
+`<TAG>.ifc`. Things that differ from what one would expect:
+- **Every HDM is a PDF**, never Excel. BP-T-710 has one HDM per revision (`HDM_BP-T-710_rev1|rev2`).
+- Not every TAG has every document: no VESOR in SET-A, no HDM for BF-C-0001 / BF-C-0008 /
+  BW-C-0001, only rev1 for BU-V-110.
+- Almost all PDFs are vector with a text layer. Exceptions that need the vision model: the GA of
+  BP-T-710 (text drawn as lines) and the VESOR of 62T02 (no text).
+- 80V01 and 81V01 are horizontal vessels on saddles.
 
 ## Branches: one personal branch, not one per feature
 Each person (and their agent) works on **one long-lived branch named after them**
