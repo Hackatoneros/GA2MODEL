@@ -173,7 +173,9 @@ def render_png(path: Path, number: int, clip: BBox | None = None, dpi: int = REN
 
 def render_evidence(path: Path, number: int, bbox: BBox, pad: float = 40, dpi: int = 200) -> bytes:
     """Crop around `bbox` with the region outlined: what the reviewer sees as evidence."""
-    with pymupdf.open(path) as doc:
+    with pymupdf.open(path) as source:
+        # Images (scans, photos) cannot be drawn on: work on an in-memory PDF copy instead.
+        doc = source if source.is_pdf else pymupdf.open("pdf", source.convert_to_pdf())
         page = doc[number - 1]
         target = pymupdf.Rect(bbox)
         shape = page.new_shape()
