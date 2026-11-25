@@ -21,6 +21,7 @@ from ga2model.ingest import Page, Token
 MIN_SHELL_ID_MM = 300.0
 MIN_TANGENT_MM = 500.0
 MAX_SHELL_THICKNESS_MM = 200.0
+MAX_SHELL_ID_MM = 100000.0
 NEAR_LABEL_HEIGHTS = 3.0  # a dimension number this many text heights above/below its label
 
 NUM = r"(\d[\d.,]*)"
@@ -31,6 +32,7 @@ TL_LABEL = re.compile(
     r"|BETWEEN TANGENTS|ENTRE TANGENTES|TANGENT LENGTH|LONGITUD ENTRE TANGENTES"
 )
 ID_PATTERNS = (
+    re.compile(rf"\bINT\.?\s*TK\.?\s*[ØO]?\s*{NUM}"),
     # `4700 X 14100 (I.D. X TL-TL)`: both values; the diameter is group 1.
     re.compile(rf"{NUM}\s*X\s*{NUM}\s*\(\s*I\.?\s?D\.?\s*X\s*{_TL}\s*-\s*{_TL}\s*\)"),
     # `ID Ø1900 x 8mm`, `D.I. / I.D. Ø 4150`, `INT.ø 4150`, `ID. 4700`
@@ -138,7 +140,7 @@ def main_dimensions(page: Page) -> list[Candidate]:
                 match = re.fullmatch(rf"(?:{_ID_WORD}\s*)?[ØO]\s*{NUM}", text)
                 if match:
                     diameter = to_float(match.group(1))
-            if diameter is not None and diameter < MIN_SHELL_ID_MM:
+            if diameter is not None and not MIN_SHELL_ID_MM <= diameter <= MAX_SHELL_ID_MM:
                 diameter = None
             if owner not in {None, "shell", "head"}:
                 diameter = None

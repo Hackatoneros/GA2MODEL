@@ -8,6 +8,7 @@ from pathlib import Path
 from ga2model.config import TAG_TYPE_CODES
 from ga2model.extract.candidates import Candidate
 from ga2model.extract.dims import dimension_candidates
+from ga2model.extract.frames import frame_candidates
 from ga2model.extract.layout import labelled_values
 from ga2model.extract.main_dims import main_dimensions
 from ga2model.extract.nozzle_positions import nozzle_positions
@@ -72,12 +73,20 @@ def _keyword_candidates(page: Page) -> list[Candidate]:
 def read_page(page: Page) -> list[Candidate]:
     if not page.has_text:
         return []
+    schedule = nozzle_table(page)
+    marks = {c.path.split(".")[1] for c in schedule}
+    positions = [
+        c
+        for c in nozzle_positions(page, marks or None)
+        if not marks or c.path.split(".")[1] in marks
+    ]
     return (
         labelled_values(page)
         + main_dimensions(page)
-        + nozzle_table(page)
-        + nozzle_positions(page)
+        + schedule
+        + positions
         + dimension_candidates(page)
+        + frame_candidates(page)
         + _keyword_candidates(page)
     )
 

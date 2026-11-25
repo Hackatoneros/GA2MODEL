@@ -9,6 +9,7 @@ land in the human review queue instead of being guessed silently.
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import replace
 
 from ga2model.config import AGREE_ABS_MM, AGREE_REL
 from ga2model.extract.candidates import Candidate
@@ -27,7 +28,6 @@ from ga2model.schema import (
 
 CONFLICT_PENALTY = 0.5  # confidence *= 1 - penalty * rival strength
 CHECK_FAIL_FACTOR = 0.7
-CHECK_PASS_GAIN = 0.2  # fraction of the remaining doubt removed by a passed check
 DERIVED_FACTOR = 0.95
 
 # Documents trusted first when they disagree: design data lives in the HDM, everything that a
@@ -88,6 +88,21 @@ def _preferred(path: str, cluster: list[Candidate]) -> bool:
     return any(c.doc_kind == wanted for c in cluster)
 
 
+def _context_rank(path: str, cluster: list[Candidate]) -> int:
+    owners = {c.source.component for c in cluster}
+    if path.startswith("shell."):
+        return 2 if "shell" in owners else 1 if "head" in owners else 0
+    if path.startswith("support."):
+        return 2 if owners & {"support", "skirt", "legs", "saddles", "foundation"} else 0
+    if path.startswith("heads."):
+        return 2 if owners & {"head", "top_head", "bottom_head"} else 0
+    if path == "equipment_type":
+        return 2 if "saddles" in owners else 0
+    if path.startswith("nozzles."):
+        return 2 if "nozzle" in owners else 1
+    return 0
+
+
 def _sources(cluster: list[Candidate]) -> list[Source]:
     seen, out = set(), []
     for cand in sorted(cluster, key=lambda c: -c.score):
@@ -105,7 +120,10 @@ def _describe(cluster: list[Candidate]) -> str:
 
 
 def resolve(path: str, cands: list[Candidate]) -> tuple[Value, Finding | None]:
-    clusters = sorted(_clusters(cands), key=lambda cl: (_preferred(path, cl), _strength(cl)))
+    clusters = sorted(
+        _clusters(cands),
+        key=lambda cl: (_context_rank(path, cl), _preferred(path, cl), _strength(cl)),
+    )
     clusters.reverse()
     best = clusters[0]
     confidence = _strength(best)
@@ -114,7 +132,8 @@ def resolve(path: str, cands: list[Candidate]) -> tuple[Value, Finding | None]:
     finding = None
     if len(clusters) > 1:
         rival = clusters[1]
-        confidence *= 1 - CONFLICT_PENALTY * _strength(rival)
+        if _context_rank(path, rival) == _context_rank(path, best):
+            confidence *= 1 - CONFLICT_PENALTY * _strength(rival)
         checks.append(f"conflict: {_describe(rival)}")
         finding = Finding(
             path=path,
@@ -159,7 +178,8 @@ def _derive_type(eq: Equipment) -> None:
     """Saddles only carry horizontal vessels, so a read saddle support settles the type."""
     if eq.support.kind.value == "saddles":
         note = "saddle support"
-        _fill(eq, "equipment_type", _derived(HORIZONTAL_VESSEL, None, [eq.support.kind], note))
+        if eq.equipment_type.review == "draft" and eq.equipment_type.value != HORIZONTAL_VESSEL:
+            eq.equipment_type = _derived(HORIZONTAL_VESSEL, None, [eq.support.kind], note)
     _fill(eq, "equipment_type", _default(DEFAULT_EQUIPMENT_TYPE, None, "no type keyword found"))
 
 
@@ -215,6 +235,19 @@ def _derive_nozzles(eq: Equipment) -> None:
     head_nozzles = {"top_head": 0, "bottom_head": 0}
     for nozzle in eq.nozzles:
         base = f"nozzles.{nozzle.mark}"
+        if nozzle.state.value == "deleted":
+            for field_name in type(nozzle).model_fields:
+                if field_name not in {"mark", "state", "kind"}:
+                    setattr(nozzle, field_name, Value())
+            continue
+        if nozzle.kind.value == "surface_sensor":
+            continue
+        if nozzle.state.value == "hold":
+            for field_name in type(nozzle).model_fields:
+                value = getattr(nozzle, field_name)
+                if isinstance(value, Value) and value.review == "draft":
+                    value.confidence = min(value.confidence, 0.6)
+        _normalize_elevation(eq, nozzle.elevation)
         elevation = nozzle.elevation.number
         if not nozzle.location.known:
             if tls and elevation is not None:
@@ -243,10 +276,37 @@ def _derive_nozzles(eq: Equipment) -> None:
     eq.nozzles.sort(key=lambda n: (len(n.mark), n.mark))
 
 
+def _normalize_elevation(eq: Equipment, value: Value) -> None:
+    if not value.known or value.review != "draft" or not value.sources:
+        return
+    source = value.sources[0]
+    if source.reference not in {"tangent", "bottom_tangent", "top_tangent"}:
+        return
+    printed = source.original_value if source.original_value is not None else value.number
+    if not isinstance(printed, int | float):
+        return
+    offset = 0.0 if eq.horizontal else eq.support.height.number
+    if offset is None:
+        value.confidence = min(value.confidence, DEFAULT_CONFIDENCE)
+        return
+    if source.reference == "top_tangent":
+        offset += eq.shell.tangent_length.number or 0.0
+    for evidence in value.sources:
+        if evidence.reference == source.reference and evidence.original_value is None:
+            evidence.original_value = printed
+            evidence.original_unit = value.unit
+    value.value = printed + offset
+    value.checks = [
+        check for check in value.checks if not check.startswith("reference conversion:")
+    ]
+    value.checks.append(
+        f"reference conversion: {source.reference} -> canonical, offset {offset:g} mm"
+    )
+
+
 def _check(eq: Equipment, value: Value, path: str, ok: bool, name: str, message: str) -> None:
     if ok:
         value.checks.append(f"ok: {name}")
-        value.confidence = round(value.confidence + (1 - value.confidence) * CHECK_PASS_GAIN, 3)
         return
     value.checks.append(f"fail: {name}")
     value.confidence = round(value.confidence * CHECK_FAIL_FACTOR, 3)
@@ -291,11 +351,41 @@ def assemble(
     tag: str, revision: str, candidates: list[Candidate], documents: list[DocumentRef]
 ) -> Equipment:
     eq = Equipment(revision=revision, documents=documents)
+    inventory = {
+        c.path.split(".")[1]
+        for c in candidates
+        if c.path.startswith("nozzles.") and c.path.endswith(".state")
+    }
     by_path: dict[str, list[Candidate]] = defaultdict(list)
     for cand in candidates:
+        if (
+            cand.path.startswith("nozzles.")
+            and inventory
+            and cand.path.split(".")[1] not in inventory
+        ):
+            continue
         by_path[cand.path].append(cand)
-    for path in sorted(by_path):
+    for path in sorted(p for p in by_path if not p.startswith("nozzles.")):
         value, finding = resolve(path, by_path[path])
+        set_value(eq, path, value)
+        if finding:
+            eq.findings.append(finding)
+    _derive_type(eq)
+    _derive_support(eq)
+    for path in sorted(p for p in by_path if p.startswith("nozzles.")):
+        readings = by_path[path]
+        if path.endswith(".elevation"):
+            converted = []
+            for candidate in readings:
+                value = Value(
+                    value=candidate.value,
+                    unit=candidate.unit,
+                    sources=[candidate.source.model_copy(deep=True)],
+                )
+                _normalize_elevation(eq, value)
+                converted.append(replace(candidate, value=value.value, source=value.sources[0]))
+            readings = converted
+        value, finding = resolve(path, readings)
         set_value(eq, path, value)
         if finding:
             eq.findings.append(finding)

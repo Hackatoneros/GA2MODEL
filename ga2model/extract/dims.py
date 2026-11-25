@@ -86,6 +86,9 @@ def _line_for(token: Token, vertical: _Lines, horizontal: _Lines) -> Segment | N
     offset, along = (token.cx, token.cy) if token.vertical else (token.cy, token.cx)
     best, best_key = None, (SEARCH_PT, -1)
     for order, seg in (vertical if token.vertical else horizontal).near(offset):
+        text_length = token.height if token.vertical else token.bbox[2] - token.bbox[0]
+        if seg.length < 2 * text_length:
+            continue
         start, end = (seg.y0, seg.y1) if token.vertical else (seg.x0, seg.x1)
         dist = abs((seg.x0 if token.vertical else seg.y0) - offset)
         spans = min(start, end) <= along <= max(start, end)
@@ -103,7 +106,7 @@ def _between_marks(segment: Segment, mark_x: list[float]) -> bool:
     return start is not None and end is not None and start != end
 
 
-def find_dimensions(page: Page) -> list[Dimension]:
+def find_dimensions(page: Page, *, all_axes: bool = False) -> list[Dimension]:
     tangent_x = _mark_x(page, TANGENT_MARKS)
     vertical, horizontal = _dimension_lines(page.segments)
     dims = []
@@ -115,7 +118,12 @@ def find_dimensions(page: Page) -> list[Dimension]:
         if segment is None:
             continue
         # Plain horizontal numbers are mostly table cells: keep them only on a TL-to-TL line.
-        if token.vertical or parsed[1] == "diameter" or _between_marks(segment, tangent_x):
+        if (
+            all_axes
+            or token.vertical
+            or parsed[1] == "diameter"
+            or _between_marks(segment, tangent_x)
+        ):
             dims.append(Dimension(token, parsed[0], segment, parsed[1]))
     return dims
 

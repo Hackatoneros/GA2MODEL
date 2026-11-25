@@ -15,10 +15,11 @@ import re
 from statistics import median
 
 from ga2model.extract.candidates import Candidate
-from ga2model.extract.layout import phrases, rows, text_of
+from ga2model.extract.context import DrawingContext
+from ga2model.extract.layout import phrases, text_of
 from ga2model.extract.units import normalize, to_float
 from ga2model.extract.vocab import marks_of
-from ga2model.ingest import Page, Token
+from ga2model.ingest import Page, Token, union_bbox
 from ga2model.schema import Source
 
 MIN_CHAIN = 4  # numbers in an ordinate chain
@@ -30,6 +31,7 @@ FIT_TOL_ABS_MM = 30.0
 ON_LINE_BONUS = 0.08
 OFF_LINE_PENALTY = -0.3
 CALLOUT_REACH = 4.0  # a callout names the nearest mark within this many text heights
+CALLOUT_VERTICAL_REACH = 6.0
 
 PLAIN_NUMBER = re.compile(r"\d[\d.,]*")
 # `EL.+ 2879` / `EL.- 410`, or `+30700 TO T.L.` / `-1400 A LA T.L.`
@@ -41,17 +43,28 @@ CALLOUT = re.compile(
 
 def _source(page: Page, token: Token, raw: str) -> Source:
     return Source(
-        document=page.document, page=page.number, bbox=token.bbox, raw_text=raw, method="vector"
+        document=page.document,
+        page=page.number,
+        bbox=token.bbox,
+        raw_text=raw,
+        method="ocr" if token.method == "ocr" else "vector",
+        component="nozzle",
+        region_kind="drawing",
+        reference="tangent",
     )
 
 
-def _mark_tokens(page: Page) -> list[tuple[str, Token]]:
+def _mark_tokens(page: Page, allowed_marks: set[str] | None = None) -> list[tuple[str, Token]]:
     out = []
+    context = DrawingContext(page)
     for token in page.tokens:
         if token.vertical:
             continue
         marks = marks_of(normalize(token.text))
-        if len(marks) == 1:
+        region = context.region([token])
+        if region and region.kind in {"nozzle_schedule", "loads", "materials", "accessories"}:
+            continue
+        if len(marks) == 1 and (allowed_marks is None or marks[0] in allowed_marks):
             out.append((marks[0], token))
     return out
 
@@ -99,7 +112,8 @@ def _chain_candidates(page: Page, marks: list[tuple[str, Token]]) -> list[Candid
             near = [
                 (abs(m.cy - number.cy), mark, m)
                 for mark, m in marks
-                if abs(m.cx - number.cx) <= ALIGN_PT and abs(m.cy - number.cy) <= MARK_REACH_PT
+                if abs(m.cx - number.cx) <= max(ALIGN_PT, 1.5 * m.text_height)
+                and abs(m.cy - number.cy) <= MARK_REACH_PT
             ]
             if not near:
                 continue
@@ -126,48 +140,100 @@ def _callout_value(text: str) -> float | None:
     return -value if sign == "-" else value
 
 
-def _callout_mark(phrase: list[Token], marks: list[tuple[str, Token]]) -> str | None:
-    """The mark a callout names: one inside the callout itself, else the nearest one on the
-    same text line within CALLOUT_REACH heights of either end of the callout."""
-    inside = [mark for mark, m in marks if m in phrase]
-    if inside:
-        return inside[0]
-    height = max(t.height for t in phrase)
-    x0, x1, cy = phrase[0].bbox[0], phrase[-1].bbox[2], phrase[0].cy
-    near = [
-        (min(abs(m.bbox[2] - x0), abs(m.bbox[0] - x1)), mark)
-        for mark, m in marks
-        if abs(m.cy - cy) <= height / 2
+def _mark_groups(marks: list[tuple[str, Token]]) -> list[list[tuple[str, Token]]]:
+    groups = [[mark] for mark in marks]
+    changed = True
+    while changed:
+        changed = False
+        for i, group in enumerate(groups):
+            for j in range(i + 1, len(groups)):
+                if any(
+                    abs(a.cx - b.cx) <= 3 * max(a.text_height, b.text_height)
+                    and abs(a.cy - b.cy) <= 2.5 * max(a.text_height, b.text_height)
+                    for _, a in group
+                    for _, b in groups[j]
+                ):
+                    group.extend(groups.pop(j))
+                    changed = True
+                    break
+            if changed:
+                break
+    return groups
+
+
+def _callout_marks(
+    phrase: list[Token], groups: list[list[tuple[str, Token]]]
+) -> tuple[list[tuple[str, Token]], float]:
+    height = max(t.text_height for t in phrase)
+    phrase_box = union_bbox([t.bbox for t in phrase])
+    x0, y0, x1, y1 = phrase_box
+    near = []
+    for group in groups:
+        if any(t in phrase for _, t in group):
+            return group, 0.0
+        box = union_bbox([t.bbox for _, t in group])
+        horizontal = max(0, box[0] - x1, x0 - box[2])
+        vertical = max(0, box[1] - y1, y0 - box[3])
+        if horizontal <= CALLOUT_REACH * height and vertical <= CALLOUT_VERTICAL_REACH * height:
+            near.append(((vertical + horizontal * 0.5) / height, group))
+    if not near:
+        return [], 0.0
+    distance, group = min(near, key=lambda item: item[0])
+    return group, -0.2 if distance > 3 else 0.0
+
+
+def _tangent_zero(context: DrawingContext) -> bool:
+    tangents = [
+        t for t in context.page.tokens if re.search(r"T\.?L\.?|L\.?T\.?", normalize(t.text))
     ]
-    near = [n for n in near if n[0] <= CALLOUT_REACH * height]
-    return min(near)[1] if near else None
+    for run in context.runs:
+        text = normalize(text_of(run))
+        if not re.search(r"EL\.?\s*[±+]?\s*0(?:[.,]0+)?\b", text):
+            continue
+        box = union_bbox([t.bbox for t in run])
+        height = max(t.text_height for t in run)
+        if any(
+            max(0, t.bbox[0] - box[2], box[0] - t.bbox[2]) < 4 * height
+            and max(0, t.bbox[1] - box[3], box[1] - t.bbox[3]) < 4 * height
+            for t in tangents
+        ):
+            return True
+    return False
 
 
 def _callout_candidates(page: Page, marks: list[tuple[str, Token]]) -> list[Candidate]:
     found = []
-    for row in rows(page.tokens):
+    groups = _mark_groups(marks)
+    context = DrawingContext(page)
+    tangent_zero = _tangent_zero(context)
+    for row in context.rows:
         for phrase in phrases(row):
             raw = text_of(phrase)
             value = _callout_value(normalize(raw))
             if value is None:
                 continue
-            mark = _callout_mark(phrase, marks)
-            if mark is None:
+            group, bonus = _callout_marks(phrase, groups)
+            if not group:
                 continue
-            anchor = phrase[0]
-            source = Source(
-                document=page.document,
-                page=page.number,
-                bbox=anchor.bbox,
-                raw_text=raw,
-                method="pdf_text",
+            reference = (
+                "tangent" if tangent_zero or re.search(r"TO|FROM|A LA", normalize(raw)) else None
             )
-            found.append(Candidate(f"nozzles.{mark}.elevation", value, "mm", source, "label"))
+            evidence = [*phrase, *(token for _, token in group)]
+            source = context.source(
+                evidence,
+                component="nozzle",
+                reference=reference,
+                raw_text=f"{' / '.join(mark for mark, _ in group)}: {raw}",
+            )
+            for mark, _ in group:
+                found.append(
+                    Candidate(f"nozzles.{mark}.elevation", value, "mm", source, "label", bonus)
+                )
     return found
 
 
-def nozzle_positions(page: Page) -> list[Candidate]:
-    marks = _mark_tokens(page)
+def nozzle_positions(page: Page, allowed_marks: set[str] | None = None) -> list[Candidate]:
+    marks = _mark_tokens(page, allowed_marks)
     if not marks:
         return []
     return _chain_candidates(page, marks) + _callout_candidates(page, marks)
