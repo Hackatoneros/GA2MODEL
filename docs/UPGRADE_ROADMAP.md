@@ -10,22 +10,9 @@ Every upgrade below has a **Why** line: the problem it solves in *our* pipeline 
 
 ---
 
-## Coordination: what the `guillermo` branch already covers (checked 2026-11-25, not yet in main)
+## Note on the `guillermo` branch (checked 2026-11-25, not yet in main)
 
-The `guillermo` branch (10 commits ahead of main, last one `c540e02`) already works on the vision model, grounding and references. **Before you take an item below, check this table, and talk to Guillermo about anything in his area.**
-
-| Roadmap item | Status on `guillermo` | What is still open |
-|---|---|---|
-| F4/F5 reference IFCs | TR says **BF-C-0003 is the only reference that models the equipment** (≈1,900 proxies, 44,215 × 8,829 mm, consistent with the GA). BF-C-0001/0008 and BW-C-0001 are steel structure only, with no shell, heads or nozzles (AGENTS.md on his branch). Hand-read truth for 6 rev1 GAs exists **outside git** in `data/tr_truth/` (not from TR, still to be verified). | The geometry eval (§6.3) should target **BF-C-0003** and match the shell by geometry (the big cylinder along the axis), not by name. Reuse `data/tr_truth/` for §5.1 and §6.3. |
-| F7 / §2.4 equipment type | `tag_type_candidates`: the TAG letter code gives the type (C → column, T → tank; V left out), with base score 0.75 | Saddles → horizontal, and the L/D ratio for V-tags and pumps/compressors |
-| §4.2 grounding | Grounding now has to fall **inside the tile**, and a number needs one of its field's markers (I.D, TL, SKIRT…) nearby. Elevation-like numbers are rejected | Ask the model for a `bbox_2d` per value (a tighter check than the whole tile) |
-| §4.3 second reading | `KEY_FIELDS`: the model always re-reads type, ID, TL-TL, thickness, support and heads, so a confident rule mistake shows up as a conflict | Use agreement as a calibrated feature (§5) |
-| §4.5 truncation | `MAX_ANSWER_TOKENS` = 4096 | Separate nozzle request for very large schedules |
-| §4 serving | Calls vision models served in **Databricks** (Bearer token, retries, schema in the prompt for servers that reject JSON-schema mode, including newer Claude models) | Model choice per §4 table, benchmarked on BP-T-710 / 62T02 |
-| §5 calibration | `model_ungrounded` raised 0.35 → **0.55**, measured as 100% right on 241 fields, but **239 of them synthetic and 2 real** | Exactly the synthetic-optimism risk in §5: refit with the real `data/tr_truth/` rows, using leave-one-vessel-out validation |
-| Performance | Faster lookup of dimension lines near each number; segment length cached | — |
-
-**Not touched on `guillermo`, still open:** F1–F3 (datum and nozzle location frame), F6 (delta), §1 OCR fallback, §3 scale per view and cross-view checks, §6.2 head and lug fixes, §6.3 eval metrics, §7 delta upgrades, §8.
+The proposals below are ours and stay as written. Where the `guillermo` branch (10 commits ahead of main, last one `c540e02`) already has something similar or relevant, a comment marked 🔀 says what it does. Talk to Guillermo before working on an item that has one.
 
 ---
 
@@ -38,10 +25,14 @@ The audit and research found these defects. Fixing them is worth more than any m
 | F1 | **The nozzle location frame is wrong.** The bottom tangent line is placed at `support.height`, which defaults to 2000 mm. But nozzle elevations are relative to the drawing datum, usually the TL. So "+500 TO T.L." is checked against [2000, 2000+L] and gets classed `bottom_head`. | [reconcile.py:201-207](../ga2model/extract/reconcile.py#L201-L207) | Classify in the **BTL frame**: z_TL = v (datum BTL), v+L (TTL), v−support (base). `0 ≤ z_TL ≤ L` means shell. Convert to the schema datum only at IFC time. | A misclassified nozzle gets placed on the wrong part, or dropped when its shell elevation is unknown (model.py:296). That hits the nozzle-position geometry score (35%) and the attribute score (25%) on every vertical vessel. |
 | F2 | **Every elevation has an unknown datum** (issue #22). | [nozzle_positions.py:8-9](../ga2model/extract/nozzle_positions.py#L8-L9) | Tag each elevation `datum ∈ {BTL, TTL, BOS, grade/plant-EL, unknown}` from its callout text ("TO T.L.", "EL.", "B.O.B.P.") or its chain-origin mark. | GAs mix TL-relative and plant elevations (e.g. +102.350 m) on the same sheet [R]. TR also asked us to handle negative elevations (BRIEFING). Without a datum, F1 and the IFC Z-coordinates cannot be correct. |
 | F3 | **Support height is always the default 2000.** | reconcile.py:48,168 | Use, in order: EL(BTL) − EL(BOS); then the base↔BTL dimension (dims.py:140); then the HDM skirt height; the default comes last, flagged, and must never feed F1. | The skirt height shifts the whole vessel in Z, so every part's height error against the reference IFC comes from this one value. Today a vessel with a 3500 mm skirt is drawn 1500 mm too low. |
-| F4 | **Of the 4 reference TAGs, only BF-C-0003 produces an IFC.** BF-C-0001/0008 and BW-C-0001 have no shell ID. | pipeline.py:69 | Find why the ID is missed (vocabulary or layout). Fall back to OD − 2t, or to the circle diameter × drawing scale (D3 + D11). | Per TR (see Coordination), only BF-C-0003's IFC holds the equipment, and we already produce that one, so the direct 35% isn't lost. Still needed: a GA where we read no ID is a GA where we build **no model at all**, which is the first thing the jury notices in a demo on other TAGs. The other 3 references also allow indirect checks (platform rings sit around the shell OD). |
+| F4 | **Of the 4 reference TAGs, only BF-C-0003 produces an IFC.** BF-C-0001/0008 and BW-C-0001 have no shell ID. | pipeline.py:69 | Find why the ID is missed (vocabulary or layout). Fall back to OD − 2t, or to the circle diameter × drawing scale (D3 + D11). | **These 4 vessels are what the 35% geometry score is computed on.** With no IFC we score zero on 3 of them, whatever else we improve. This is the single biggest score item. |
 | F5 | **The geometry eval is circular, and the reference parser fails on Tekla IFCs.** No Name or ObjectType contains SHELL; the files are mostly steel (VIGA, COLUMNA, TRAMEX…). | eval/synthetic.py:341, eval/reference.py:4 | See §6.3: filter the steel, hand-annotate the 4 references, then compute Chamfer and IoU. | The synthetic 0% error is true by construction, so it proves nothing. Without a real measurement we can't tell whether any upgrade helps, and we can't show the jury a credible number. |
 | F6 | **The delta silently drops fields present in only one revision.** Its tolerance (1 mm) is also tighter than the extraction tolerance (max(1 mm, 0.5%)), so noise shows up as false changes. | delta/compare.py | Report adds and removes for every field path. Set the delta tolerance ≥ the extraction tolerance. Use a confidence gate (§7). | The delta (20%) is scored on precision and recall. Dropped fields are missed changes (lost recall). Noise reported as change is false positives (lost precision). |
 | F7 | **Pumps and compressors go through the vessel pipeline.** BU-V-110 is typed vertical but has saddles. | reconcile.py:158-163 | Let supports and geometry override the keyword type (§2). | A wrong type puts the wrong frame (Z vs X axis) on the whole model, so every part is mis-oriented. It is also an attribute error that is easy to see in the demo. |
+
+> 🔀 **Guillermo's branch:** relevant to F4, F5 and F7.
+> - **F4/F5:** his AGENTS.md says TR told them BF-C-0003 is the most complete reference and the only one that models the equipment itself (about 1,900 proxies, 44,215 × 8,829 mm, consistent with the GA). BF-C-0001/0008 and BW-C-0001 would be steel structure only. If that holds, F4 weighs less for the direct 35% score: we already produce BF-C-0003. It still matters for the demo and for indirect checks, such as platform rings around the shell OD. He also notes that matching BF-C-0003 needs geometry (the big cylinder along the axis), not names.
+> - **F7:** `tag_type_candidates` reads the type from the TAG letter code (C → column, T → tank; V left out, base score 0.75). This covers part of F7; saddles → horizontal is not covered.
 
 ---
 
@@ -125,6 +116,8 @@ Count keyword hits per type, weight the title block above the rest of the page, 
 
 **Why:** fixes F7. Today the first keyword on the page wins, so "VERTICAL" in a note can mislabel a horizontal vessel and rotate the whole model.
 
+> 🔀 **Guillermo's branch:** the TAG letter code is now one more type candidate (see F7). It combines well with this: the TAG code, title-block hits and geometry are three independent signals for the fusion step.
+
 ### Upgrade 2.5: resolve ambiguous "1,500" by plausibility
 Resolve the comma by whether the value is plausible for that field, and lower the confidence when it stays ambiguous.
 
@@ -145,6 +138,8 @@ Resolve the comma by whether the value is plausible for that field, and lower th
 - **General VLMs are brittle on dense drawings:** GPT-4o scores 48.9% on DrawingVQA [[CVPR 2026](https://openaccess.thecvf.com/content/CVPR2026F/supplemental/Jung_DrawingVQA_A_Real-World_CVPRF_2026_supplemental.pdf)], the best model reaches 52.65% on LED-BENCH [[2610.19571](https://arxiv.org/abs/2610.19571)], and MechVQA calls them "brittle" [[ICML 2026](https://proceedings.mlr.press/v306/kou26c.html)].
 
 So for dimensions, **better rules plus consistency checks beat simply swapping in a bigger model**.
+
+> 🔀 **Guillermo's branch:** performance work on the dimension reader: it now only looks up dimension lines near each number (sorted offsets + bisect, instead of every segment on the page), and segment lengths are cached. This doesn't change the method, but it makes the per-view clustering in 3.2 cheaper to add.
 
 ### Upgrade 3.1: datum model (F1–F3)
 **Why:** this is the biggest win in the stage. See §0.
@@ -201,7 +196,9 @@ A **GNN on the vector graph of the PDF**, with link prediction between dimension
 | Qwen2.5-VL-7B (current) | DocVQA 95.7, OCRBench 864 (self-reported) [E: [2502.13923](https://arxiv.org/abs/2502.13923)]; 45.5 on OCRBench v2, with text-localization failures [E: [OCRBench v2](https://99franklin.github.io/ocrbench_v2/)] | Fallback |
 | **Qwen3-VL-8B-Instruct** | Apache-2.0; stronger OCR on tilted text and 2D grounding (card claims) [E: [HF](https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct), [2511.21631](https://arxiv.org/abs/2511.21631)]; official GGUF and llama.cpp support since 2025-10 | **Swap.** Same API, one environment variable. Keep only if it scores better on BP-T-710 / 62T02 |
 | InternVL3/3.5-8B | 53.0 on OCRBench v2 (vs 45.5) [E] | Benchmark it next to Qwen3-VL |
-| Closed models (GPT/Gemini/Claude) | Still about 53% on LED-BENCH [E] | Public APIs: rejected (confidentiality). Served **inside Databricks** (the `guillermo` branch): allowed if it stays in the team's workspace (confirm with the team). Benchmark them on the same TAGs as the open models |
+| Closed APIs (GPT/Gemini/Claude) | Still about 53% on LED-BENCH [E] | Rejected: confidentiality |
+
+> 🔀 **Guillermo's branch:** the vision reader can call models served in **Databricks** (Bearer token `GA2MODEL_VLM_KEY`, retries on dropped connections, schema put in the prompt for servers that reject JSON-schema mode, including newer Claude models). If serving stays inside the team's Databricks workspace, closed models may be acceptable for confidentiality (confirm with the team). They are worth benchmarking against Qwen3-VL on BP-T-710 / 62T02.
 
 ### Upgrade 4.1: OCR tokens for grounding
 Feed §1 OCR tokens to the grounding step.
@@ -215,12 +212,16 @@ Ask for a **`bbox_2d` per value**, and accept a match only if the token lies ins
 - Today a wrong "1500" can be "grounded" to any 1500 anywhere on the sheet: false confidence, the worst outcome for calibration.
 - The box also gives the reviewer an evidence crop for model-sourced values, as every value needs a source.
 
+> 🔀 **Guillermo's branch:** grounding now has to fall **inside the tile the model saw**, and a number must have one of its field's markers nearby (I.D, TL, SKIRT, ESPESOR…). Elevation-like numbers are rejected for non-nozzle fields. That already removes most "match anywhere on the sheet" errors. A box per value would tighten it further, from tile-sized to value-sized.
+
 ### Upgrade 4.3: confidence from agreement
 Overlapping tiles and a re-read of rotated crops must agree [E: [2509.09722](https://arxiv.org/abs/2509.09722)].
 
 **Why:**
 - Verbalized VLM confidence is overconfident [E: [Groot 2024](https://arxiv.org/abs/2405.02917)], so we need an external signal.
 - Agreement between independent reads is the cheapest one available. Agreement can still be high when the model is wrong [E: [2608.05675](https://arxiv.org/abs/2608.05675)], so it goes through the calibrator (§5), not straight into the confidence.
+
+> 🔀 **Guillermo's branch:** `KEY_FIELDS`: the model now always re-reads type, ID, TL-TL, thickness, support and heads, even when the rules found them. A confident rule mistake then shows up as a conflict for review. This is the same "independent second reading" idea, applied between model and rules. Agreement between tiles would add model-vs-model agreement on top.
 
 ### Upgrade 4.4: resolution and tiling
 Derive the tile grid from the sheet size so text is ≥15 px tall (a 3×3 grid on A1). Raise the DPI cap to 300. Start llama.cpp with `--image-min-tokens 1024 --image-max-tokens 4096` and batch ≥4096 [E: [llama.cpp](https://github.com/ggml-org/llama.cpp/blob/master/docs/multimodal.md)].
@@ -233,6 +234,8 @@ Derive the tile grid from the sheet size so text is ≥15 px tall (a 3×3 grid o
 Set `max_tokens` to 4096, or ask for nozzles in a separate request.
 
 **Why:** 40 nozzles × 8 keys overflows 2048 tokens. The JSON is then cut off, fails to parse, and the **whole answer is dropped** (and not cached). We lose exactly the big vessels where the VLM is most useful.
+
+> 🔀 **Guillermo's branch:** `MAX_ANSWER_TOKENS` is already 4096 (reasoning models spend part of it before answering). A separate nozzle request is still worth it for very large schedules.
 
 ### Upgrade 4.6: Qwen3-VL-8B
 **Why:**
@@ -257,10 +260,14 @@ Set `max_tokens` to 4096, or ask for nozzles in a separate request.
 - Our confidences are hand-set guesses: the config comment itself says "calibrate on set A truth", and that was never done.
 - A model whose 0.9 is right 90% of the time is what lets an engineer skip reviewing those fields. That is the product's value (the agent drafts, the engineer validates).
 
+> 🔀 **Guillermo's branch:** `model_ungrounded` was raised from 0.35 to **0.55**, measured as right 100% of the time on 241 fields. But 239 of those fields are synthetic and only 2 real. That is exactly the synthetic-optimism risk this section warns about: worth refitting once real rows exist (5.1).
+
 ### Upgrade 5.1: dump one row per field
 Fields: `raw_conf, method, n_docs, has_rival, check_pass/fail, correct`, for the synthetic vessels plus the 4 IFC-backed references (§6.3 truth).
 
 **Why:** a calibrator can't be fitted without (confidence, correct) pairs. The 4 references are our only real truth, so they must be used.
+
+> 🔀 **Guillermo's branch:** hand-read answers for 6 rev1 GAs (main dimensions, heads, support) are kept **outside git** in `data/tr_truth/`. They are not from TR, so verify before trusting. They are real-data rows for this calibration and for §6.3 step 2.
 
 ### Upgrade 5.2: beta calibration with leave-one-vessel-out validation
 Fit a beta calibration map, per method where there are enough rows, pooled otherwise.
@@ -320,6 +327,8 @@ Model lugs as boxes on the shell instead of a skirt.
 **Already right:** uuid5 GlobalIds are compliant: they must stay stable for the object's lifetime [E: [IFC4.3](https://ifc43-docs.standards.buildingsmart.org/IFC/RELEASE/IFC4x3/HTML/concepts/Object_Attributes/content.html)]. They also make the delta diffable by standard tools. Swept solids with no boolean operations always open without errors, which is a stated requirement.
 
 ### 6.3 Non-circular geometry eval (about 1 day, essential for F5)
+
+> 🔀 **Guillermo's branch:** BF-C-0003 is said to be the most complete reference and the one that models the equipment (see the note under §0). Start the eval there, matching the shell by geometry. `data/tr_truth/` can seed step 2.
 
 **Why:** this is our only measurement of the 35% criterion. Every other upgrade in this document needs it to prove that it helped. And it tells us *where* the geometry error comes from: height (F3), diameter (F4) or nozzles (F1).
 
@@ -401,9 +410,11 @@ To make that work:
 
 | Tier | When | Items | Why this tier |
 |---|---|---|---|
-| **T0** | before the freeze (Fri 08:00) | F1, F2, F3, F4, F6 · §6.3 eval on BF-C-0003 (+ `data/tr_truth/`) · rapidfuzz · Klöpper/F&D head fix · delta confidence gate · merge `guillermo`'s VLM/grounding work before building on §4 | Bugs that cap the score, plus the measurement that proves every other change. All are cheap. |
+| **T0** | before the freeze (Fri 08:00) | F1, F2, F3, F4, F6 · §6.3 eval on the 4 references · rapidfuzz · Klöpper/F&D head fix · delta confidence gate | Bugs that cap the score, plus the measurement that proves every other change. All are cheap. |
 | **T1** | if time allows | §1 OCR fallback (PaddleOCR) → §4 grounding fix · Qwen3-VL swap · §5 beta calibration + risk-coverage threshold · scale per view · cross-view checks | They unlock the stroke-text TAGs and turn confidence into a measured number: the 25% criterion and the demo story. |
 | **T2** | after the hackathon | Docling for HDM tables · Hungarian nozzle matching · IfcDistributionPort · learned priors (label model) · §8 synthetic training + vector GNN | Bigger builds that raise accuracy and generality but need days of work and an eval to tune against. |
+
+> 🔀 **Guillermo's branch:** his vision-model and grounding work (§4) is not in main yet. Bring it in before building the §4 upgrades on top, so nobody edits `local_vlm.py` twice.
 
 ## Limits of this research
 - No cited benchmark contains vessel GA drawings. Every accuracy figure comes from neighbouring domains: mechanical parts, AEC drawings and documents.
