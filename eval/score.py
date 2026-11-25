@@ -96,7 +96,9 @@ def score_geometry(ours: Path, reference: Path) -> dict:
     mine, ref = summarize(ours), summarize(reference)
 
     def rel(a, b):
-        return None if a is None or b is None else round(abs(a - b) / b * 100, 2)
+        if a is None or not b:
+            return None
+        return round(abs(a - b) / b * 100, 2)
 
     nozzle_errors = {}
     for name, centre in ref.nozzles.items():
