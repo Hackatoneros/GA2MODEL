@@ -1,7 +1,11 @@
 """Single entry point: documents -> JSON -> IFC -> delta.
 
-    uv run python -m ga2model.pipeline --tag <TAG> [--rev rev1|rev2|all] [--reader rules]
+    uv run python -m ga2model.pipeline --tag <TAG> [--rev rev1|rev2|all] [--reader auto]
     uv run python -m ga2model.pipeline --all
+
+Reader `auto` (default): rules + the vision model when it is reachable (Databricks Haiku 5.5 by
+default, token from the `databricks` CLI), else rules only, saying so. `rules` forces rules only
+(fast, free, deterministic: what eval.check compares); `rules+local` requires the model.
 
 Outputs go to `outputs/<TAG>/<rev>/` (equipment.json, model.ifc, review.json, trace.jsonl) and
 `outputs/<TAG>/delta_<from>_<to>.{json,md}`. Earlier revisions are never overwritten.
@@ -30,7 +34,7 @@ from ga2model.review import apply_review, load_review, review_queue
 from ga2model.schema import DocumentRef, Equipment
 from ga2model.versioning import commit, commit_delta
 
-READERS = ("rules", "rules+local")
+READERS = ("auto", "rules", "rules+local")
 EQUIPMENT_FILE = "equipment.json"
 IFC_FILE = "model.ifc"
 TRACE_FILE = "trace.jsonl"
@@ -152,13 +156,25 @@ def run_tag(docs: TagDocuments, revisions: list[str], reader: str, out_root: Pat
         print(f"{docs.tag} delta: {summary}")
 
 
+def resolve_reader(reader: str) -> str:
+    """`auto` -> `rules+local` when the vision model answers, else `rules`, printed either way."""
+    if reader != "auto":
+        return reader
+    model = local_vlm.served_model()
+    if model:
+        print(f"reader: rules + {model}")
+        return "rules+local"
+    print(f"reader: rules only (no vision model at {VLM_URL}: `databricks auth login -p hack`)")
+    return "rules"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="GA2MODEL pipeline")
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--tag", help="equipment TAG as in the file names")
     target.add_argument("--all", action="store_true", help="every TAG found in the data folder")
     parser.add_argument("--rev", default="all", help="rev1, rev2, ... or all (default)")
-    parser.add_argument("--reader", choices=READERS, default="rules")
+    parser.add_argument("--reader", choices=READERS, default="auto")
     parser.add_argument("--data", type=Path, default=DATA_DIR)
     parser.add_argument("--out", type=Path, default=OUTPUTS_DIR)
     args = parser.parse_args(argv)
@@ -168,9 +184,10 @@ def main(argv: list[str] | None = None) -> int:
     if not selected or selected[0] is None:
         print(f"TAG {args.tag!r} not found in {args.data} (found: {sorted(tags)})")
         return 1
+    reader = resolve_reader(args.reader)
     for docs in selected:
         revisions = docs.revisions if args.rev == "all" else [args.rev]
-        run_tag(docs, revisions, args.reader, args.out)
+        run_tag(docs, revisions, reader, args.out)
     return 0
 
 

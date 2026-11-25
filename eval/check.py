@@ -2,7 +2,7 @@
 
     uv run python -m eval.check                      # rules only: deterministic, free, ~20 s
     uv run python -m eval.check --save-baseline      # make this run the reference to compare to
-    uv run python -m eval.check --reader rules+local # with the vision model (GA2MODEL_VLM_* env)
+    uv run python -m eval.check --reader auto        # the default pipeline setup (rules + model)
 
 For every TAG with a hand-read answer key (`eval/answers/<TAG>/truth_<rev>.json`) it runs the
 pipeline, scores each field (correct / wrong / missing) and saves the crop of the drawing the
@@ -22,7 +22,7 @@ from eval.score import score_attributes
 from eval.sets import ANSWERS_DIR
 from ga2model.config import DATA_DIR, OUTPUTS_DIR
 from ga2model.ingest import TagDocuments, discover, load_pages, render_evidence
-from ga2model.pipeline import extract_revision, publish
+from ga2model.pipeline import extract_revision, publish, resolve_reader
 from ga2model.schema import Equipment, get_value
 
 TRUTH_DIR = ANSWERS_DIR
@@ -182,14 +182,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Check ingest + extraction on the TR drawings")
     parser.add_argument("--data", type=Path, default=DATA_DIR / "tr")
     parser.add_argument("--truth", type=Path, default=TRUTH_DIR)
-    parser.add_argument("--reader", choices=("rules", "rules+local"), default="rules")
+    # Rules only by default: fast, free and deterministic, so a change in the report is a change
+    # in the code. `auto` measures what the pipeline produces by default (rules + model).
+    parser.add_argument("--reader", choices=("auto", "rules", "rules+local"), default="rules")
     parser.add_argument("--out", type=Path, default=OUT_DIR)
     parser.add_argument("--save-baseline", action="store_true", help="compare future runs to this")
     args = parser.parse_args(argv)
     if not args.truth.exists():
         print(f"No answer key in {args.truth}: see AGENTS.md > Data")
         return 1
-    results = run(args.data, args.truth, args.reader, args.out)
+    results = run(args.data, args.truth, resolve_reader(args.reader), args.out)
     baseline = args.out / BASELINE_FILE
     before = json.loads(baseline.read_text()) if baseline.exists() else None
     (args.out / RESULTS_FILE).write_text(json.dumps(results, indent=1))

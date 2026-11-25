@@ -15,13 +15,17 @@ import base64
 import hashlib
 import json
 import re
+import shutil
+import subprocess
 import time
 import urllib.error
 import urllib.request
+from functools import cache
 
 from ga2model.config import (
     CACHE_DIR,
     REVIEW_THRESHOLD,
+    VLM_DATABRICKS_PROFILE,
     VLM_KEY,
     VLM_MAX_SIDE_PX,
     VLM_MODEL,
@@ -99,20 +103,49 @@ def _open(request: urllib.request.Request, timeout: float) -> dict:
     raise AssertionError("unreachable")
 
 
+HTTP_UNAUTHORIZED = (401, 403)
+CLI_TIMEOUT_S = 30
+
+
+def _is_databricks() -> bool:
+    return "databricks" in VLM_URL
+
+
+@cache
+def _key() -> str:
+    """GA2MODEL_VLM_KEY, else a short-lived Databricks token from the CLI (`databricks auth
+    token`), else nothing: then the model is reported unavailable and the rules run alone."""
+    if VLM_KEY or not _is_databricks() or not shutil.which("databricks"):
+        return VLM_KEY
+    try:
+        out = subprocess.run(
+            ["databricks", "auth", "token", "-p", VLM_DATABRICKS_PROFILE],
+            capture_output=True, text=True, timeout=CLI_TIMEOUT_S, check=True,
+        )  # fmt: skip
+        return json.loads(out.stdout).get("access_token", "")
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return ""
+
+
 def _headers() -> dict[str, str]:
     headers = {"Content-Type": "application/json"}
-    if VLM_KEY:
-        headers["Authorization"] = f"Bearer {VLM_KEY}"
+    if key := _key():
+        headers["Authorization"] = f"Bearer {key}"
     return headers
 
 
 def served_model() -> str | None:
-    """The model to call: VLM_MODEL if the server has it, else the one it serves; None if down.
-    Servers without a model list (Databricks serving endpoints) are taken at VLM_MODEL's word."""
+    """The model to call: VLM_MODEL if the server has it, else the one it serves; None if down
+    or not authorised. Servers without a model list (Databricks serving endpoints) are taken at
+    VLM_MODEL's word once the token is accepted."""
+    if _is_databricks() and not _key():
+        return None
     request = urllib.request.Request(f"{VLM_URL}/models", headers=_headers())
     try:
         models = [m["id"] for m in _open(request, timeout=10).get("data", [])]
-    except urllib.error.HTTPError:
+    except urllib.error.HTTPError as err:
+        if err.code in HTTP_UNAUTHORIZED:
+            return None
         return VLM_MODEL or None
     except (urllib.error.URLError, OSError, ValueError):
         return None
