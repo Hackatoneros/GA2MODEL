@@ -25,13 +25,13 @@ from ga2model.extract.candidates import Candidate
 from ga2model.extract.ga import read_pages, tag_from_filename, tag_type_candidates
 from ga2model.extract.hdm import read_hdm
 from ga2model.extract.readers import local_vlm
-from ga2model.extract.reconcile import assemble, trace
+from ga2model.extract.reconcile import assemble, refresh_derived, trace
 from ga2model.extract.vesor import read_vesor
 from ga2model.geometry import build_parts
 from ga2model.ifc import validate_ifc, write_delta_ifc, write_ifc
 from ga2model.ingest import TagDocuments, discover, load_pages
-from ga2model.review import apply_review, load_review, review_queue
-from ga2model.schema import DocumentRef, Equipment
+from ga2model.review import apply_review, load_review, review_queue, reviewed_status
+from ga2model.schema import DocumentRef, Equipment, Finding, get_value
 from ga2model.versioning import commit, commit_delta
 
 READERS = ("auto", "rules", "rules+local")
@@ -80,15 +80,59 @@ def publish(eq: Equipment, out_dir: Path, previous: Equipment | None = None) -> 
     Without the main dimensions there is no model to build: the JSON is still written and
     the missing values wait in the review queue. `previous` is the earlier published
     revision, when there is one: the delta against it colours the added / modified parts."""
-    eq = apply_review(eq, load_review(out_dir))
+    decisions = load_review(out_dir)
+    corrected = any(
+        decision["action"] == "correct"
+        and ((current := get_value(eq, path)) is None or current.value != decision["value"])
+        for path, decision in decisions.items()
+    )
+    eq = apply_review(eq, decisions)
+    if corrected:
+        eq = refresh_derived(eq)
+    eq.status = reviewed_status(eq)
+    eq.findings = [f for f in eq.findings if not f.message.startswith("geometry: ")]
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / EQUIPMENT_FILE).write_text(eq.model_dump_json(indent=2), encoding="utf-8")
     ifc_path = out_dir / IFC_FILE
     try:
         parts = build_parts(eq)
     except ValueError as err:
         ifc_path.unlink(missing_ok=True)
+        (out_dir / EQUIPMENT_FILE).write_text(eq.model_dump_json(indent=2), encoding="utf-8")
         return [f"no IFC: {err}"]
+    rendered = {part.name for part in parts if part.role == "nozzle"}
+    messages = {finding.message for finding in eq.findings}
+    for nozzle in eq.nozzles:
+        if (
+            nozzle.mark in rendered
+            or nozzle.state.value == "deleted"
+            or nozzle.kind.value == "surface_sensor"
+        ):
+            continue
+        message = f"geometry: {nozzle.mark} omitted from IFC: elevation is missing"
+        if message not in messages:
+            eq.findings.append(
+                Finding(
+                    path=f"nozzles.{nozzle.mark}.elevation",
+                    severity="warning",
+                    message=message,
+                    sources=nozzle.state.sources,
+                )
+            )
+    for part in parts:
+        for note in part.notes:
+            message = f"geometry: {part.name}: {note}"
+            if message not in messages:
+                path = part.paths[-1]
+                value = get_value(eq, path)
+                eq.findings.append(
+                    Finding(
+                        path=path,
+                        severity="warning",
+                        message=message,
+                        sources=value.sources if value else [],
+                    )
+                )
+    (out_dir / EQUIPMENT_FILE).write_text(eq.model_dump_json(indent=2), encoding="utf-8")
     changes = compare(previous, eq).changes if previous is not None else None
     write_ifc(eq, parts, ifc_path, changes)
     return validate_ifc(ifc_path)
