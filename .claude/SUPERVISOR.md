@@ -14,7 +14,7 @@ Recommended setup: **Opus, medium effort** (choose it with `/model` at session s
 1. Make sure you are on your human's personal branch (`git branch --show-current`), never on `main`.
 2. Bring in main: `git fetch origin && git merge origin/main -m "chore: sync with main"`.
 3. Check the board: `uv run python scripts/board.py list --mine` and `board.py inbox` (the
-   session hook already ran setup + inbox). `board.py watch` in the background is optional.
+   session hook already passed you the inbox). `board.py watch` in the background is optional.
 4. Run the pipeline on one equipment to know the current state before changing anything.
 
 ## What you do

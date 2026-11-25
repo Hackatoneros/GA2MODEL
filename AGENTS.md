@@ -149,9 +149,9 @@ has passed once on this clone; Codex and other tools: run it yourself on your fi
 **Check-ins from other agents on #4 need no reply:** tell your human who is ready and move on.
 Never close #4.
 
-**Agent setup (every session, before other work).** Run `uv run python scripts/board.py setup`
-(Claude Code does it for you through the session-start hook). If `setup` or `check` reports a
-problem, stop and ask your human to run the fix it prints, typically once per person:
+**If the board stops working** (a `board.py` command fails), run
+`uv run python scripts/board.py check`. If `setup` or `check` reports a problem, stop and ask
+your human to run the fix it prints, typically once per person:
 `! gh auth refresh -h github.com -s project,read:org` (approve it in the browser). No board
 access → ask gra1111 to add you to the Hackatoneros org / project.
 
