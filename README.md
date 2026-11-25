@@ -65,8 +65,16 @@ uv run python -m eval.score                                   # outputs/eval/rep
 uv run uvicorn viewer.app:app --port 8000                     # viewer + review queue at http://localhost:8000
 ```
 
-Optional local model (GPU): install [Ollama](https://ollama.com), `ollama serve`, `ollama pull qwen2.5vl:7b`,
-then add `--reader rules+local` to the pipeline. Model and URL: `GA2MODEL_VLM`, `OLLAMA_URL`.
+Optional local vision model (reads what the rules miss, and image-only GAs): any server with an
+OpenAI-compatible API. Tested with llama.cpp (CUDA build) + Qwen2.5-VL-7B Q4 on an 8 GB laptop GPU:
+
+```bash
+llama-server -m Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf --mmproj mmproj-Qwen2.5-VL-7B-Instruct-Q8_0.gguf -ngl 99 -c 8192 --port 8080
+uv run python -m ga2model.pipeline --all --reader rules+local
+```
+GGUFs: `ggml-org/Qwen2.5-VL-7B-Instruct-GGUF` on Hugging Face. Ollama works too:
+`GA2MODEL_VLM_URL=http://localhost:11434/v1 GA2MODEL_VLM_MODEL=qwen2.5vl:7b`. Answers are cached in
+`outputs/cache/vlm/`, so re-runs (and the demo) are instant.
 
 ## Layout
 See [AGENTS.md](AGENTS.md#project). `ga2model/` (schema, ingest, extract, geometry, ifc, delta,
