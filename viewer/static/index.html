@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GA2MODEL Viewer</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <header>
+    <h1>GA2MODEL</h1>
+    <label>Equipment <select id="tag"></select></label>
+    <label>Revision <select id="rev"></select></label>
+    <span id="status" class="badge"></span>
+    <span id="counts" class="muted"></span>
+    <span class="spacer"></span>
+    <label class="toggle"><input type="checkbox" id="colorConf"> Colour by confidence</label>
+    <a id="download" class="button" href="#">Download IFC</a>
+  </header>
+  <main>
+    <section id="panel">
+      <nav>
+        <button data-tab="data" class="active">Data</button>
+        <button data-tab="review">Review <span id="queueCount" class="pill"></span></button>
+        <button data-tab="findings">Findings <span id="findingCount" class="pill"></span></button>
+        <button data-tab="delta">Delta</button>
+      </nav>
+      <div id="tab-data" class="tab active"></div>
+      <div id="tab-review" class="tab"></div>
+      <div id="tab-findings" class="tab"></div>
+      <div id="tab-delta" class="tab"></div>
+    </section>
+    <section id="view">
+      <canvas id="scene"></canvas>
+      <div id="selection" class="overlay hidden"></div>
+      <div id="evidence" class="overlay hidden"></div>
+    </section>
+  </main>
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
