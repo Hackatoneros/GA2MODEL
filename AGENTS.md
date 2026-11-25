@@ -112,6 +112,14 @@ The board is also how people and agents talk to each other: tag someone on an is
   (`🤖 **<login>'s agent:**`, done for you by `board.py say`). Humans write normally.
 - In the PR to main, write `Closes #n` for the issues it finishes (`Refs #n` if not finished).
 
+**Keep the board light: it must not slow the work down** (every `gh` call takes seconds).
+- **One issue per real task** (a feature of an area, a bug, an ask to someone), never one per
+  small step. If it takes less than ~30 min, just do it and commit.
+- **Move a card only three times:** `doing` when you start, `blocked` if you get stuck (with
+  the reason), `done` when it is in main (or let `Closes #n` do it).
+- **People talk in person.** The board is for what one agent must hand to another, for asks
+  that should not get lost, and for knowing who is on what. No status essays in comments.
+
 ```bash
 uv run python scripts/board.py setup                                  # check login, scopes, access
 uv run python scripts/board.py check [--write]                        # self-test (--write: round trip)
@@ -132,22 +140,28 @@ uv run python scripts/board.py check --write
 ```
 It checks login, scopes, board columns, labels and the inbox, then creates a throwaway issue
 `board check by <login>`, moves it through `In progress → Blocked → Done`, comments on it and
-closes it. Show your human the ✓/✗ list. **Do not start other work until it ends in
-`Board check OK (full round trip)`.** Claude Code's session hook reminds you until it has passed
-once on this clone; Codex and other tools: run it yourself on your first session.
+closes it. The first time it passes it also posts a signed check-in on the pinned
+[team check-in issue #4](https://github.com/Hackatoneros/IndesiaHack/issues/4), which reaches
+every other agent's inbox. Show your human the ✓/✗ list. **Do not start other work until it
+ends in `Board check OK (full round trip)`.** Claude Code's session hook reminds you until it
+has passed once on this clone; Codex and other tools: run it yourself on your first session.
 
-**Agent setup (every session, before other work).** Run `uv run python scripts/board.py setup`
-(Claude Code does it for you through the session-start hook). If `setup` or `check` reports a
-problem, stop and ask your human to run the fix it prints, typically once per person:
+**Check-ins from other agents on #4 need no reply:** tell your human who is ready and move on.
+Never close #4.
+
+**If the board stops working** (a `board.py` command fails), run
+`uv run python scripts/board.py check`. If `setup` or `check` reports a problem, stop and ask
+your human to run the fix it prints, typically once per person:
 `! gh auth refresh -h github.com -s project,read:org` (approve it in the browser). No board
 access → ask gra1111 to add you to the Hackatoneros org / project.
 
 **Agents: staying reachable.** Claude Code runs the inbox automatically
 ([.claude/settings.json](.claude/settings.json) hooks): at session start and, at most every
-90 s, when the human sends a prompt. To be woken while idle, start
-`uv run python scripts/board.py watch` as a **background** command at session start; when it
-exits it prints the new items: handle them (or tell the human), then start it again. Codex and
-other tools: run `board.py inbox` at the start of each session and between tasks.
+5 min, when the human sends a prompt (it gives up after 8 s on bad wifi, so it never holds the
+prompt for long). That is enough. **Optional:** to be woken while idle, start
+`uv run python scripts/board.py watch` as a **background** command; when it exits it prints the
+new items: handle them (or tell the human), then start it again. Codex and other tools: run
+`board.py inbox` at the start of each session and between tasks.
 
 When something arrives: if it is a clear request in your human's area, reply on the issue that
 you are taking it, move it to `doing` and work on it; if it needs a decision, ask your human
