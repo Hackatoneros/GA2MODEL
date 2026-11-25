@@ -44,9 +44,23 @@ def score_attributes(eq: Equipment, truth: dict) -> list[dict]:
                 "confidence": value.confidence if value is not None else 0.0,
                 "correct": found is not None and _matches(found, expected),
                 "missing": found is None or is_default,
+                "method": value.sources[0].method if value and value.sources else None,
             }
         )
     return rows
+
+
+def by_method(rows: list[dict]) -> dict[str, dict]:
+    """Accuracy vs mean confidence per extraction method: what BASE_SCORE should be tuned to."""
+    out = {}
+    for method in sorted({r["method"] for r in rows if not r["missing"]}):
+        members = [r for r in rows if r["method"] == method and not r["missing"]]
+        out[method] = {
+            "n": len(members),
+            "accuracy": round(sum(r["correct"] for r in members) / len(members), 3),
+            "mean_confidence": round(sum(r["confidence"] for r in members) / len(members), 3),
+        }
+    return out
 
 
 def calibration(rows: list[dict]) -> dict:
@@ -137,6 +151,7 @@ def evaluate_tag(tag: str, docs, out_root: Path) -> dict:
             "accuracy": round(sum(r["correct"] for r in rows) / len(rows), 3),
             "coverage": round(sum(not r["missing"] for r in rows) / len(rows), 3),
             "calibration": calibration(rows),
+            "by_method": by_method(rows),
             "wrong": [r for r in rows if not r["correct"] and not r["missing"]],
             "missing": [r["path"] for r in rows if r["missing"]],
         }
@@ -168,6 +183,11 @@ def to_markdown(results: list[dict]) -> str:
                 lines.append(
                     f"  - conf {b['range']}: n={b['n']}, mean conf {b['confidence']:.2f}, "
                     f"accuracy {b['accuracy']:.0%}"
+                )
+            for method, m in entry["by_method"].items():
+                lines.append(
+                    f"  - method {method}: n={m['n']}, accuracy {m['accuracy']:.0%}, "
+                    f"mean conf {m['mean_confidence']:.2f}"
                 )
             for w in entry["wrong"]:
                 lines.append(
