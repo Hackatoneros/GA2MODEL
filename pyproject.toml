@@ -4,7 +4,15 @@ version = "0.1.0"
 description = "IndesIAHack 2026 - GA2MODEL: from 2D GA drawings to traceable IFC models"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = [
+    "fastapi>=0.165.0",
+    "ifcopenshell>=0.9.0.post1",
+    "numpy>=2.4.6",
+    "openpyxl>=3.1.5",
+    "pydantic>=2.14.4",
+    "pymupdf>=2.1",
+    "uvicorn>=0.54.0",
+]
 
 [dependency-groups]
 dev = [
