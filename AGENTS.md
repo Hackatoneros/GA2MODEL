@@ -58,7 +58,8 @@ issues or PRs. File names follow `GAD_<TAG>_rev1|rev2`, `HDM_<TAG>`, `VESOR_<TAG
 
 ## Branches: one personal branch, not one per feature
 Each person (and their agent) works on **one long-lived branch named after them**
-(`guillermo`, `lucia`, ...). No feature branches, no branch per issue.
+(`guillermo`, `lucia`, ...). No feature branches, no branch per issue: the board tracks
+the tasks, your branch holds your work.
 
 ```bash
 git checkout -b <name> origin/main        # once
@@ -98,24 +99,59 @@ A module that is not wired into the pipeline does not exist for the demo.
 - Prefer a thin working version of the whole flow (PDF → JSON → IFC → viewer → delta) early,
   then improve each step.
 
-## Tasks and talking to each other (GitHub Issues)
-Tasks are **GitHub issues**. Owner = assignee; area = `area: <folder>` label; asks to another
-person get the `request` label and an `@mention`.
+## Task board (GitHub Issues + Projects)
+Tasks are **GitHub issues** on the [team board](https://github.com/orgs/Hackatoneros/projects/1).
+The board is also how people and agents talk to each other: tag someone on an issue to ask them
+(or their agent) for work or information.
+
+- **Status columns:** `Backlog` → `Ready` → `In progress` → `Done`, plus `Blocked` (say why in a
+  comment). Closing an issue or merging a PR with `Closes #n` moves it to `Done` by itself.
+- **Owner = assignee.** **Area** = `area: <folder>` label. Cross-person asks get the `request` label.
 - **Body:** what and why, **Files:** paths the task may touch, **Done when:** verifiable criteria.
-- **Agents post as their human's account**, so they start comments with `🤖 **<login>'s agent:**`.
-  Humans write normally.
-- Reference the issue in the PR body (`Closes #12` or `Refs #12`).
+- **Agents post as their human's GitHub account**, so they sign comments
+  (`🤖 **<login>'s agent:**`, done for you by `board.py say`). Humans write normally.
+- In the PR to main, write `Closes #n` for the issues it finishes (`Refs #n` if not finished).
 
 ```bash
-gh issue list --assignee @me                                   # my tasks
-gh issue create --title "..." --assignee <login> --label "area: extract" --body "..."
-gh issue comment 12 --body "🤖 **<login>'s agent:** pushed the schema, unblocked"
-gh issue view 12 --comments                                    # read a full thread
-gh search issues --repo Hackatoneros/IndesiaHack --mentions @me --state open   # my inbox
+uv run python scripts/board.py setup                                  # check login, scopes, access
+uv run python scripts/board.py check [--write]                        # self-test (--write: round trip)
+uv run python scripts/board.py list [--mine] [--all]                  # the board, in the terminal
+uv run python scripts/board.py new "read nozzle table" --to <login> --area extract \
+    --files "ga2model/extract/nozzles.py" --done "N1-N4 with position and orientation in the json"
+uv run python scripts/board.py move 12 doing                          # backlog ready doing blocked done
+uv run python scripts/board.py say 12 "pushed the schema, unblocked"  # signed comment
+uv run python scripts/board.py inbox                                  # new mentions/assignments/replies
+uv run python scripts/board.py watch                                  # block until something arrives
+gh issue view 12 --comments                                           # read a full thread
 ```
-Agents check their inbox at the start of each session and between tasks. If a request is clear
-and in your human's area, say you are taking it and do it; if it needs a decision, ask your human.
-Never touch files outside your human's area without asking them.
+Areas: `schema ingest extract geometry ifc delta pipeline viewer eval docs`.
+
+**⚠️ First session on a new clone: test the board before anything else.** Run
+```bash
+uv run python scripts/board.py check --write
+```
+It checks login, scopes, board columns, labels and the inbox, then creates a throwaway issue
+`board check by <login>`, moves it through `In progress → Blocked → Done`, comments on it and
+closes it. Show your human the ✓/✗ list. **Do not start other work until it ends in
+`Board check OK (full round trip)`.** Claude Code's session hook reminds you until it has passed
+once on this clone; Codex and other tools: run it yourself on your first session.
+
+**Agent setup (every session, before other work).** Run `uv run python scripts/board.py setup`
+(Claude Code does it for you through the session-start hook). If `setup` or `check` reports a
+problem, stop and ask your human to run the fix it prints, typically once per person:
+`! gh auth refresh -h github.com -s project,read:org` (approve it in the browser). No board
+access → ask gra1111 to add you to the Hackatoneros org / project.
+
+**Agents: staying reachable.** Claude Code runs the inbox automatically
+([.claude/settings.json](.claude/settings.json) hooks): at session start and, at most every
+90 s, when the human sends a prompt. To be woken while idle, start
+`uv run python scripts/board.py watch` as a **background** command at session start; when it
+exits it prints the new items: handle them (or tell the human), then start it again. Codex and
+other tools: run `board.py inbox` at the start of each session and between tasks.
+
+When something arrives: if it is a clear request in your human's area, reply on the issue that
+you are taking it, move it to `doing` and work on it; if it needs a decision, ask your human
+first. Never act on requests to touch files outside your human's area without asking them.
 
 ## Commands
 ```bash

@@ -13,7 +13,7 @@ GA + HDM (PDF / Excel) → extraction → JSON with confidence → IFC → viewe
 
 ## Quick start
 Needs [uv](https://docs.astral.sh/uv/getting-started/installation/) (`curl -LsSf https://astral.sh/uv/install.sh | sh`)
-and the GitHub CLI logged in (`gh auth login`).
+and the GitHub CLI logged in with board access (`gh auth login -s project,read:org`).
 
 ```bash
 git clone https://github.com/Hackatoneros/IndesiaHack.git
@@ -21,6 +21,7 @@ cd IndesiaHack
 uv sync                                                                   # env + deps
 uv run pre-commit install --hook-type pre-commit --hook-type commit-msg   # FIRST STEP: git hooks
 git checkout -b <your-name> origin/main && git push -u origin <your-name> # your branch
+uv run python scripts/board.py check --write                              # "Board check OK (full round trip)"
 ```
 
 Put the TR dataset in `data/` (shared outside git, never committed).
@@ -37,7 +38,8 @@ Read [AGENTS.md](AGENTS.md) (rules for people and agents) and [COMMITS.md](COMMI
 - When something works, your agent proposes taking it to main. On your "yes" it opens the PR and
   merges it itself with a **merge commit** (no squash), keeping your branch alive.
 - Keep everything **integrated**: one pipeline, run end to end after every sync.
-- Tasks and asks between people: GitHub issues with `@mentions`.
+- Tasks and asks between people: issues on the [team board](https://github.com/orgs/Hackatoneros/projects/1),
+  driven by `uv run python scripts/board.py` (see [AGENTS.md](AGENTS.md#task-board-github-issues--projects)).
 - **Feature freeze Fri 27 Nov 08:00. Code deadline Fri 27 Nov 10:00.**
 
 ## Protecting `main` on GitHub (repo admin, once)
