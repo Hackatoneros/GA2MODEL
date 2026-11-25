@@ -28,7 +28,7 @@ from ga2model.ifc import validate_ifc, write_delta_ifc, write_ifc
 from ga2model.ingest import TagDocuments, discover, load_pages
 from ga2model.review import apply_review, load_review, review_queue
 from ga2model.schema import DocumentRef, Equipment
-from ga2model.versioning import commit
+from ga2model.versioning import commit, commit_delta
 
 READERS = ("rules", "rules+local")
 EQUIPMENT_FILE = "equipment.json"
@@ -115,10 +115,12 @@ def write_delta(
         eq = load_equipment(tag_dir / new_rev)
         parts = build_parts(eq)
     except ValueError:
+        commit_delta(tag_dir, old_rev, new_rev)
         return stem.with_suffix(".md"), count
     count = write_delta_ifc(eq, parts, delta, stem.with_suffix(".ifc"))
     for issue in validate_ifc(stem.with_suffix(".ifc")):
         print(f"  delta IFC: {issue}")
+    commit_delta(tag_dir, old_rev, new_rev)
     return stem.with_suffix(".md"), count
 
 
@@ -139,16 +141,15 @@ def run_tag(docs: TagDocuments, revisions: list[str], reader: str, out_root: Pat
         )
         for issue in issues[:5]:
             print(f"  IFC: {issue}")
+        entry = commit(tag_dir, rev)
+        if entry:
+            print(f"  committed {entry['commit']}")
         previous = eq
     done = [r for r in docs.revisions if (tag_dir / r / EQUIPMENT_FILE).exists()]
     for old_rev, new_rev in zip(done, done[1:], strict=False):
         md, elements = write_delta(tag_dir, old_rev, new_rev, docs)
         summary = f"{md} (delta ifc: {elements} elements)" if elements else f"{md}"
         print(f"{docs.tag} delta: {summary}")
-    for rev in done:
-        entry = commit(tag_dir, rev)
-        if entry:
-            print(f"  committed {entry['commit']}")
 
 
 def main(argv: list[str] | None = None) -> int:
