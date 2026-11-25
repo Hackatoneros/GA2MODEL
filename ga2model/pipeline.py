@@ -3,36 +3,43 @@
     uv run python -m ga2model.pipeline --tag <TAG> [--rev rev1|rev2|all] [--reader rules]
     uv run python -m ga2model.pipeline --all
 
-Outputs go to `outputs/<TAG>/<rev>/` (equipment.json, model.ifc, review.json) and
+Outputs go to `outputs/<TAG>/<rev>/` (equipment.json, model.ifc, review.json, trace.jsonl) and
 `outputs/<TAG>/delta_<from>_<to>.{json,md}`. Earlier revisions are never overwritten.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from pathlib import Path
 
 from ga2model.config import DATA_DIR, OUTPUTS_DIR, VLM_URL
 from ga2model.delta import compare, page_text_diff, to_markdown
+from ga2model.extract.candidates import Candidate
 from ga2model.extract.ga import read_pages, tag_from_filename, tag_type_candidates
 from ga2model.extract.hdm import read_hdm
 from ga2model.extract.readers import local_vlm
-from ga2model.extract.reconcile import assemble
+from ga2model.extract.reconcile import assemble, trace
 from ga2model.extract.vesor import read_vesor
 from ga2model.geometry import build_parts
 from ga2model.ifc import validate_ifc, write_ifc
 from ga2model.ingest import TagDocuments, discover, load_pages
 from ga2model.review import apply_review, load_review, review_queue
 from ga2model.schema import DocumentRef, Equipment
+from ga2model.versioning import commit
 
 READERS = ("rules", "rules+local")
 EQUIPMENT_FILE = "equipment.json"
 IFC_FILE = "model.ifc"
+TRACE_FILE = "trace.jsonl"
 
 
-def extract_revision(docs: TagDocuments, revision: str, reader: str) -> Equipment:
+def extract_revision(
+    docs: TagDocuments, revision: str, reader: str, readings: list[Candidate] | None = None
+) -> Equipment:
+    """`readings`, when given, receives every candidate read, for the trace."""
     ga_path = docs.ga[revision]
     ga_pages = load_pages(ga_path)
     candidates = [
@@ -55,15 +62,20 @@ def extract_revision(docs: TagDocuments, revision: str, reader: str) -> Equipmen
             raise RuntimeError(f"no local model at {VLM_URL}: start llama-server or Ollama")
         extra = local_vlm.read_gaps(ga_pages, eq, model)
         if extra:
-            eq = assemble(docs.tag, revision, candidates + extra, documents)
+            candidates += extra
+            eq = assemble(docs.tag, revision, candidates, documents)
+    if readings is not None:
+        readings.extend(candidates)
     return eq
 
 
-def publish(eq: Equipment, out_dir: Path) -> list[str]:
-    """Apply review decisions, write equipment.json + model.ifc; return IFC issues.
+def publish(eq: Equipment, out_dir: Path, previous: Equipment | None = None) -> list[str]:
+    """Apply review decisions, write equipment.json + model.ifc with the rev changes
+    marked; return IFC issues.
 
-    Without the main dimensions there is no model to build: the JSON is still written and the
-    missing values wait in the review queue."""
+    Without the main dimensions there is no model to build: the JSON is still written and
+    the missing values wait in the review queue. `previous` is the earlier published
+    revision, when there is one: the delta against it colours the added / modified parts."""
     eq = apply_review(eq, load_review(out_dir))
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / EQUIPMENT_FILE).write_text(eq.model_dump_json(indent=2), encoding="utf-8")
@@ -73,8 +85,14 @@ def publish(eq: Equipment, out_dir: Path) -> list[str]:
     except ValueError as err:
         ifc_path.unlink(missing_ok=True)
         return [f"no IFC: {err}"]
-    write_ifc(eq, parts, ifc_path)
+    changes = compare(previous, eq).changes if previous is not None else None
+    write_ifc(eq, parts, ifc_path, changes)
     return validate_ifc(ifc_path)
+
+
+def write_trace(records: list[dict], path: Path) -> None:
+    lines = (json.dumps(r, ensure_ascii=False, default=str) for r in records)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def load_equipment(out_dir: Path) -> Equipment:
@@ -95,11 +113,14 @@ def write_delta(tag_dir: Path, old_rev: str, new_rev: str, docs: TagDocuments) -
 
 def run_tag(docs: TagDocuments, revisions: list[str], reader: str, out_root: Path) -> None:
     tag_dir = out_root / docs.tag
+    previous: Equipment | None = None
     for rev in revisions:
         start = time.perf_counter()
-        eq = extract_revision(docs, rev, reader)
-        issues = publish(eq, tag_dir / rev)
+        readings: list[Candidate] = []
+        eq = extract_revision(docs, rev, reader, readings)
+        issues = publish(eq, tag_dir / rev, previous)
         eq = load_equipment(tag_dir / rev)
+        write_trace(trace(eq, readings), tag_dir / rev / TRACE_FILE)
         elapsed = time.perf_counter() - start
         print(
             f"{docs.tag} {rev}: {len(eq.nozzles)} nozzles, {len(eq.findings)} findings, "
@@ -107,9 +128,14 @@ def run_tag(docs: TagDocuments, revisions: list[str], reader: str, out_root: Pat
         )
         for issue in issues[:5]:
             print(f"  IFC: {issue}")
+        previous = eq
     done = [r for r in docs.revisions if (tag_dir / r / EQUIPMENT_FILE).exists()]
     for old_rev, new_rev in zip(done, done[1:], strict=False):
         print(f"{docs.tag} delta: {write_delta(tag_dir, old_rev, new_rev, docs)}")
+    for rev in done:
+        entry = commit(tag_dir, rev)
+        if entry:
+            print(f"  committed {entry['commit']}")
 
 
 def main(argv: list[str] | None = None) -> int:
