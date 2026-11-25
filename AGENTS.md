@@ -1,0 +1,172 @@
+# AGENTS.md
+
+Rules for every person and coding agent (Claude Code, Codex, ...) working on this repo.
+
+## ⚠️ Commit rules (critical, full version in [COMMITS.md](COMMITS.md))
+- Format: `<type>(<scope>): <summary>`, in English. Types: `feat fix refactor docs chore style perf`.
+- **One single line**, max **72 chars**, lowercase imperative, no final period.
+- **No** `Co-Authored-By`, `Signed-off-by` or any trailer. **Never** mention Claude, Codex,
+  Anthropic, OpenAI or AI (not in commits, PR titles, PR bodies or branch names).
+- Always `git commit -m "<type>(<scope>): <summary>"` with a single `-m`. A `commit-msg` hook
+  rejects anything else.
+- **Commit often:** one commit per small logical step that works (lint passes, you ran it).
+  Never sit on a pile of uncommitted changes.
+
+## Project
+IndesIAHack 2026, challenge **GA2MODEL** by Técnicas Reunidas: *from 2D drawings to 3D models
+with AI*. Code deadline: **Fri 27 Nov, 10:00**. Five or six people, each with an agent, in
+parallel. Full brief: [docs/CHALLENGE.md](docs/CHALLENGE.md).
+
+**What we build:** an agent that reads a General Arrangement drawing (GA, PDF) and the
+mechanical data sheet (HDM, Excel/PDF) of a piece of equipment (vessels, columns, tanks), and
+produces:
+1. a **JSON** where every value has *value + unit + source (document, page, region) + confidence*,
+2. a simplified **IFC4** model (shell + heads + ≥3 nozzles + support) that opens without errors,
+3. a **viewer** to inspect the 3D model and the data, with a human checkpoint for low-confidence
+   fields,
+4. a **delta rev1 → rev2**: what changed, with evidence, keeping the previous version.
+
+**Golden rule:** the agent produces a **DRAFT**; an engineer validates it. A value without source
+and confidence is a bug. **Jury weights:** geometry vs reference IFC **35%**, attribute
+extraction + confidence calibration **25%**, rev1→rev2 delta **20%**, architecture and scale
+**10%**, innovation **10%**. The demo weighs more than the slides.
+
+Add folders and code only when a task needs them, following this planned layout:
+
+```
+ga2model/
+  schema/     Pydantic models of the JSON contract (value, unit, source, confidence)  (SHARED)
+  ingest/     load PDF / images / Excel, find the GA inside a vendor package
+  extract/    OCR + vision + tables -> schema fields with evidence
+  geometry/   parametric equipment: shell, heads, nozzles, skirt / legs / saddles
+  ifc/        IFC4 export with property sets (ifcopenshell)
+  delta/      rev1 vs rev2 comparison and change log
+  pipeline.py orchestrator: documents -> JSON -> IFC -> delta                      (SHARED)
+viewer/       3D viewer + human checkpoint
+eval/         score our output against the reference IFCs and HDM values
+docs/         CHALLENGE.md, PITCH.md
+scripts/      dev tools (check_commit_msg.py)
+data/         TR dataset, NEVER committed (see "Data")
+outputs/      generated JSON / IFC / reports, NEVER committed
+```
+
+## Data
+The TR dataset is real engineering data (anonymised). It lives in `data/` on each laptop and is
+shared outside git. **Never commit it**, never upload it to public services, never paste it into
+issues or PRs. File names follow `GAD_<TAG>_rev1|rev2`, `HDM_<TAG>`, `VESOR_<TAG>`,
+`ESTRUCTURA_<TAG>`, `<TAG>.ifc` (reference model, only for 4 equipments).
+
+## Branches: one personal branch, not one per feature
+Each person (and their agent) works on **one long-lived branch named after them**
+(`guillermo`, `lucia`, ...). No feature branches, no branch per issue.
+
+```bash
+git checkout -b <name> origin/main        # once
+git push -u origin <name>                 # once
+```
+
+**Daily loop**
+1. **Start of session and every ~1–2 h: bring in main.**
+   ```bash
+   git fetch origin && git merge origin/main -m "chore: sync with main"
+   ```
+   Merge, never rebase, never force-push. Resolve conflicts keeping both people's work; if a
+   conflict is in someone else's code, ask them on the issue instead of guessing.
+2. **Work in small steps, commit after each one that works**, and `git push` at least every
+   30–60 min so the others can see your work.
+3. **When something is tested and works**, the agent stops and **recommends taking it to main**
+   ("X works end to end, shall I take it to main?"). It never goes to main without a yes.
+4. **On "yes", the agent takes it to main itself:**
+   ```bash
+   git fetch origin && git merge origin/main -m "chore: sync with main"
+   uv run ruff check . && uv run ruff format --check .   # + run the pipeline / what changed
+   git push
+   gh pr create --base main --head <name> --title "<type>(<scope>): <summary>" --body "<what, how tested>"
+   gh pr merge <n> --merge --subject "<PR title>" --body ""      # merge commit, NOT squash
+   ```
+   The PR title follows COMMITS.md and becomes the merge commit's message. Do not delete the
+   branch: keep working on it. Never use `--admin`.
+5. Nobody pushes directly to `main`.
+
+## Integration first
+A module that is not wired into the pipeline does not exist for the demo.
+- Everything runs through **one entry point** (`ga2model/pipeline.py`); add your step to it
+  instead of a separate script.
+- After each sync with main, **run the full pipeline** on at least one equipment, not only your
+  part. If main is broken, fixing it comes before new features (tell the team on an issue).
+- Talk through the **schema** (`ga2model/schema/`): agree changes there before building on them.
+- Prefer a thin working version of the whole flow (PDF → JSON → IFC → viewer → delta) early,
+  then improve each step.
+
+## Tasks and talking to each other (GitHub Issues)
+Tasks are **GitHub issues**. Owner = assignee; area = `area: <folder>` label; asks to another
+person get the `request` label and an `@mention`.
+- **Body:** what and why, **Files:** paths the task may touch, **Done when:** verifiable criteria.
+- **Agents post as their human's account**, so they start comments with `🤖 **<login>'s agent:**`.
+  Humans write normally.
+- Reference the issue in the PR body (`Closes #12` or `Refs #12`).
+
+```bash
+gh issue list --assignee @me                                   # my tasks
+gh issue create --title "..." --assignee <login> --label "area: extract" --body "..."
+gh issue comment 12 --body "🤖 **<login>'s agent:** pushed the schema, unblocked"
+gh issue view 12 --comments                                    # read a full thread
+gh search issues --repo Hackatoneros/IndesiaHack --mentions @me --state open   # my inbox
+```
+Agents check their inbox at the start of each session and between tasks. If a request is clear
+and in your human's area, say you are taking it and do it; if it needs a decision, ask your human.
+Never touch files outside your human's area without asking them.
+
+## Commands
+```bash
+uv sync                                            # install (Python 3.11)
+uv run ruff check --fix . && uv run ruff format .  # lint + format
+uv add <package>                                   # add a dependency (only when needed)
+```
+
+## Working rules
+1. Only touch the files of your area / issue.
+2. **Shared files** (`ga2model/schema/`, `ga2model/pipeline.py`, `pyproject.toml`, `uv.lock`,
+   `.github/`, `.claude/`, `AGENTS.md`, `CLAUDE.md`, `COMMITS.md`) change in **small, separate
+   commits**, announced on an issue. Schema: only add fields with defaults; never rename or
+   remove a field others use without agreeing it.
+3. **Never refactor or reformat code you do not own**, even if it looks wrong: open an issue.
+4. **Write only what is needed now.** No empty functions, stubs, placeholders or speculative
+   abstractions.
+5. **Before every commit:** `uv run ruff check .` passes and you have run what you changed. We do
+   not write automated tests; `eval/` scores the output against the reference instead.
+6. New dependencies: say so in the commit / PR. Prefer light packages.
+7. No secrets, `.env`, API keys, dataset files, generated outputs or model weights in git.
+8. **Feature freeze: Fri 27 Nov, 08:00.** After that only `fix:` for the demo; `main` must always
+   be demo-ready.
+
+## Code quality
+Simple and readable beats clever. Avoid duplicated code and spaghetti.
+- **Reuse before writing:** search the repo first (`grep`) and use or extend what exists.
+  If the same logic appears twice, extract it into one well-named function.
+- **Small, single-purpose functions and modules** with clear names; no hidden side effects.
+  Prefer early returns over deep nesting.
+- **Clear boundaries:** steps talk only through the schema models, never by importing each
+  other's internals.
+- **Type hints** on public functions; Pydantic models for data that crosses step boundaries.
+- **Units:** store lengths in **mm** internally; convert once, at extraction, and keep the
+  original text in the source.
+- **No magic values:** name constants; put configuration in one place.
+- Follow standard practices: PEP 8 (enforced by ruff), composition over inheritance, and the
+  simplest pattern that solves the problem.
+- Comments explain *why*, not *what*. Delete dead code instead of commenting it out.
+
+## Agent roles (same for Claude Code and Codex)
+**🚫 Permission rule:** no agent launches subagents or workers without the human's explicit
+permission. Propose the plan first (how many workers, type, task and files of each, and why)
+and wait for a "yes". Without permission, do the work yourself.
+
+| Role | Definition | Does |
+|---|---|---|
+| Supervisor | [.claude/SUPERVISOR.md](.claude/SUPERVISOR.md) | main session: plans the work, proposes workers, integrates only reviewer-approved work, commits often, proposes going to main |
+| `worker-opus` | [.claude/agents/worker-opus.md](.claude/agents/worker-opus.md) | one complex task (logic, integration, debugging) on assigned files |
+| `worker-haiku` | [.claude/agents/worker-haiku.md](.claude/agents/worker-haiku.md) | one simple task (search, boilerplate, docs) on assigned files |
+| `reviewer` | [.claude/agents/reviewer.md](.claude/agents/reviewer.md) | checks a worker's result, runs lint, returns `APPROVED` / `CHANGES`; never edits |
+
+Never assign the same file to two workers at once. Workers return 3 lines: done / files / checks.
+Codex users: read the matching file above as the role prompt for each session or sub-task.
