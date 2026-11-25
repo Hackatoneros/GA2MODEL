@@ -2,24 +2,41 @@
 
 Built from plain entities (no ifcopenshell.api) so it does not depend on the api version.
 Every part carries its values and their provenance (source + confidence) as property sets.
+
+GlobalIds are derived from the TAG and a stable key (the part name for parts), so an element
+keeps its id across revisions and BIM tools keep the links, comments and connections made on it.
+Owner history (who, which tool, when) and references to the source documents of the revision
+let an engineer trace the model back to the drawings it was read from.
 """
 
 from __future__ import annotations
 
 import math
+import re
+import time
+import uuid
 from pathlib import Path
 
 import ifcopenshell
 import ifcopenshell.guid
 
 from ga2model.geometry import Box, Cylinder, HeadSolid, Part
-from ga2model.schema import Equipment, Value, get_value, iter_values
+from ga2model.schema import DocumentRef, Equipment, Value, get_value, iter_values
 
 HEAD_PROFILE_SEGMENTS = 16
 PART_CLASS = {"nozzle": "IfcPipeFitting"}
 DEFAULT_PART_CLASS = "IfcBuildingElementProxy"
 DATA_PSET = "Pset_GA2MODEL_Data"
 PROVENANCE_PSET = "Pset_GA2MODEL_Provenance"
+GUID_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "ga2model/ifc")
+
+# Owner history: the model is a draft made by the tool, until an engineer approves it.
+ORG_NAME = "Hackatoneros"
+APP_NAME = "GA2MODEL"
+APP_VERSION = "0.1.0"
+PERSON_NAME = "GA2MODEL draft"
+# Revision written in a file name: GAD_<TAG>_rev2.pdf, HDM_<TAG>_rev1.pdf, BOMBA-GA1-Rev0.pdf
+FILE_REVISION = re.compile(r"[_-](rev\d+)$", re.IGNORECASE)
 
 
 def _cross(a, b):
@@ -35,6 +52,11 @@ def _perpendicular(axis):
     return _unit(_cross(axis, (0.0, 0.0, 1.0))) if abs(axis[2]) < 0.9 else (1.0, 0.0, 0.0)
 
 
+def file_revision(name: str) -> str | None:
+    match = FILE_REVISION.search(Path(name).stem)
+    return match.group(1).lower() if match else None
+
+
 def describe_source(value: Value) -> str:
     if not value.sources:
         return ""
@@ -44,7 +66,8 @@ def describe_source(value: Value) -> str:
 
 
 class _Writer:
-    def __init__(self) -> None:
+    def __init__(self, tag: str) -> None:
+        self.tag = tag
         self.f = ifcopenshell.file(schema="IFC4")
         self.origin = self._placement3d((0.0, 0.0, 0.0))
         self.context = self.f.create_entity(
@@ -62,8 +85,9 @@ class _Writer:
             TargetView="MODEL_VIEW",
         )
 
-    def guid(self) -> str:
-        return ifcopenshell.guid.new()
+    def guid(self, key: str) -> str:
+        """Same TAG + key -> same GlobalId in every revision."""
+        return ifcopenshell.guid.compress(uuid.uuid5(GUID_NAMESPACE, f"{self.tag}/{key}").hex)
 
     def point(self, xyz):
         return self.f.create_entity("IfcCartesianPoint", Coordinates=tuple(float(c) for c in xyz))
@@ -146,7 +170,7 @@ class _Writer:
         profile = self.f.create_entity(
             "IfcArbitraryClosedProfileDef", ProfileType="AREA", OuterCurve=curve
         )
-        radial = (1.0, 0.0, 0.0)
+        radial = _perpendicular(solid.axis)
         position = self._placement3d(solid.base, _cross(radial, solid.axis), radial)
         axis = self.f.create_entity(
             "IfcAxis1Placement", Location=self.point((0, 0, 0)), Axis=self.direction((0, 1, 0))
@@ -194,19 +218,76 @@ class _Writer:
         ]
         if not values:
             return
+        key = f"{owner.GlobalId}/{name}"
         pset = self.f.create_entity(
-            "IfcPropertySet", GlobalId=self.guid(), Name=name, HasProperties=values
+            "IfcPropertySet", GlobalId=self.guid(key), Name=name, HasProperties=values
         )
         self.f.create_entity(
             "IfcRelDefinesByProperties",
-            GlobalId=self.guid(),
+            GlobalId=self.guid(f"{key}/rel"),
             RelatedObjects=[owner],
             RelatingPropertyDefinition=pset,
         )
 
+    def owner_history(self):
+        organization = self.f.create_entity("IfcOrganization", Name=ORG_NAME)
+        person = self.f.create_entity("IfcPerson", FamilyName=PERSON_NAME)
+        user = self.f.create_entity(
+            "IfcPersonAndOrganization", ThePerson=person, TheOrganization=organization
+        )
+        application = self.f.create_entity(
+            "IfcApplication",
+            ApplicationDeveloper=organization,
+            Version=APP_VERSION,
+            ApplicationFullName=APP_NAME,
+            ApplicationIdentifier=APP_NAME,
+        )
+        return self.f.create_entity(
+            "IfcOwnerHistory",
+            OwningUser=user,
+            OwningApplication=application,
+            ChangeAction="NOTDEFINED",
+            CreationDate=int(time.time()),
+        )
+
+    def documents(self, owner, documents: list[DocumentRef]) -> None:
+        """Reference each source document from `owner`; the link id is stable per document kind."""
+        for doc in documents:
+            pages = f", {doc.pages} pages" if doc.pages else ""
+            info = self.f.create_entity(
+                "IfcDocumentInformation",
+                Identification=doc.name,
+                Name=doc.name,
+                Description=f"{doc.kind} source document{pages}",
+                Location=doc.name,
+                Purpose=doc.kind,
+                Revision=file_revision(doc.name),
+            )
+            reference = self.f.create_entity(
+                "IfcDocumentReference",
+                Location=doc.name,
+                Identification=doc.kind,
+                Name=doc.name,
+                ReferencedDocument=info,
+            )
+            self.f.create_entity(
+                "IfcRelAssociatesDocument",
+                GlobalId=self.guid(f"{owner.GlobalId}/document/{doc.kind}"),
+                RelatedObjects=[owner],
+                RelatingDocument=reference,
+            )
+
+    def stamp(self, history) -> None:
+        """Give every rooted entity the owner history (one pass, after the model is built)."""
+        for entity in self.f.by_type("IfcRoot"):
+            entity.OwnerHistory = history
+
     def aggregate(self, parent, children) -> None:
         self.f.create_entity(
-            "IfcRelAggregates", GlobalId=self.guid(), RelatingObject=parent, RelatedObjects=children
+            "IfcRelAggregates",
+            GlobalId=self.guid(f"{parent.GlobalId}/aggregates"),
+            RelatingObject=parent,
+            RelatedObjects=children,
         )
 
 
@@ -225,11 +306,11 @@ def _value_props(eq: Equipment, paths: list[str]) -> tuple[dict, dict]:
 
 
 def write_ifc(eq: Equipment, parts: list[Part], path: Path) -> None:
-    w = _Writer()
     tag = str(eq.tag.value)
+    w = _Writer(tag)
     project = w.f.create_entity(
         "IfcProject",
-        GlobalId=w.guid(),
+        GlobalId=w.guid("project"),
         Name=f"GA2MODEL {tag}",
         RepresentationContexts=[w.context],
         UnitsInContext=w.units(),
@@ -237,7 +318,7 @@ def write_ifc(eq: Equipment, parts: list[Part], path: Path) -> None:
     site_place = w.local_placement()
     site = w.f.create_entity(
         "IfcSite",
-        GlobalId=w.guid(),
+        GlobalId=w.guid("site"),
         Name="Site",
         ObjectPlacement=site_place,
         CompositionType="ELEMENT",
@@ -245,7 +326,7 @@ def write_ifc(eq: Equipment, parts: list[Part], path: Path) -> None:
     building_place = w.local_placement(site_place)
     building = w.f.create_entity(
         "IfcBuilding",
-        GlobalId=w.guid(),
+        GlobalId=w.guid("building"),
         Name="Plant",
         ObjectPlacement=building_place,
         CompositionType="ELEMENT",
@@ -253,7 +334,7 @@ def write_ifc(eq: Equipment, parts: list[Part], path: Path) -> None:
     storey_place = w.local_placement(building_place)
     storey = w.f.create_entity(
         "IfcBuildingStorey",
-        GlobalId=w.guid(),
+        GlobalId=w.guid("storey"),
         Name="Grade",
         ObjectPlacement=storey_place,
         CompositionType="ELEMENT",
@@ -266,16 +347,16 @@ def write_ifc(eq: Equipment, parts: list[Part], path: Path) -> None:
     tank_place = w.local_placement(storey_place)
     tank = w.f.create_entity(
         "IfcTank",
-        GlobalId=w.guid(),
+        GlobalId=w.guid("equipment"),
         Name=tag,
-        Description=f"{eq.status} rev {eq.revision}",
+        Description=f"{eq.status} {eq.revision}",
         ObjectType=str(eq.equipment_type.value),
         ObjectPlacement=tank_place,
         PredefinedType="PRESSUREVESSEL",
     )
     w.f.create_entity(
         "IfcRelContainedInSpatialStructure",
-        GlobalId=w.guid(),
+        GlobalId=w.guid(f"{storey.GlobalId}/contains"),
         RelatedElements=[tank],
         RelatingStructure=storey,
     )
@@ -283,13 +364,14 @@ def write_ifc(eq: Equipment, parts: list[Part], path: Path) -> None:
     data, provenance = _value_props(eq, equipment_paths)
     w.pset(tank, DATA_PSET, {"Status": eq.status, "Revision": eq.revision, **data})
     w.pset(tank, PROVENANCE_PSET, provenance)
+    w.documents(tank, eq.documents)
 
     elements = []
     for part in parts:
         ifc_class = PART_CLASS.get(part.role, DEFAULT_PART_CLASS)
         element = w.f.create_entity(
             ifc_class,
-            GlobalId=w.guid(),
+            GlobalId=w.guid(f"part/{part.name}"),
             Name=part.name,
             ObjectType=part.role.upper(),
             ObjectPlacement=w.local_placement(tank_place),
@@ -302,6 +384,7 @@ def write_ifc(eq: Equipment, parts: list[Part], path: Path) -> None:
         w.pset(element, PROVENANCE_PSET, {**provenance, **notes})
         elements.append(element)
     w.aggregate(tank, elements)
+    w.stamp(w.owner_history())
     path.parent.mkdir(parents=True, exist_ok=True)
     w.f.write(str(path))
 

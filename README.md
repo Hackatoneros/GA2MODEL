@@ -24,12 +24,14 @@ git checkout -b <your-name> origin/main && git push -u origin <your-name> # your
 uv run python scripts/board.py check --write                              # "Board check OK (full round trip)"
 ```
 
-Put the TR dataset in `data/` (shared outside git, never committed). The team's Databricks volume
-`dat_hack_tc06.raw_sch.raw_vol` is the shared copy. With the [Databricks CLI](https://docs.databricks.com/dev-tools/cli/install.html)
+Put the TR dataset in `data/` (shared outside git, never committed). The shared copy is in the
+Databricks **workspace** folder `/Workspace/Shared/Dataset-tecnicasreunidas` (not in the Unity
+Catalog volume, which is empty). With the [Databricks CLI](https://docs.databricks.com/dev-tools/cli/install.html)
 logged in (`databricks auth login --host https://adb-7405608071222425.5.azuredatabricks.net --profile hack`):
 
 ```bash
-databricks fs cp -r dbfs:/Volumes/dat_hack_tc06/raw_sch/raw_vol ./data/tr -p hack --overwrite
+databricks workspace export-dir /Workspace/Shared/Dataset-tecnicasreunidas ./data/tr -p hack   # ~126 MB, 41 files
+uv run python -m ga2model.pipeline --all --data data/tr --out outputs/tr                        # real data only
 ```
 
 The hooks run ruff on every commit and reject commit messages that break
@@ -65,6 +67,7 @@ keys. A local vision model (Ollama) is an optional extra reader for what the rul
 
 ```bash
 uv run python -m eval.synthetic                               # synthetic sample in data/SYNTH-V101 (until the TR data is in data/)
+uv run python -m eval.synthetic_horizontal                    # horizontal vessel on saddles in data/SYNTH-H201
 uv run python -m ga2model.pipeline --tag SYNTH-V101           # rev1 + rev2 -> outputs/SYNTH-V101/ (JSON, IFC, delta)
 uv run python -m ga2model.pipeline --all                      # every TAG found in data/
 uv run python -m eval.score                                   # outputs/eval/report.md (accuracy, calibration, geometry, delta)

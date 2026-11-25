@@ -53,6 +53,15 @@ def _is_nozzle(mesh: Mesh) -> bool:
     return mesh.object_type.upper() == "NOZZLE" or bool(NOZZLE_NAME.match(mesh.name.upper()))
 
 
+def _cylinder_size(mesh: Mesh) -> tuple[float, float]:
+    """(diameter, length) of a cylinder lying along any axis: two box extents are the diameter."""
+    lo, hi = mesh.bbox
+    extents = sorted(hi[i] - lo[i] for i in range(3))
+    diameter = extents[1]
+    length = max(extents, key=lambda e: abs(e - diameter))
+    return diameter, length
+
+
 def _element_counts(model) -> dict[str, int]:
     return dict(Counter(e.is_a() for e in model.by_type("IfcProduct")))
 
@@ -82,8 +91,7 @@ def _from_meshes(meshes: list[Mesh]) -> GeometrySummary:
     shell = next((m for m in meshes if _is_shell(m)), None)
     diameter = length = None
     if shell is not None:
-        lo, hi = shell.bbox
-        diameter, length = hi[0] - lo[0], hi[2] - lo[2]
+        diameter, length = _cylinder_size(shell)
     nozzles = {m.name.upper().replace("-", ""): m.centre for m in meshes if _is_nozzle(m)}
     return GeometrySummary(height, width, diameter, length, nozzles, origin=origin)
 

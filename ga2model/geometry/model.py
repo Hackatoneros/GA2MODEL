@@ -1,4 +1,8 @@
-"""Parametric equipment: turn an `Equipment` into solids placed in mm (vertical vessel family).
+"""Parametric equipment: turn an `Equipment` into solids placed in mm.
+
+Vertical vessels (skirt or legs) and horizontal vessels (saddles) share one builder: a `Frame`
+maps the nozzle `elevation` axis and the nozzle angle onto the vessel axis (Z or X, see the
+schema conventions).
 
 Each part lists the schema paths it is built from: the link from a 3D element back to the
 values, and from there to the drawing region they were read from.
@@ -13,7 +17,7 @@ from ga2model.schema import Equipment, Head, Nozzle
 
 Vec3 = tuple[float, float, float]
 UP: Vec3 = (0.0, 0.0, 1.0)
-DOWN: Vec3 = (0.0, 0.0, -1.0)
+EAST: Vec3 = (1.0, 0.0, 0.0)
 
 # Simplified catalogue data (ASME B36.10 pipe OD, B16.5 class 150 flange OD), mm by DN.
 PIPE_OD = {
@@ -37,6 +41,8 @@ LEG_SIZE = 200.0
 LEG_COUNT = 4
 LEG_OVERLAP = 300.0  # legs run this far up the shell
 SKIRT_THICKNESS_RATIO = 1.0  # skirt plate = shell thickness
+SADDLE_WIDTH = 250.0  # along the vessel axis
+SADDLE_SPAN_RATIO = 0.7  # across the vessel, of the shell outer diameter
 
 
 @dataclass(frozen=True)
@@ -79,20 +85,44 @@ class Part:
 
 @dataclass
 class Frame:
-    """Main dimensions every part needs, resolved once."""
+    """Main dimensions every part needs, resolved once, and the vessel axis they hang from.
+
+    Positions along the axis are in the nozzle `elevation` coordinate: absolute Z for a vertical
+    vessel, X from the first tangent line for a horizontal one."""
 
     inner_radius: float
     thickness: float
     tangent_length: float
-    bottom_tl: float
+    support_height: float
+    horizontal: bool
 
     @property
     def outer_radius(self) -> float:
         return self.inner_radius + self.thickness
 
     @property
-    def top_tl(self) -> float:
-        return self.bottom_tl + self.tangent_length
+    def axis(self) -> Vec3:
+        return EAST if self.horizontal else UP
+
+    @property
+    def start_tl(self) -> float:
+        return 0.0 if self.horizontal else self.support_height
+
+    @property
+    def end_tl(self) -> float:
+        return self.start_tl + self.tangent_length
+
+    def point(self, position: float) -> Vec3:
+        """The point on the vessel axis at `position` (elevation coordinate)."""
+        if self.horizontal:
+            return (position, 0.0, self.support_height)
+        return (0.0, 0.0, position)
+
+    def radial(self, angle_deg: float) -> Vec3:
+        """Unit direction away from the axis for a nozzle angle."""
+        if self.horizontal:
+            return section_direction(angle_deg)
+        return plan_direction(angle_deg)
 
 
 def _num(value: float | None, name: str) -> float:
@@ -106,7 +136,8 @@ def _frame(eq: Equipment) -> Frame:
         inner_radius=_num(eq.shell.inner_diameter.number, "shell.inner_diameter") / 2,
         thickness=_num(eq.shell.thickness.number, "shell.thickness"),
         tangent_length=_num(eq.shell.tangent_length.number, "shell.tangent_length"),
-        bottom_tl=_num(eq.support.height.number, "support.height"),
+        support_height=_num(eq.support.height.number, "support.height"),
+        horizontal=eq.horizontal,
     )
 
 
@@ -120,30 +151,67 @@ def plan_direction(angle_deg: float) -> Vec3:
     return (math.sin(rad), math.cos(rad), 0.0)
 
 
+def section_direction(angle_deg: float) -> Vec3:
+    """Horizontal vessels: 0 deg = up (+Z), clockwise looking along +X (90 deg = -Y)."""
+    rad = math.radians(angle_deg)
+    return (0.0, -math.sin(rad), math.cos(rad))
+
+
+def _scaled(v: Vec3, k: float) -> Vec3:
+    return (k * v[0], k * v[1], k * v[2])
+
+
+def _head_end(frame: Frame, top: bool) -> tuple[float, Vec3]:
+    """(tangent line position, outward axis) of the top / bottom head."""
+    if top:
+        return frame.end_tl, frame.axis
+    return frame.start_tl, _scaled(frame.axis, -1.0)
+
+
 def _shell(frame: Frame) -> Part:
     solid = Cylinder(
-        (0, 0, frame.bottom_tl), UP, frame.tangent_length, frame.outer_radius, frame.inner_radius
+        frame.point(frame.start_tl),
+        frame.axis,
+        frame.tangent_length,
+        frame.outer_radius,
+        frame.inner_radius,
     )
     paths = ["shell.inner_diameter", "shell.thickness", "shell.tangent_length", "support.height"]
     return Part("Shell", "shell", [solid], paths)
 
 
 def _head(frame: Frame, head: Head) -> Part:
-    top = head.position == "top"
+    tl, axis = _head_end(frame, head.position == "top")
     depth = (head.depth.number or 0.0) + frame.thickness
-    base = (0.0, 0.0, frame.top_tl if top else frame.bottom_tl)
-    solid = HeadSolid(base, UP if top else DOWN, frame.outer_radius, depth, str(head.kind.value))
+    solid = HeadSolid(frame.point(tl), axis, frame.outer_radius, depth, str(head.kind.value))
     pos = head.position
     paths = [f"heads.{pos}.kind", f"heads.{pos}.depth", "shell.inner_diameter"]
     return Part(f"Head {pos}", "head", [solid], paths)
 
 
+def _saddles(frame: Frame, eq: Equipment) -> Part:
+    """Two blocks under the shell, centred on it, tall enough to touch the shell at their edges."""
+    paths = ["support.kind", "support.height", "support.spacing"]
+    spacing = _num(eq.support.spacing.number, "support.spacing")
+    span = SADDLE_SPAN_RATIO * 2 * frame.outer_radius
+    touch = math.sqrt(frame.outer_radius**2 - (span / 2) ** 2)
+    height = frame.support_height - touch
+    middle = frame.tangent_length / 2
+    blocks = [
+        Box((middle + side * spacing / 2, 0.0, height / 2), (SADDLE_WIDTH, span, height))
+        for side in (-1, 1)
+    ]
+    return Part("Support saddles", "support", blocks, paths)
+
+
 def _support(frame: Frame, eq: Equipment) -> Part:
     kind = str(eq.support.kind.value)
     paths = ["support.kind", "support.height"]
+    if frame.horizontal:
+        return _saddles(frame, eq)
     if kind == "legs":
         radius = frame.outer_radius - LEG_SIZE / 2
-        height = frame.bottom_tl + LEG_OVERLAP
+        height = frame.support_height + LEG_OVERLAP
         legs = [
             Box(
                 _add((0, 0, height / 2), plan_direction(45 + 90 * i), radius),
@@ -153,7 +221,7 @@ def _support(frame: Frame, eq: Equipment) -> Part:
         ]
         return Part("Support legs", "support", legs, paths)
     inner = frame.outer_radius - frame.thickness * SKIRT_THICKNESS_RATIO
-    skirt = Cylinder((0, 0, 0), UP, frame.bottom_tl, frame.outer_radius, inner)
+    skirt = Cylinder((0, 0, 0), UP, frame.support_height, frame.outer_radius, inner)
     notes = [] if kind == "skirt" else [f"support '{kind}' modelled as a skirt"]
     return Part("Support skirt", "support", [skirt], paths, notes)
 
@@ -176,7 +244,7 @@ def _nozzle_solids(start: Vec3, axis: Vec3, neck: float, dn: float) -> list[Soli
 
 
 def _shell_nozzle(frame: Frame, nozzle: Nozzle, dn: float) -> tuple[list[Solid], list[str]]:
-    direction = plan_direction(nozzle.orientation.number or 0.0)
+    direction = frame.radial(nozzle.orientation.number or 0.0)
     elevation = _num(nozzle.elevation.number, f"nozzles.{nozzle.mark}.elevation")
     _, _, flange_t = _flange_size(dn)
     projection = nozzle.projection.number or 0.0
@@ -184,7 +252,7 @@ def _shell_nozzle(frame: Frame, nozzle: Nozzle, dn: float) -> tuple[list[Solid],
     if projection < frame.outer_radius + flange_t + MIN_NECK_OUTSIDE:
         projection = frame.outer_radius + flange_t + MIN_NECK_OUTSIDE
         notes.append("projection shorter than the shell radius: drawn at the minimum")
-    start = _add((0, 0, elevation), direction, frame.inner_radius)
+    start = _add(frame.point(elevation), direction, frame.inner_radius)
     neck = projection - flange_t - frame.inner_radius
     return _nozzle_solids(start, direction, neck, dn), notes
 
@@ -193,13 +261,13 @@ def _head_nozzle(frame: Frame, eq: Equipment, nozzle: Nozzle, dn: float) -> list
     top = nozzle.location.value == "top_head"
     head = next(h for h in eq.heads if h.position == ("top" if top else "bottom"))
     depth = (head.depth.number or 0.0) + frame.thickness
-    axis = UP if top else DOWN
-    tl = frame.top_tl if top else frame.bottom_tl
+    tl, axis = _head_end(frame, top)
     face = nozzle.elevation.number
     if face is None:
-        face = tl + (depth + HEAD_NOZZLE_STANDOUT) * axis[2]
+        outward = 1.0 if top else -1.0
+        face = tl + (depth + HEAD_NOZZLE_STANDOUT) * outward
     offset = nozzle.offset.number or 0.0
-    centre = _add((0, 0, tl), plan_direction(nozzle.orientation.number or 0.0), offset)
+    centre = _add(frame.point(tl), frame.radial(nozzle.orientation.number or 0.0), offset)
     _, _, flange_t = _flange_size(dn)
     neck = abs(face - tl) - flange_t
     return _nozzle_solids(centre, axis, neck, dn)

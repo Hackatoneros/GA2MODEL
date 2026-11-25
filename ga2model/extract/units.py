@@ -41,7 +41,10 @@ def to_float(token: str) -> float | None:
         return None
     if _THOUSANDS.match(token):
         return float(re.sub(r"[.,]", "", token))
-    return float(token.replace(",", "."))
+    try:
+        return float(token.replace(",", "."))
+    except ValueError:  # `3.10.2` style clause numbers are not quantities
+        return None
 
 
 def first_number(text: str) -> tuple[float, str] | None:
@@ -169,9 +172,13 @@ def parse_rating(text: str) -> str | None:
     return None
 
 
+FLANGE_TYPES = ("LWN", "WN", "SO", "BL", "SW", "LJ")  # written fused with the facing: `WNRF`
+
+
 def parse_facing(text: str) -> str | None:
-    norm = normalize(text)
+    norm = normalize(text).replace(".", "")  # `R.F.` -> `RF`
+    types = "|".join(FLANGE_TYPES)
     for code in ("RTJ", "RF", "FF", "MFM", "TG"):
-        if re.search(rf"\b{code}\b", norm):
+        if re.search(rf"\b(?:{types})?{code}\b", norm):
             return code
     return None

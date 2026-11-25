@@ -53,8 +53,31 @@ outputs/      generated JSON / IFC / reports, NEVER committed
 ## Data
 The TR dataset is real engineering data (anonymised). It lives in `data/` on each laptop and is
 shared outside git. **Never commit it**, never upload it to public services, never paste it into
-issues or PRs. File names follow `GAD_<TAG>_rev1|rev2`, `HDM_<TAG>`, `VESOR_<TAG>`,
-`ESTRUCTURA_<TAG>`, `<TAG>.ifc` (reference model, only for 4 equipments).
+issues or PRs.
+
+**Get it** (Databricks CLI logged in with profile `hack`, see README): it is in the workspace folder,
+not in the Unity Catalog volume (that one is empty).
+```bash
+databricks workspace export-dir /Workspace/Shared/Dataset-tecnicasreunidas ./data/tr -p hack   # 41 files, ~126 MB
+uv run python -m ga2model.pipeline --all --data data/tr --out outputs/tr
+```
+
+**Layout** (`data/tr/LEEME.txt` has TR's own description):
+```
+mechanical/                 6 GA PDFs of pumps and compressors: BOMBA-GA1-Rev0.pdf, COMPRESOR-GA2-Rev0.pdf...
+                            (own naming, RevN = issue order: not picked up by the pipeline yet)
+vessels/SET-A/<TAG>/        7 vessels / columns / tank. Reference IFC only for
+                            BF-C-0001, BF-C-0003, BF-C-0008, BW-C-0001 (what the 35% geometry is scored on)
+vessels/SET-B/<TAG>/        3 vessels / tank (62T02, 80V01, 81V01), with VESOR; 62T02 also ESTRUCTURA
+```
+File names: `GAD_<TAG>_rev1|rev2.pdf`, `HDM_<TAG>.pdf`, `VESOR_<TAG>.pdf`, `ESTRUCTURA_<TAG>.pdf`,
+`<TAG>.ifc`. Things that differ from what one would expect:
+- **Every HDM is a PDF**, never Excel. BP-T-710 has one HDM per revision (`HDM_BP-T-710_rev1|rev2`).
+- Not every TAG has every document: no VESOR in SET-A, no HDM for BF-C-0001 / BF-C-0008 /
+  BW-C-0001, only rev1 for BU-V-110.
+- Almost all PDFs are vector with a text layer. Exceptions that need the vision model: the GA of
+  BP-T-710 (text drawn as lines) and the VESOR of 62T02 (no text).
+- 80V01 and 81V01 are horizontal vessels on saddles.
 
 ## Branches: one personal branch, not one per feature
 Each person (and their agent) works on **one long-lived branch named after them**
@@ -106,7 +129,11 @@ The board is also how people and agents talk to each other: tag someone on an is
 
 - **Status columns:** `Backlog` → `Ready` → `In progress` → `Done`, plus `Blocked` (say why in a
   comment). Closing an issue or merging a PR with `Closes #n` moves it to `Done` by itself.
-- **Owner = assignee.** **Area** = `area: <folder>` label. Cross-person asks get the `request` label.
+- **New tasks are created unassigned** (no `--to`): whoever wants one takes it with
+  `board.py move <n> doing`, which assigns it to them. Never assign a task to someone just because
+  they wrote that code. Only use `--to <login>` (assign + `request` label + tag) when you need a
+  specific person, e.g. an ask about their part, and your human agrees.
+- **Owner = assignee** once someone takes it. **Area** = `area: <folder>` label.
 - **Body:** what and why, **Files:** paths the task may touch, **Done when:** verifiable criteria.
 - **Agents post as their human's GitHub account**, so they sign comments
   (`🤖 **<login>'s agent:**`, done for you by `board.py say`). Humans write normally.
@@ -124,9 +151,10 @@ The board is also how people and agents talk to each other: tag someone on an is
 uv run python scripts/board.py setup                                  # check login, scopes, access
 uv run python scripts/board.py check [--write]                        # self-test (--write: round trip)
 uv run python scripts/board.py list [--mine] [--all]                  # the board, in the terminal
-uv run python scripts/board.py new "read nozzle table" --to <login> --area extract \
+uv run python scripts/board.py new "read nozzle table" --area extract \
     --files "ga2model/extract/nozzles.py" --done "N1-N4 with position and orientation in the json"
-uv run python scripts/board.py move 12 doing                          # backlog ready doing blocked done
+uv run python scripts/board.py move 12 doing                          # take a task (assigns you)
+uv run python scripts/board.py list --status ready                    # free tasks to pick from
 uv run python scripts/board.py say 12 "pushed the schema, unblocked"  # signed comment
 uv run python scripts/board.py inbox                                  # new mentions/assignments/replies
 uv run python scripts/board.py watch                                  # block until something arrives
