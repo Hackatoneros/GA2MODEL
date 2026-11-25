@@ -253,7 +253,30 @@ def _derive(eq: Equipment) -> None:
             depth = round(diameter.number * ratio, 1)
             _fill(eq, f"heads.{position}.depth", _derived(depth, "mm", [head.kind, diameter], note))
     eq.heads.sort(key=lambda h: h.position != "top")
+    _nozzles_to_base(eq)
     _derive_nozzles(eq)
+
+
+def _nozzles_to_base(eq: Equipment) -> None:
+    """Move nozzle elevations the drawing measured from the bottom tangent line to the schema's
+    base datum, once, so the shell/head split and the geometry use one frame. On a horizontal
+    vessel the elevation axis already starts at the first tangent line: nothing to move."""
+    support = eq.support.height
+    if eq.horizontal or support.number is None:
+        return
+    support_is_default = bool(support.sources) and support.sources[0].method == "default"
+    for nozzle in eq.nozzles:
+        value = nozzle.elevation
+        if value.number is None or not value.sources or value.sources[0].datum != "bottom_tl":
+            continue
+        value.checks.append(
+            f"from bottom T.L.: {value.number:+.0f} + support {support.number:.0f}"
+            + (" (support height not found: default)" if support_is_default else "")
+        )
+        value.value = value.number + support.number
+        if support_is_default:
+            # The position on the vessel is right, its height above the base is not known.
+            value.confidence = min(value.confidence, support.confidence)
 
 
 def _tangent_lines(eq: Equipment) -> tuple[float, float] | None:

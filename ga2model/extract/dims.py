@@ -169,15 +169,40 @@ def _meaning(
     return None
 
 
+def _support_below_tl(dims: list[Dimension], tangents: list[float]) -> Dimension | None:
+    """The support height on a vertical vessel: the longest vertical dimension that starts at
+    the shell's lower TL and runs down. That TL is one where a dimension from above (the shell)
+    ends and one going down starts, so a "T.L." written in a detail does not count. Shorter
+    dimensions from the same TL are skirt sections; the ground or base mark under it is
+    written in too many ways to rely on."""
+    vertical = [d for d in dims if d.segment.vertical]
+    best = None
+    for tl in tangents:
+        from_above = any(abs(d.ends[1] - tl) <= MARK_TOL_PT and d.ends[0] < tl for d in vertical)
+        below = [
+            d
+            for d in vertical
+            if abs(d.ends[0] - tl) <= MARK_TOL_PT and d.ends[1] > tl + MARK_TOL_PT
+        ]
+        if from_above and below:
+            longest = max(below, key=lambda d: d.segment.length)
+            if best is None or tl > best[0]:  # the lowest such TL: page y grows downwards
+                best = (tl, longest)
+    return best[1] if best else None
+
+
 def dimension_candidates(page: Page) -> list[Candidate]:
     dims = find_dimensions(page)
     bonus = _scale_bonus(dims)
     tangents = _mark_positions(page, TANGENT_MARKS)
     bases = _mark_positions(page, BASE_MARKS)
     tangent_x = _mark_x(page, TANGENT_MARKS)
+    support = _support_below_tl(dims, tangents)
     found = []
     for dim in dims:
         path = _meaning(dim, tangents, bases, tangent_x)
+        if path is None and dim is support:
+            path = "support.height"
         if path is None:
             continue
         source = Source(
