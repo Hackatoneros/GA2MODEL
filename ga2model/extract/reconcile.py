@@ -383,11 +383,14 @@ def _normalize_elevation(eq: Equipment, value: Value) -> None:
 
 
 def _check(eq: Equipment, value: Value, path: str, ok: bool, name: str, message: str) -> None:
+    was_failed = f"fail: {name}" in value.checks
+    value.checks = [c for c in value.checks if c not in {f"ok: {name}", f"fail: {name}"}]
     if ok:
         value.checks.append(f"ok: {name}")
         return
     value.checks.append(f"fail: {name}")
-    value.confidence = round(value.confidence * CHECK_FAIL_FACTOR, 3)
+    if not was_failed:
+        value.confidence = round(value.confidence * CHECK_FAIL_FACTOR, 3)
     eq.findings.append(
         Finding(path=path, severity="warning", message=message, sources=value.sources)
     )
@@ -423,6 +426,35 @@ def _run_checks(eq: Equipment) -> None:
         _check(
             eq, test, "weights.test", ok, "empty < test", "empty weight is not below test weight"
         )
+
+
+def refresh_derived(eq: Equipment) -> Equipment:
+    """Recompute automatic dependants after an engineer changes their inputs."""
+    paths = ["support.height", "support.spacing"]
+    paths += [f"heads.{h.position}.depth" for h in eq.heads]
+    paths += [
+        f"nozzles.{n.mark}.{field}"
+        for n in eq.nozzles
+        for field in ("location", "projection", "offset")
+    ]
+    for path in paths:
+        value = get_value(eq, path)
+        if (
+            value
+            and value.review == "draft"
+            and value.sources
+            and value.sources[0].method in {"derived", "default"}
+        ):
+            set_value(eq, path, Value())
+    checked = {
+        *(f"nozzles.{n.mark}.{field}" for n in eq.nozzles for field in ("size_dn", "elevation")),
+        "weights.operating",
+        "weights.test",
+    }
+    eq.findings = [f for f in eq.findings if f.severity != "warning" or f.path not in checked]
+    _derive(eq)
+    _run_checks(eq)
+    return eq
 
 
 def assemble(
