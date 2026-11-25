@@ -4,7 +4,8 @@ Real drawings write them as callouts or dimension labels, not as `LABEL: value` 
 `ID Ø1900 x 8mm`, `D.I. / I.D. Ø 4150`, `ØINT. 800mm`, `ø20000 inside tank`,
 `14100 T.L. TO T.L.`, `5700(T.L. To T.L.)`, `4700 X 14100 (I.D. X TL-TL)`, and a lying column's
 `DISTANCE FROM T.T.L. TO B.T.L.` with its number on the dimension line just above the label.
-Readings below a plausible shell size (`I.D. ø50,8` is a pipe) are dropped.
+Readings below a plausible shell size (`I.D. ø50,8` is a pipe) are dropped, and so is an I.D.
+written next to an O.D. (`20 THK x O.D. 5112 x I.D. 4752` describes a ring or a plate).
 """
 
 from __future__ import annotations
@@ -44,6 +45,7 @@ THICKNESS_AFTER_ID = re.compile(rf"\b{_ID_WORD}\s*Ø?\s*{NUM}\s*X\s*(\d+(?:[.,]\
 TL_BEFORE = re.compile(rf"{NUM}\s*\(?\s*(?:{TL_LABEL.pattern})")
 TL_AFTER = re.compile(rf"(?:{TL_LABEL.pattern})\s*\)?\s*[:=]?\s*{NUM}")
 PLAIN_NUMBER = re.compile(r"\d[\d.,]*")
+OUTSIDE_DIAMETER = re.compile(r"\bO\.?\s?D\.?(?![A-Z])")
 
 
 def _candidate(page: Page, path: str, value: float, tokens: list[Token], raw: str) -> Candidate:
@@ -58,6 +60,8 @@ def _candidate(page: Page, path: str, value: float, tokens: list[Token], raw: st
 
 
 def _diameter(text: str) -> float | None:
+    if OUTSIDE_DIAMETER.search(text):
+        return None
     for pattern in ID_PATTERNS:
         for match in pattern.finditer(text):
             value = to_float(match.group(1))
