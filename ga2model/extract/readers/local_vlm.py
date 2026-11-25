@@ -1,7 +1,9 @@
 """Optional reader: a local vision-language model fills what the rules missed.
 
 Talks the OpenAI-compatible chat API that local runtimes serve (llama.cpp `llama-server`,
-Ollama, LM Studio), so the runtime can be swapped without code changes. Only asked for gaps
+Ollama, LM Studio) and Databricks model serving does, so the runtime can be swapped without code
+changes. Servers that reject temperature, seed or JSON-schema output (newer Claude models) get the
+schema in the prompt instead: then the disk cache alone keeps re-runs identical. Only asked for gaps
 (missing or low-confidence fields, or an empty nozzle schedule). Every value it returns is
 grounded back to a located token; ungrounded values keep a low score and go to human review.
 Temperature 0 + fixed seed + a disk cache keep runs repeatable.
@@ -12,12 +14,15 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
+import time
 import urllib.error
 import urllib.request
 
 from ga2model.config import (
     CACHE_DIR,
     REVIEW_THRESHOLD,
+    VLM_KEY,
     VLM_MAX_SIDE_PX,
     VLM_MODEL,
     VLM_SEED,
@@ -34,14 +39,31 @@ from ga2model.ingest import Page, Token, render_png, union_bbox
 from ga2model.schema import BBox, Equipment, Source, get_value
 
 PROMPT_VERSION = "v1"
+HTTP_BAD_REQUEST = 400
+# Event wifi and busy endpoints drop requests: retry those, never a request the server refused.
+RETRIES = 4
+RETRY_STATUS = {429, 500, 502, 503, 504}
 TIMEOUT_S = 900
-MAX_ANSWER_TOKENS = 2048
+MAX_ANSWER_TOKENS = 4096  # reasoning models spend part of it before answering
 MAX_NOZZLES = 40
 MAX_TILE_DPI = 200
 EMPTY_ANSWER: dict = {"fields": [], "nozzles": []}
 NUMBER_MATCH_TOL = 0.5
+# A number on a drawing only means something next to the word that names it. A matching number
+# with none of its field's markers around it (or right after an elevation mark) can be any other
+# number on the sheet: such readings stay ungrounded and go to review.
+CONTEXT_HEIGHTS = 4.0  # markers this many text heights around the value count
+ROW_TOL_HEIGHTS = 0.6  # tokens on the same text line (a schedule row) count at any distance
+FIELD_MARKERS = {
+    "shell.inner_diameter": ("I.D", "ID", "D.I", "DI", "Ø", "DIAM", "INT", "INSIDE", "INTERIOR"),
+    "shell.tangent_length": ("T.L", "TL", "T/T", "TANGENT", "T.T.L", "B.T.L"),
+    "shell.thickness": ("THK", "THICK", "ESP", "ESPESOR"),
+    "support.height": ("SKIRT", "FALDON", "LEG", "LEGS", "PATA", "PATAS", "BASE", "B.L"),
+}
+ELEVATION_MARKS = ("EL", "ELEV", "COTA", "+")
 SPEC_BY_PATH = {spec.path: spec for spec in reversed(FIELDS)}
 FIELD_HINTS = {
+    "equipment_type": "equipment type: vertical vessel, horizontal vessel, column or tank",
     "shell.inner_diameter": "inside diameter of the shell (ID, Ø)",
     "shell.tangent_length": "length between tangent lines (TL-TL, T/T)",
     "shell.thickness": "shell plate thickness",
@@ -61,16 +83,56 @@ FIELD_HINTS = {
 NOZZLE_KEYS = ("size", "rating", "facing", "service", "elevation", "orientation", "projection")
 
 
+def _open(request: urllib.request.Request, timeout: float) -> dict:
+    """urlopen + JSON with retries (1, 2, 4 s) on dropped connections and busy servers."""
+    for attempt in range(RETRIES):
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as resp:
+                return json.load(resp)
+        except urllib.error.HTTPError as err:
+            if err.code not in RETRY_STATUS or attempt == RETRIES - 1:
+                raise
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            if attempt == RETRIES - 1:
+                raise
+        time.sleep(2**attempt)
+    raise AssertionError("unreachable")
+
+
+def _headers() -> dict[str, str]:
+    headers = {"Content-Type": "application/json"}
+    if VLM_KEY:
+        headers["Authorization"] = f"Bearer {VLM_KEY}"
+    return headers
+
+
 def served_model() -> str | None:
-    """The model to call: VLM_MODEL if the server has it, else the one it serves; None if down."""
+    """The model to call: VLM_MODEL if the server has it, else the one it serves; None if down.
+    Servers without a model list (Databricks serving endpoints) are taken at VLM_MODEL's word."""
+    request = urllib.request.Request(f"{VLM_URL}/models", headers=_headers())
     try:
-        with urllib.request.urlopen(f"{VLM_URL}/models", timeout=3) as resp:
-            models = [m["id"] for m in json.load(resp).get("data", [])]
+        models = [m["id"] for m in _open(request, timeout=10).get("data", [])]
+    except urllib.error.HTTPError:
+        return VLM_MODEL or None
     except (urllib.error.URLError, OSError, ValueError):
         return None
     if VLM_MODEL:
         return VLM_MODEL if VLM_MODEL in models else None
     return models[0] if models else None
+
+
+# Always asked, even when the rules found them: the model is a second, independent reading of
+# what the geometry stands on, so a confident rule mistake shows up as a conflict for review.
+KEY_FIELDS = (
+    "equipment_type",
+    "shell.inner_diameter",
+    "shell.tangent_length",
+    "shell.thickness",
+    "support.kind",
+    "support.height",
+    "heads.top.kind",
+    "heads.bottom.kind",
+)
 
 
 def gaps(eq: Equipment) -> list[str]:
@@ -145,6 +207,34 @@ def tiles(page: Page) -> list[BBox]:
     ]
 
 
+def _post(payload: dict) -> dict:
+    request = urllib.request.Request(
+        f"{VLM_URL}/chat/completions", data=json.dumps(payload).encode(), headers=_headers()
+    )
+    return _open(request, timeout=TIMEOUT_S)["choices"][0]
+
+
+def _plain(payload: dict, schema: dict) -> dict:
+    """The same request without the options some servers reject, the schema moved to the text."""
+    plain = {
+        k: v for k, v in payload.items() if k not in ("temperature", "seed", "response_format")
+    }
+    content = payload["messages"][0]["content"]
+    instruction = "Reply with only a JSON object matching this JSON schema:\n" + json.dumps(schema)
+    text = {"type": "text", "text": content[1]["text"] + "\n" + instruction}
+    plain["messages"] = [{"role": "user", "content": [content[0], text]}]
+    return plain
+
+
+def _answer_text(choice: dict) -> str:
+    """The JSON the model wrote: content may be a list of parts (reasoning + text) or fenced."""
+    content = choice["message"]["content"]
+    if isinstance(content, list):
+        content = "".join(part.get("text", "") for part in content if part.get("type") == "text")
+    start, end = content.find("{"), content.rfind("}")
+    return content[start : end + 1] if start >= 0 else content
+
+
 def _ask(page: Page, tile: BBox, prompt: str, schema: dict, model: str) -> dict:
     longest = max(tile[2] - tile[0], tile[3] - tile[1])
     dpi = int(min(MAX_TILE_DPI, 72 * VLM_MAX_SIDE_PX / longest))
@@ -174,15 +264,14 @@ def _ask(page: Page, tile: BBox, prompt: str, schema: dict, model: str) -> dict:
             "json_schema": {"name": "ga_reading", "schema": schema},
         },
     }
-    request = urllib.request.Request(
-        f"{VLM_URL}/chat/completions",
-        data=json.dumps(payload).encode(),
-        headers={"Content-Type": "application/json"},
-    )
-    with urllib.request.urlopen(request, timeout=TIMEOUT_S) as resp:
-        choice = json.load(resp)["choices"][0]
     try:
-        answer = json.loads(choice["message"]["content"])
+        choice = _post(payload)
+    except urllib.error.HTTPError as err:
+        if err.code != HTTP_BAD_REQUEST:
+            raise
+        choice = _post(_plain(payload, schema))
+    try:
+        answer = json.loads(_answer_text(choice))
     except json.JSONDecodeError:
         # Small models sometimes run past the token limit mid-JSON: no reading for this tile,
         # the rules' values stand, and nothing is cached so a better model can retry.
@@ -204,20 +293,75 @@ def _located(page: Page, chunk: list[Token]) -> Source:
     )
 
 
-def _ground(page: Page, tile: BBox, text: str, value: float | str) -> tuple[Source, bool]:
-    """Locate the model's text among the page tokens: exact phrase first, then a token holding
-    the same number. Ungrounded readings keep the tile as a coarse region and a low score."""
-    wanted = normalize(text)
+def _markers(path: str) -> tuple[str, ...]:
+    """Words that must be near a number read for `path`: the nozzle mark, the field's own
+    markers, or its vocabulary labels."""
+    if path.startswith("nozzles."):
+        return (path.split(".")[1],)
+    spec = SPEC_BY_PATH.get(path)
+    return FIELD_MARKERS.get(path, ()) + (spec.labels if spec else ())
+
+
+def _says(text: str, marker: str) -> bool:
+    if not marker[0].isalnum():  # a symbol (Ø, +): anywhere
+        return marker in text
+    return re.search(rf"(?<![A-Z0-9]){re.escape(marker)}(?![A-Z0-9])", text) is not None
+
+
+def _in(token: Token, box: BBox) -> bool:
+    return box[0] <= token.cx <= box[2] and box[1] <= token.cy <= box[3]
+
+
+def _context_ok(page: Page, span: list[Token], path: str) -> bool:
+    """The span has one of its field's markers around it and is not an elevation reading."""
+    first, height = span[0], max(t.height for t in span)
+    reach = CONTEXT_HEIGHTS * height
+    near = [
+        t
+        for t in page.tokens
+        if abs(t.cy - first.cy) < ROW_TOL_HEIGHTS * height
+        or (abs(t.cx - first.cx) <= reach and abs(t.cy - first.cy) <= reach)
+    ]
+    before = [
+        t
+        for t in near
+        if abs(t.cy - first.cy) < ROW_TOL_HEIGHTS * height
+        and 0 <= first.bbox[0] - t.bbox[2] < 2 * height
+    ]
+    own = normalize(text_of(span))
+    elevation = any(_says(normalize(t.text), m) for t in [*before, *span] for m in ELEVATION_MARKS)
+    if elevation and not path.startswith("nozzles."):  # a nozzle elevation is meant to be one
+        return False
+    context = " ".join(normalize(t.text) for t in near) + " " + own
+    return any(_says(context, normalize(m)) for m in _markers(path))
+
+
+def _spans(page: Page, text: str, value: float | str) -> list[list[Token]]:
+    """Every place the reading could come from: the exact phrase, then tokens with the number."""
+    wanted, found = normalize(text), []
     for row in rows(page.tokens):
         for phrase in phrases(row):
             for start in range(len(phrase)):
                 for end in range(start + 1, len(phrase) + 1):
                     if normalize(text_of(phrase[start:end])) == wanted:
-                        return _located(page, phrase[start:end]), True
+                        found.append(phrase[start:end])
     if isinstance(value, int | float):
         for token in page.tokens:
             if any(abs(n - value) < NUMBER_MATCH_TOL for n in numbers(normalize(token.text))):
-                return _located(page, [token]), True
+                found.append([token])
+    return found
+
+
+def _ground(
+    page: Page, tile: BBox, text: str, value: float | str, path: str
+) -> tuple[Source, bool]:
+    """Locate the model's reading among the page tokens, inside the tile the model saw. Numbers
+    also need their field's marker around them; text values (materials, codes) are specific
+    enough on their own. Ungrounded readings keep the tile as a coarse region and a low score."""
+    numeric = isinstance(value, int | float)
+    for span in _spans(page, text, value):
+        if all(_in(t, tile) for t in span) and (not numeric or _context_ok(page, span, path)):
+            return _located(page, span), True
     source = Source(
         document=page.document, page=page.number, bbox=tile, raw_text=text, method="model"
     )
@@ -225,7 +369,7 @@ def _ground(page: Page, tile: BBox, text: str, value: float | str) -> tuple[Sour
 
 
 def _candidate(path: str, value, unit, page: Page, tile: BBox, text: str) -> Candidate:
-    source, grounded = _ground(page, tile, text, value)
+    source, grounded = _ground(page, tile, text, value, path)
     origin = "model_grounded" if grounded else "model_ungrounded"
     return Candidate(path, value, unit, source, origin)
 
@@ -251,7 +395,8 @@ def _read_answer(page: Page, tile: BBox, answer: dict) -> list[Candidate]:
 
 
 def read_gaps(pages: list[Page], eq: Equipment, model: str) -> list[Candidate]:
-    paths = gaps(eq)
+    """The model reads the key fields plus whatever the rules left missing or weak."""
+    paths = [*KEY_FIELDS, *(p for p in gaps(eq) if p not in KEY_FIELDS)]
     want_nozzles = not eq.nozzles
     if not paths and not want_nozzles:
         return []

@@ -154,9 +154,20 @@ class Change(BaseModel):
     summary: str = ""
 
 
+class TextChange(BaseModel):
+    """Drawing text that changed between revisions without a schema field."""
+
+    kind: Literal["added", "removed", "modified"]
+    page: int
+    text: str
+    similar: str = ""  # the counterpart line this replaces, for 'modified'
+    similarity: float = 0.0
+
+
 class Delta(BaseModel):
     tag: str
     from_revision: str
     to_revision: str
     changes: list[Change] = Field(default_factory=list)
+    text_changes: list[TextChange] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)

@@ -282,6 +282,32 @@ class _Writer:
         for entity in self.f.by_type("IfcRoot"):
             entity.OwnerHistory = history
 
+    def nozzle_port(self, nozzle: object, part: Part, placement) -> object:
+        """One IfcDistributionPort at the nozzle flange face, nested to the nozzle.
+
+        SP3D / Tekla / Revit connect a pipe line to a port, not to the fitting: the port
+        sits at the flange face pointing outwards, so the line lands on the right point."""
+        flange = part.solids[-1]
+        face = tuple(a + flange.length * b for a, b in zip(flange.start, flange.axis, strict=True))
+        port_place = self.f.create_entity(
+            "IfcLocalPlacement",
+            PlacementRelTo=placement,
+            RelativePlacement=self._placement3d(face, flange.axis, _perpendicular(flange.axis)),
+        )
+        port = self.f.create_entity(
+            "IfcDistributionPort",
+            GlobalId=self.guid(f"port/{part.name}"),
+            Name=f"{part.name} face",
+            ObjectPlacement=port_place,
+        )
+        self.f.create_entity(
+            "IfcRelNests",
+            GlobalId=self.guid(f"port/{part.name}/nests"),
+            RelatingObject=nozzle,
+            RelatedObjects=[port],
+        )
+        return port
+
     def aggregate(self, parent, children) -> None:
         self.f.create_entity(
             "IfcRelAggregates",
@@ -383,6 +409,13 @@ def write_ifc(eq: Equipment, parts: list[Part], path: Path) -> None:
         notes = {"Notes": "; ".join(part.notes)} if part.notes else {}
         w.pset(element, PROVENANCE_PSET, {**provenance, **notes})
         elements.append(element)
+        if part.role == "nozzle":
+            port = w.nozzle_port(element, part, tank_place)
+            port_paths = [
+                f"nozzles.{part.name}.{f}" for f in ("size_dn", "rating", "facing", "service")
+            ]
+            port_data, _ = _value_props(eq, port_paths)
+            w.pset(port, DATA_PSET, port_data)
     w.aggregate(tank, elements)
     w.stamp(w.owner_history())
     path.parent.mkdir(parents=True, exist_ok=True)

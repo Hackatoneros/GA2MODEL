@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import math
+import statistics
 from pathlib import Path
 
 from eval.reference import summarize
@@ -157,19 +158,50 @@ def score_geometry(ours: Path, reference: Path) -> dict:
     mine, ref = summarize(ours), summarize(reference)
 
     def rel(a, b):
-        return None if a is None or b is None else round(abs(a - b) / b * 100, 2)
+        if a is None or not b:
+            return None
+        return round(abs(a - b) / b * 100, 2)
 
     nozzle_errors = {}
     for name, centre in ref.nozzles.items():
         if name in mine.nozzles:
             nozzle_errors[name] = round(math.dist(centre, mine.nozzles[name]), 1)
-    return {
+    result = {
         "height_error_pct": rel(mine.height, ref.height),
         "width_error_pct": rel(mine.width, ref.width),
         "shell_diameter_error_pct": rel(mine.shell_diameter, ref.shell_diameter),
         "shell_length_error_pct": rel(mine.shell_length, ref.shell_length),
         "nozzles_matched": f"{len(nozzle_errors)}/{len(ref.nozzles)}",
         "nozzle_position_error_mm": nozzle_errors,
+    }
+    if not ref.nozzles and ref.nozzle_parts:
+        result.update(_nozzle_part_errors(mine, ref))
+    return result
+
+
+def _nozzle_part_errors(mine, ref) -> dict:
+    """Reference without nozzle names (fabrication detail): compare elevations only.
+
+    Each nozzle's height above the model's lowest point is order-stable, so pairing the
+    sorted elevations approximates the nozzle correspondence; azimuth cannot be compared
+    until the reference 0-deg direction is recovered (#16)."""
+
+    def heights(summary):
+        base = summary.origin[2] if summary.origin else 0.0
+        centres = list(summary.nozzles.values()) + list(summary.nozzle_parts)
+        return sorted(c[2] - base for c in centres)
+
+    mine_z, ref_z = heights(mine), heights(ref)
+    pairs = [(abs(a - b), a, b) for a, b in zip(mine_z, ref_z, strict=False)]
+    errors = sorted(e for e, _, _ in pairs)
+    return {
+        "ref_nozzle_parts": len(ref.nozzle_parts),
+        "nozzle_elevation_error_mm": {
+            "ours": len(mine_z),
+            "ref": len(ref_z),
+            "median": round(statistics.median(errors), 1) if errors else None,
+            "max": round(max(errors), 1) if errors else None,
+        },
     }
 
 
@@ -232,6 +264,12 @@ def evaluate_tag(tag: str, docs, out_root: Path) -> dict:
             except ValueError as err:  # a reference element without geometry
                 entry["geometry"] = {"error": str(err)}
         result["revisions"][rev] = entry
+    if docs.reference_ifc and docs.revisions:
+        last_rev, last_dir = docs.revisions[-1], out_root / tag / docs.revisions[-1]
+        if (last_dir / IFC_FILE).exists() and last_rev not in result["revisions"]:
+            result["revisions"][last_rev] = {
+                "geometry": score_geometry(last_dir / IFC_FILE, docs.reference_ifc)
+            }
     revs = [r for r in docs.revisions if r in truths]
     for old_rev, new_rev in zip(revs, revs[1:], strict=False):
         delta_file = out_root / tag / f"delta_{old_rev}_{new_rev}.json"
@@ -248,28 +286,32 @@ def to_markdown(results: list[dict]) -> str:
     for res in results:
         lines += [f"## {res['tag']}", ""]
         for rev, entry in res["revisions"].items():
-            cal = entry["calibration"]
-            lines.append(
-                f"- **{rev}**: accuracy {entry['accuracy']:.0%}, coverage {entry['coverage']:.0%}, "
-                f"Brier {cal['brier']}, ECE {cal['ece']}"
-            )
-            for b in cal["bins"]:
+            cal = entry.get("calibration")
+            if cal:
                 lines.append(
-                    f"  - conf {b['range']}: n={b['n']}, mean conf {b['confidence']:.2f}, "
-                    f"accuracy {b['accuracy']:.0%}"
+                    f"- **{rev}**: accuracy {entry['accuracy']:.0%}, "
+                    f"coverage {entry['coverage']:.0%}, "
+                    f"Brier {cal['brier']}, ECE {cal['ece']}"
                 )
-            for method, m in entry["by_method"].items():
-                lines.append(
-                    f"  - method {method}: n={m['n']}, accuracy {m['accuracy']:.0%}, "
-                    f"mean conf {m['mean_confidence']:.2f}"
-                )
-            for w in entry["wrong"]:
-                lines.append(
-                    f"  - wrong `{w['path']}`: found {w['found']} expected {w['expected']} "
-                    f"(conf {w['confidence']})"
-                )
-            if entry["missing"]:
-                lines.append(f"  - missing: {', '.join(entry['missing'])}")
+                for b in cal["bins"]:
+                    lines.append(
+                        f"  - conf {b['range']}: n={b['n']}, mean conf {b['confidence']:.2f}, "
+                        f"accuracy {b['accuracy']:.0%}"
+                    )
+                for method, m in entry["by_method"].items():
+                    lines.append(
+                        f"  - method {method}: n={m['n']}, accuracy {m['accuracy']:.0%}, "
+                        f"mean conf {m['mean_confidence']:.2f}"
+                    )
+                for w in entry["wrong"]:
+                    lines.append(
+                        f"  - wrong `{w['path']}`: found {w['found']} expected {w['expected']} "
+                        f"(conf {w['confidence']})"
+                    )
+                if entry["missing"]:
+                    lines.append(f"  - missing: {', '.join(entry['missing'])}")
+            else:
+                lines.append(f"- **{rev}**:")
             if "geometry" in entry:
                 lines.append(f"  - geometry vs reference: `{json.dumps(entry['geometry'])}`")
         for key, value in res.items():

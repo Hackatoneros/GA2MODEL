@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
+from ga2model.config import TAG_TYPE_CODES
 from ga2model.extract.candidates import Candidate
 from ga2model.extract.dims import dimension_candidates
 from ga2model.extract.layout import labelled_values
@@ -21,6 +23,25 @@ KEYWORD_FIELDS = (
     ("heads.top.kind", HEAD_KINDS),
     ("heads.bottom.kind", HEAD_KINDS),
 )
+
+
+def _type_letter(tag: str) -> str | None:
+    """The one-letter type code of a TAG: `BF-C-0001` -> C, `62T02` -> T, `BOMBA-GA1` -> None."""
+    parts = tag.upper().split("-")
+    letters = [p for p in parts if len(p) == 1 and p.isalpha()]
+    if letters:
+        return letters[0]
+    match = re.fullmatch(r"\d+([A-Z])\d+", tag.upper())
+    return match.group(1) if match else None
+
+
+def tag_type_candidates(path: Path, tag: str) -> list[Candidate]:
+    """Equipment type implied by the TAG's letter code, if the plant convention defines it."""
+    kind = TAG_TYPE_CODES.get(_type_letter(tag) or "")
+    if kind is None:
+        return []
+    source = Source(document=path.name, raw_text=tag, method="derived")
+    return [Candidate("equipment_type", kind, None, source, "tag_code")]
 
 
 def tag_from_filename(path: Path, tag: str) -> Candidate:
