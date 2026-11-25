@@ -14,9 +14,7 @@ from dataclasses import dataclass
 class FieldSpec:
     path: str
     labels: tuple[str, ...]
-    kind: (
-        str  # length | elevation | mass | pressure | temperature | text | head_kind | support_kind
-    )
+    kind: str  # a key of layout.PARSERS: length, mass, head_kind, equipment_type, ...
 
 
 FIELDS: tuple[FieldSpec, ...] = (
@@ -45,7 +43,14 @@ FIELDS: tuple[FieldSpec, ...] = (
     FieldSpec("support.kind", ("SUPPORT TYPE", "SUPPORT", "TIPO DE SOPORTE", "SOPORTE"),
               "support_kind"),
     FieldSpec("support.height", ("SKIRT HEIGHT", "ALTURA FALDON", "ALTURA DEL FALDON",
-                                 "ALTURA DE FALDON", "LEG HEIGHT", "ALTURA PATAS"), "length"),
+                                 "ALTURA DE FALDON", "LEG HEIGHT", "ALTURA PATAS",
+                                 "AXIS ELEVATION", "CENTERLINE HEIGHT", "CENTRELINE HEIGHT",
+                                 "ALTURA AL EJE", "ALTURA DEL EJE", "ELEVACION DEL EJE"), "length"),
+    FieldSpec("support.spacing", ("SADDLE SPACING", "DISTANCE BETWEEN SADDLES",
+                                  "DISTANCIA ENTRE SILLETAS", "DISTANCIA ENTRE CUNAS",
+                                  "ENTRE SILLETAS"), "length"),
+    FieldSpec("equipment_type", ("EQUIPMENT TYPE", "TIPO DE EQUIPO", "DISPOSICION"),
+              "equipment_type"),
     FieldSpec("weights.empty", ("EMPTY WEIGHT", "ERECTION WEIGHT", "PESO VACIO", "PESO EN VACIO",
                                 "PESO DE MONTAJE"), "mass"),
     FieldSpec("weights.operating", ("OPERATING WEIGHT", "PESO EN OPERACION", "PESO OPERACION",
@@ -82,7 +87,18 @@ NOZZLE_COLUMNS: dict[str, tuple[str, ...]] = {
     "rating": ("RATING", "CLASS", "CLASE", "SERIE"),
     "facing": ("FACING", "FACE", "CARA"),
     "service": ("SERVICE", "SERVICIO", "DESCRIPTION", "DESCRIPCION", "DENOMINACION"),
-    "elevation": ("ELEVATION", "ELEV", "ELEVACION", "COTA", "ALTURA", "HEIGHT"),
+    "elevation": (
+        "ELEVATION",
+        "ELEV",
+        "ELEVACION",
+        "COTA",
+        "ALTURA",
+        "HEIGHT",
+        "POSITION",
+        "POSICION",
+        "DISTANCE",
+        "DISTANCIA",
+    ),  # horizontal: X from TL
     "orientation": ("ORIENTATION", "ORIENT", "ORIENTACION", "ANGLE", "ANGULO", "ANG"),
     "projection": ("PROJECTION", "PROJ", "PROYECCION", "SALIDA", "STANDOUT"),
 }

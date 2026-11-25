@@ -1,4 +1,5 @@
 from ga2model.schema.models import (
+    HORIZONTAL_VESSEL,
     SCHEMA_VERSION,
     BBox,
     Change,
@@ -19,6 +20,7 @@ from ga2model.schema.models import (
 from ga2model.schema.paths import find_head, find_nozzle, get_value, iter_values, set_value
 
 __all__ = [
+    "HORIZONTAL_VESSEL",
     "SCHEMA_VERSION",
     "BBox",
     "Change",

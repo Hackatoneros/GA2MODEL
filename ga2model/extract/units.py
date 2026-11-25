@@ -41,7 +41,10 @@ def to_float(token: str) -> float | None:
         return None
     if _THOUSANDS.match(token):
         return float(re.sub(r"[.,]", "", token))
-    return float(token.replace(",", "."))
+    try:
+        return float(token.replace(",", "."))
+    except ValueError:  # `3.10.2` style clause numbers are not quantities
+        return None
 
 
 def first_number(text: str) -> tuple[float, str] | None:

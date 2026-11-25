@@ -34,6 +34,15 @@ def _is_nozzle(mesh: Mesh) -> bool:
     return mesh.object_type.upper() == "NOZZLE" or bool(NOZZLE_NAME.match(mesh.name.upper()))
 
 
+def _cylinder_size(mesh: Mesh) -> tuple[float, float]:
+    """(diameter, length) of a cylinder lying along any axis: two box extents are the diameter."""
+    lo, hi = mesh.bbox
+    extents = sorted(hi[i] - lo[i] for i in range(3))
+    diameter = extents[1]
+    length = max(extents, key=lambda e: abs(e - diameter))
+    return diameter, length
+
+
 def summarize(path: Path) -> GeometrySummary:
     meshes = tessellate(path)
     lows = [m.bbox[0] for m in meshes]
@@ -43,7 +52,6 @@ def summarize(path: Path) -> GeometrySummary:
     shell = next((m for m in meshes if _is_shell(m)), None)
     diameter = length = None
     if shell is not None:
-        lo, hi = shell.bbox
-        diameter, length = hi[0] - lo[0], hi[2] - lo[2]
+        diameter, length = _cylinder_size(shell)
     nozzles = {m.name.upper().replace("-", ""): m.centre for m in meshes if _is_nozzle(m)}
     return GeometrySummary(height, width, diameter, length, nozzles)
