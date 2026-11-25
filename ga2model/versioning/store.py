@@ -42,9 +42,7 @@ def _commit_id(tag: str, rev: str, files: dict[str, str]) -> str:
     model.ifc is regenerated on every run (its OwnerHistory timestamp changes), while the
     same extraction produces the same equipment.json: identical data must map to the
     same commit, so only EQUIPMENT_FILE decides the identity."""
-    return hashlib.sha256(
-        f"{tag}/{rev}:{files.get(EQUIPMENT_FILE, '')}".encode()
-    ).hexdigest()[:12]
+    return hashlib.sha256(f"{tag}/{rev}:{files.get(EQUIPMENT_FILE, '')}".encode()).hexdigest()[:12]
 
 
 def read_log(tag_dir: Path) -> list[dict]:
