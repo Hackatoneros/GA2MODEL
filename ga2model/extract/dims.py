@@ -1,8 +1,6 @@
 """Read dimensions from the vector drawing: tie each dimension text to its dimension line.
 
-The drawing scale is fitted across all dimensions (value / line length). A dimension that agrees
-with the fitted scale gets a confidence bonus; an outlier (misread, "not to scale") a penalty.
-Tangent-line (TL) and base marks then say what each dimension measures: on a vertical vessel the
+Tangent-line (TL) and base marks say what each dimension measures: on a vertical vessel the
 vertical dimensions (TL-TL, base-TL), on a horizontal one the horizontal TL-TL dimension.
 """
 
@@ -11,21 +9,17 @@ from __future__ import annotations
 import re
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
-from statistics import median
 
 from ga2model.extract.candidates import Candidate
+from ga2model.extract.context import DrawingContext
 from ga2model.extract.main_dims import MIN_SHELL_ID_MM
 from ga2model.extract.units import normalize, parse_length, to_float
 from ga2model.extract.vocab import BASE_MARKS, DIAMETER_PREFIX, TANGENT_MARKS
 from ga2model.ingest import Page, Segment, Token
-from ga2model.schema import Source
 
 MIN_DIM_LINE_PT = 15.0
 SEARCH_PT = 12.0  # max distance between a dimension text and its line
 MARK_TOL_PT = 8.0  # dimension end to TL/base mark
-SCALE_OK = 0.02  # relative residual accepted as "on scale"
-SCALE_BONUS = 0.08
-SCALE_PENALTY = -0.25
 
 
 @dataclass
@@ -126,17 +120,6 @@ def find_dimensions(page: Page) -> list[Dimension]:
     return dims
 
 
-def _scale_bonus(dims: list[Dimension]) -> dict[int, float]:
-    ratios = {d.token.id: d.value_mm / d.segment.length for d in dims if d.segment.length > 0}
-    if len(ratios) < 2:
-        return {}
-    scale = median(ratios.values())
-    return {
-        tid: SCALE_BONUS if abs(r / scale - 1) <= SCALE_OK else SCALE_PENALTY
-        for tid, r in ratios.items()
-    }
-
-
 def _mark_positions(page: Page, marks: tuple[str, ...]) -> list[float]:
     return [t.cy for t in page.tokens if not t.vertical and normalize(t.text) in marks]
 
@@ -170,8 +153,8 @@ def _meaning(
 
 
 def dimension_candidates(page: Page) -> list[Candidate]:
+    context = DrawingContext(page)
     dims = find_dimensions(page)
-    bonus = _scale_bonus(dims)
     tangents = _mark_positions(page, TANGENT_MARKS)
     bases = _mark_positions(page, BASE_MARKS)
     tangent_x = _mark_x(page, TANGENT_MARKS)
@@ -180,14 +163,13 @@ def dimension_candidates(page: Page) -> list[Candidate]:
         path = _meaning(dim, tangents, bases, tangent_x)
         if path is None:
             continue
-        source = Source(
-            document=page.document,
-            page=page.number,
-            bbox=dim.token.bbox,
-            raw_text=dim.token.text,
-            method="vector",
-        )
-        found.append(
-            Candidate(path, dim.value_mm, "mm", source, "dimension", bonus.get(dim.token.id, 0.0))
-        )
+        source = context.source([dim.token])
+        if path == "shell.inner_diameter" and source.component not in {None, "shell", "head"}:
+            continue
+        source.method = "ocr" if dim.token.method == "ocr" else "vector"
+        source.endpoints = [(dim.segment.x0, dim.segment.y0), (dim.segment.x1, dim.segment.y1)]
+        # A page can contain several scales. Without a resolved view, scale agreement cannot
+        # establish which piece a diameter belongs to.
+        bonus = 0.0 if source.component in {"shell", "head"} else -0.2
+        found.append(Candidate(path, dim.value_mm, "mm", source, "dimension", bonus))
     return found
