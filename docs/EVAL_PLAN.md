@@ -3,6 +3,16 @@
 Every change to extraction is measured on **real TR data** against the previous state, and a
 regression is visible even when the average goes up. Synthetic data is a smoke test only.
 
+## Which tool for what
+| Tool | Use it for |
+|---|---|
+| `eval.check` | quick check after an extraction change: fields vs the answer key, with a crop of the drawing per value (AGENTS.md rule for PRs) |
+| `eval.show --tag <TAG>` | by eye: the GA with every value boxed, next to our model |
+| `eval.run` + `eval.compare` | history of runs on all 10 vessels, health metrics, delta and calibration scores, which fields flipped |
+| `eval.selftest [--model]` | proves the scoring catches errors put in on purpose |
+
+All of them read the same answer keys: `data/tr_truth/<TAG>/truth_<rev>.json` (outside git).
+
 ## Daily use
 ```bash
 uv run python -m eval.run --label <what-changed>   # fresh pipeline run on the 10 TR vessels
@@ -17,7 +27,7 @@ checked against the PDF and are right).
 1. **Truth (BF-C-0003)**: the most complete equipment (GAD rev1 + rev2 + HDM). Truth was read
    from the documents independently of our output: 180 fields per revision, 24 nozzles, design
    data, weights, and the rev1 -> rev2 changes (elevations, sizes, orientations, standouts).
-   File: `data/tr/vessels/SET-A/BF-C-0003/truth/truth_<rev>.json` (never committed).
+   File: `data/tr_truth/BF-C-0003/truth_<rev>.json` (never committed).
    Scored: accuracy, coverage, spurious values, nozzle set precision/recall, accuracy per field
    group, confidence calibration (Brier, ECE) and rev1 -> rev2 delta precision/recall.
 2. **Health (all TR vessels, no truth needed)**: core coverage, defaults used, values confirmed
@@ -49,6 +59,11 @@ expert has time.
 
 ## Limits
 - One equipment with truth, read by an agent and not yet checked by an expert.
-- Numeric tolerance is max(1, 0.5 %): too loose for pressures in barg.
-- Geometry vs the reference IFCs is not scored: those IFCs are steel structures (platforms,
-  ladders), without shell or nozzles.
+- Numeric tolerance: 1 unit or 0.2 %, whichever is smaller, never below 0.01. Free-text fields
+  (nozzle service) are compared exactly, which is harsh.
+- Geometry vs the reference IFC: only `BF-C-0003.ifc` models the vessel itself (fabrication
+  detail, part labels in a `ProjectName` property); BF-C-0001, BF-C-0008 and BW-C-0001 are steel
+  structures (platforms, ladders) for indirect checks only. Scored by `eval/score.py`
+  `score_geometry` (#16).
+- `ga2model.delta` skips values first stated in a later revision (e.g. rev2 orientations), so
+  delta recall on BF-C-0003 cannot pass 0.69 even with a perfect extraction.
