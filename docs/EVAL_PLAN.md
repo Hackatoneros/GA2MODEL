@@ -1,57 +1,54 @@
-# Evaluation plan: is the JSON getting better or worse?
+# Evaluation: is the JSON getting better or worse?
 
-Goal: every change to extraction is measured on **real TR data**, against the previous state, and
-a regression is visible even when the average goes up. Synthetic data stays a smoke test only.
+Every change to extraction is measured on **real TR data** against the previous state, and a
+regression is visible even when the average goes up. Synthetic data is a smoke test only.
 
-## Why hand-labelled truth
-The four reference IFCs in SET-A (BF-C-0001, -0003, -0008, BW-C-0001) are **steel-structure
-models** (beams, plates, ladders, railings, bolts): no shell, heads or nozzles. They only give
-indirect sanity checks (overall height, platform levels). The truth for the JSON therefore comes
-from the documents themselves: the GAD nozzle table, dimensions and the HDM design data.
+## Daily use
+```bash
+uv run python -m eval.run --label <what-changed>   # fresh pipeline run on the 10 TR vessels
+uv run python -m eval.compare                      # baseline vs latest
+uv run python -m eval.run --label <name> --baseline   # when a change is accepted
+```
+A change is accepted when: no truth field **REGRESSED**, BF-C-0003 accuracy does not drop, and
+the health metrics of the other vessels do not get worse (or the core values that changed are
+checked against the PDF and are right).
 
-## Evaluation set
-| Set | TAGs | Use |
-|---|---|---|
-| dev | BF-C-0003, BF-V-0016, 80V01, BP-T-710 | tune extraction on these |
-| holdout | 81V01, BF-C-0008 | only scored, never tuned on |
+## Three layers
+1. **Truth (BF-C-0003)**: the most complete equipment (GAD rev1 + rev2 + HDM). Truth was read
+   from the documents independently of our output: 180 fields per revision, 24 nozzles, design
+   data, weights, and the rev1 -> rev2 changes (elevations, sizes, orientations, standouts).
+   File: `data/tr/vessels/SET-A/BF-C-0003/truth/truth_<rev>.json` (never committed).
+   Scored: accuracy, coverage, spurious values, nozzle set precision/recall, accuracy per field
+   group, confidence calibration (Brier, ECE) and rev1 -> rev2 delta precision/recall.
+2. **Health (all TR vessels, no truth needed)**: core coverage, defaults used, values confirmed
+   by more than one document, conflicts, failed engineering checks, complete nozzles, IFC built.
+   These say "more complete and more consistent", not "right": a misread raises coverage too.
+3. **Value diff**: `eval.compare` lists every core value that changed between two runs, per TAG
+   and revision, so a change on equipment without truth can be checked by eye.
 
-Mix: column, vessel, horizontal vessel on saddles, a GA without a text layer, SET-A and SET-B.
-A change is accepted when it improves dev **and** does not regress holdout.
-Mechanical GAs (BOMBA-GA2, COMPRESOR-GA2) come after vessels, on the fields the schema holds.
+## Runs and trace
+Each run is stored in `outputs/eval/runs/<date>_<sha>_<label>/` with fresh outputs, git sha,
+dirty flag, config snapshot and hashes of the documents and truth (compare warns when they
+differ). Nothing is overwritten. Every pipeline run also writes `trace.jsonl` per TAG and
+revision: for every field, the candidates read (value, document, page, method, score), the one
+kept and why the others lost, or which default filled it.
 
-## Truth files
-`data/tr/vessels/<SET>/<TAG>/truth/truth_<rev>.json` (never committed): `{path: value}` plus
-`_meta`. `null` means "not in the documents": outputting a value there counts as spurious.
-Core fields only: tag, type, shell, heads kind, support, design data, weights and the **complete
-nozzle list** (mark, size, rating, facing, service, elevation, orientation).
+## Sets
+dev: BF-C-0003, BF-V-0016, 80V01, BP-T-710; holdout: 81V01, BF-C-0008 (tune on dev only).
+More truth can be added with `eval.label export/import <TAG>` (pre-filled Excel sheet) if an
+expert has time.
 
-Labelling: `uv run python -m eval.label export <TAG>` writes an Excel sheet pre-filled with our
-output and its source page; every row is checked against the PDF and gets a status
-(`ok / fix / absent / added / unsure`). Rows without status do not count. rev2 is pre-filled
-with the rev1 truth, so labelling it is checking what changed. `eval.label import <TAG>`
-writes the truth JSON. An expert spot-checks the holdout sheets (`checked_by` in the sheet).
-
-## Metrics (eval/score.py)
-- field accuracy, coverage, wrong, missing, **spurious** (value where truth is `null`)
-- nozzle set precision / recall by mark
-- breakdown by field group, by TAG and dev vs holdout
-- confidence calibration: Brier, ECE, accuracy per extraction method
-- rev1 -> rev2 delta precision / recall against the change between the two truths
-
-## Runs and comparison
-`uv run python -m eval.run --label <name>` re-runs the pipeline on the eval set into
-`outputs/eval/runs/<date>_<sha>_<name>/` (fresh outputs, never stale), scores it and stores the
-git sha, dirty flag, config snapshot and input hashes. Nothing is overwritten.
-`uv run python -m eval.compare <run A> <run B>` prints the metric deltas per set and TAG and the
-list of fields that **flipped** (right -> wrong, right -> missing, ...). `baseline` is the frozen
-reference run.
-
-## Trace
-Each run writes `trace.jsonl` per TAG and revision: for every field, the candidates found
-(value, document, page, method, score), the one kept and why the others lost
-(weaker agreement, non-preferred document) or which default / derivation filled it.
+## Truth conventions (BF-C-0003)
+- Elevation follows the schema: from the base of the skirt = GA `EL` (from bottom T.L.) + 8200.
+- Top head nozzles B1/V1: flange face = top T.L. + 2000 standout; no plan angle.
+- Projection = GA standout (centre line to flange face), shell nozzles only.
+- rev1 orientations are "TO BE DEFINED BY CLIENT": truth `null`, outputting one is spurious.
+- A list means the documents state several valid values (shell courses 18/20/22/26 mm, rev1
+  weights differ between HDM and GA).
+- Skirt openings SV1-8, S01, SA1-2 are not vessel nozzles.
 
 ## Limits
-- Truth is as good as the labeller: holdout gets an expert check.
-- Six equipments is small: report per-TAG numbers, not only averages.
-- Geometry vs reference IFC is only a sanity check until there is a vessel IFC to compare to.
+- One equipment with truth, read by an agent and not yet checked by an expert.
+- Numeric tolerance is max(1, 0.5 %): too loose for pressures in barg.
+- Geometry vs the reference IFCs is not scored: those IFCs are steel structures (platforms,
+  ladders), without shell or nozzles.
