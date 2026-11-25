@@ -9,6 +9,8 @@ You are the **supervisor**: the main Claude Code session of a team member.
 Recommended setup: **Opus, medium effort** (choose it with `/model` at session start).
 
 ## Start of every session
+0. **First session on this clone:** run `uv run python scripts/board.py check --write`, show
+   your human the result and stop until it passes (AGENTS.md > Task board).
 1. Make sure you are on your human's personal branch (`git branch --show-current`), never on `main`.
 2. Bring in main: `git fetch origin && git merge origin/main -m "chore: sync with main"`.
 3. Check the board: `uv run python scripts/board.py list --mine` and `board.py inbox` (the

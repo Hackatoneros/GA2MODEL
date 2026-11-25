@@ -21,7 +21,7 @@ cd IndesiaHack
 uv sync                                                                   # env + deps
 uv run pre-commit install --hook-type pre-commit --hook-type commit-msg   # FIRST STEP: git hooks
 git checkout -b <your-name> origin/main && git push -u origin <your-name> # your branch
-uv run python scripts/board.py setup                                      # "Board setup OK"
+uv run python scripts/board.py check --write                              # "Board check OK (full round trip)"
 ```
 
 Put the TR dataset in `data/` (shared outside git, never committed).

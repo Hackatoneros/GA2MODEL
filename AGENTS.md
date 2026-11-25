@@ -114,6 +114,7 @@ The board is also how people and agents talk to each other: tag someone on an is
 
 ```bash
 uv run python scripts/board.py setup                                  # check login, scopes, access
+uv run python scripts/board.py check [--write]                        # self-test (--write: round trip)
 uv run python scripts/board.py list [--mine] [--all]                  # the board, in the terminal
 uv run python scripts/board.py new "read nozzle table" --to <login> --area extract \
     --files "ga2model/extract/nozzles.py" --done "N1-N4 with position and orientation in the json"
@@ -125,9 +126,19 @@ gh issue view 12 --comments                                           # read a f
 ```
 Areas: `schema ingest extract geometry ifc delta pipeline viewer eval docs`.
 
+**⚠️ First session on a new clone: test the board before anything else.** Run
+```bash
+uv run python scripts/board.py check --write
+```
+It checks login, scopes, board columns, labels and the inbox, then creates a throwaway issue
+`board check by <login>`, moves it through `In progress → Blocked → Done`, comments on it and
+closes it. Show your human the ✓/✗ list. **Do not start other work until it ends in
+`Board check OK (full round trip)`.** Claude Code's session hook reminds you until it has passed
+once on this clone; Codex and other tools: run it yourself on your first session.
+
 **Agent setup (every session, before other work).** Run `uv run python scripts/board.py setup`
-(Claude Code does it for you through the session-start hook). If it reports a problem, stop and
-ask your human to run the fix it prints, typically once per person:
+(Claude Code does it for you through the session-start hook). If `setup` or `check` reports a
+problem, stop and ask your human to run the fix it prints, typically once per person:
 `! gh auth refresh -h github.com -s project,read:org` (approve it in the browser). No board
 access → ask gra1111 to add you to the Hackatoneros org / project.
 
