@@ -21,6 +21,8 @@ from ga2model.config import (
     VLM_MAX_SIDE_PX,
     VLM_MODEL,
     VLM_SEED,
+    VLM_TILE_OVERLAP,
+    VLM_TILES,
     VLM_URL,
 )
 from ga2model.extract.candidates import Candidate
@@ -29,12 +31,13 @@ from ga2model.extract.tables import CELL_PARSERS
 from ga2model.extract.units import normalize, numbers
 from ga2model.extract.vocab import FIELDS, NOZZLE_MARK, clean_mark
 from ga2model.ingest import Page, Token, render_png, union_bbox
-from ga2model.schema import Equipment, Source, get_value
+from ga2model.schema import BBox, Equipment, Source, get_value
 
 PROMPT_VERSION = "v1"
 TIMEOUT_S = 900
 MAX_ANSWER_TOKENS = 2048
 MAX_NOZZLES = 40
+MAX_TILE_DPI = 200
 EMPTY_ANSWER: dict = {"fields": [], "nozzles": []}
 NUMBER_MATCH_TOL = 0.5
 SPEC_BY_PATH = {spec.path: spec for spec in reversed(FIELDS)}
@@ -126,9 +129,26 @@ def _prompt(paths: list[str], want_nozzles: bool) -> str:
     return "\n".join(lines)
 
 
-def _ask(page: Page, prompt: str, schema: dict, model: str) -> dict:
-    dpi = int(min(150, 72 * VLM_MAX_SIDE_PX / max(page.width, page.height)))
-    image = render_png(page.path, page.number, dpi=dpi)
+def tiles(page: Page) -> list[BBox]:
+    """Overlapping grid over the page: drawing text is too small to read on one whole-page image."""
+    step_x, step_y = page.width / VLM_TILES, page.height / VLM_TILES
+    pad_x, pad_y = step_x * VLM_TILE_OVERLAP, step_y * VLM_TILE_OVERLAP
+    return [
+        (
+            max(0.0, col * step_x - pad_x),
+            max(0.0, row * step_y - pad_y),
+            min(page.width, (col + 1) * step_x + pad_x),
+            min(page.height, (row + 1) * step_y + pad_y),
+        )
+        for row in range(VLM_TILES)
+        for col in range(VLM_TILES)
+    ]
+
+
+def _ask(page: Page, tile: BBox, prompt: str, schema: dict, model: str) -> dict:
+    longest = max(tile[2] - tile[0], tile[3] - tile[1])
+    dpi = int(min(MAX_TILE_DPI, 72 * VLM_MAX_SIDE_PX / longest))
+    image = render_png(page.path, page.number, clip=tile, dpi=dpi)
     request_id = PROMPT_VERSION + model + prompt + json.dumps(schema)
     key = hashlib.sha256(image + request_id.encode()).hexdigest()
     cache = CACHE_DIR / "vlm" / f"{key}.json"
@@ -164,7 +184,7 @@ def _ask(page: Page, prompt: str, schema: dict, model: str) -> dict:
     try:
         answer = json.loads(choice["message"]["content"])
     except json.JSONDecodeError:
-        # Small models sometimes run past the token limit mid-JSON: no reading for this page,
+        # Small models sometimes run past the token limit mid-JSON: no reading for this tile,
         # the rules' values stand, and nothing is cached so a better model can retry.
         reason = choice.get("finish_reason")
         print(f"  local model: unusable answer for {page.document} p{page.number} ({reason})")
@@ -184,26 +204,50 @@ def _located(page: Page, chunk: list[Token]) -> Source:
     )
 
 
-def _ground(page: Page, text: str, value: float | str) -> Source:
+def _ground(page: Page, tile: BBox, text: str, value: float | str) -> tuple[Source, bool]:
     """Locate the model's text among the page tokens: exact phrase first, then a token holding
-    the same number. No match = ungrounded (no bbox), which keeps the score low."""
+    the same number. Ungrounded readings keep the tile as a coarse region and a low score."""
     wanted = normalize(text)
     for row in rows(page.tokens):
         for phrase in phrases(row):
             for start in range(len(phrase)):
                 for end in range(start + 1, len(phrase) + 1):
                     if normalize(text_of(phrase[start:end])) == wanted:
-                        return _located(page, phrase[start:end])
+                        return _located(page, phrase[start:end]), True
     if isinstance(value, int | float):
         for token in page.tokens:
             if any(abs(n - value) < NUMBER_MATCH_TOL for n in numbers(normalize(token.text))):
-                return _located(page, [token])
-    return Source(document=page.document, page=page.number, raw_text=text, method="model")
+                return _located(page, [token]), True
+    source = Source(
+        document=page.document, page=page.number, bbox=tile, raw_text=text, method="model"
+    )
+    return source, False
 
 
-def _candidate(path: str, value, unit, source: Source) -> Candidate:
-    origin = "model_grounded" if source.bbox else "model_ungrounded"
+def _candidate(path: str, value, unit, page: Page, tile: BBox, text: str) -> Candidate:
+    source, grounded = _ground(page, tile, text, value)
+    origin = "model_grounded" if grounded else "model_ungrounded"
     return Candidate(path, value, unit, source, origin)
+
+
+def _read_answer(page: Page, tile: BBox, answer: dict) -> list[Candidate]:
+    found = []
+    for item in answer.get("fields", []):
+        spec = SPEC_BY_PATH.get(item.get("path", ""))
+        parsed = parse_field(spec, item["text"]) if spec else None
+        if parsed:
+            found.append(_candidate(spec.path, *parsed, page, tile, item["text"]))
+    for row in answer.get("nozzles", []):
+        mark = clean_mark(normalize(row.get("mark", "")))
+        if not NOZZLE_MARK.match(mark):
+            continue
+        for key in NOZZLE_KEYS:
+            text = row.get(key) or ""
+            parser, unit, field = CELL_PARSERS[key]
+            value = parser(text) if text else None
+            if value is not None:
+                found.append(_candidate(f"nozzles.{mark}.{field}", value, unit, page, tile, text))
+    return found
 
 
 def read_gaps(pages: list[Page], eq: Equipment, model: str) -> list[Candidate]:
@@ -211,25 +255,9 @@ def read_gaps(pages: list[Page], eq: Equipment, model: str) -> list[Candidate]:
     want_nozzles = not eq.nozzles
     if not paths and not want_nozzles:
         return []
-    found: list[Candidate] = []
     prompt, schema = _prompt(paths, want_nozzles), _schema(paths)
+    found: list[Candidate] = []
     for page in pages:
-        answer = _ask(page, prompt, schema, model)
-        for item in answer.get("fields", []):
-            spec = SPEC_BY_PATH.get(item.get("path", ""))
-            parsed = parse_field(spec, item["text"]) if spec else None
-            if parsed:
-                source = _ground(page, item["text"], parsed[0])
-                found.append(_candidate(spec.path, *parsed, source))
-        for row in answer.get("nozzles", []):
-            mark = clean_mark(normalize(row.get("mark", "")))
-            if not NOZZLE_MARK.match(mark):
-                continue
-            for key in NOZZLE_KEYS:
-                text = row.get(key) or ""
-                parser, unit, field = CELL_PARSERS[key]
-                value = parser(text) if text else None
-                if value is not None:
-                    path = f"nozzles.{mark}.{field}"
-                    found.append(_candidate(path, value, unit, _ground(page, text, value)))
+        for tile in tiles(page):
+            found += _read_answer(page, tile, _ask(page, tile, prompt, schema, model))
     return found
