@@ -11,9 +11,10 @@ regression is visible even when the average goes up. Synthetic data is a smoke t
 | `eval.run` + `eval.compare` | history of runs on all 10 vessels, health metrics, delta and calibration scores, which fields flipped |
 | `eval.selftest [--model]` | proves the scoring catches errors put in on purpose |
 
-All of them read the same answer keys: `data/tr_truth/<TAG>/truth_<rev>.json` (outside git).
+All of them read the same answer keys: `eval/answers/<TAG>/truth_<rev>.json` (in git).
 
 ## Daily use
+Step-by-step guide with a worked example: [EVAL_HOWTO.md](EVAL_HOWTO.md).
 ```bash
 uv run python -m eval.run --label <what-changed>   # fresh pipeline run on the 10 TR vessels
 uv run python -m eval.compare                      # baseline vs latest
@@ -27,7 +28,7 @@ checked against the PDF and are right).
 1. **Truth (BF-C-0003)**: the most complete equipment (GAD rev1 + rev2 + HDM). Truth was read
    from the documents independently of our output: 180 fields per revision, 24 nozzles, design
    data, weights, and the rev1 -> rev2 changes (elevations, sizes, orientations, standouts).
-   File: `data/tr_truth/BF-C-0003/truth_<rev>.json` (never committed).
+   File: `eval/answers/BF-C-0003/truth_<rev>.json`.
    Scored: accuracy, coverage, spurious values, nozzle set precision/recall, accuracy per field
    group, confidence calibration (Brier, ECE) and rev1 -> rev2 delta precision/recall.
 2. **Health (all TR vessels, no truth needed)**: core coverage, defaults used, values confirmed
