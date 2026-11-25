@@ -349,7 +349,7 @@ def write_ifc(eq: Equipment, parts: list[Part], path: Path) -> None:
         "IfcTank",
         GlobalId=w.guid("equipment"),
         Name=tag,
-        Description=f"{eq.status} rev {eq.revision}",
+        Description=f"{eq.status} {eq.revision}",
         ObjectType=str(eq.equipment_type.value),
         ObjectPlacement=tank_place,
         PredefinedType="PRESSUREVESSEL",
