@@ -53,6 +53,13 @@ class Segment:
         return ((self.x1 - self.x0) ** 2 + (self.y1 - self.y0) ** 2) ** 0.5
 
 
+@dataclass(frozen=True)
+class Circle:
+    cx: float
+    cy: float
+    r: float
+
+
 @dataclass
 class Page:
     document: str
@@ -62,6 +69,7 @@ class Page:
     height: float
     tokens: list[Token] = field(default_factory=list)
     segments: list[Segment] = field(default_factory=list)
+    circles: list[Circle] = field(default_factory=list)
 
     @property
     def has_text(self) -> bool:
@@ -96,9 +104,29 @@ def _tokens(page: pymupdf.Page) -> list[Token]:
     return tokens
 
 
-def _segments(page: pymupdf.Page) -> list[Segment]:
+CIRCLE_ASPECT_TOL = 0.03  # curve extents this close to square are read as a circle
+MIN_CIRCLE_POINTS = 8  # 4 bezier quarters, 2 end points each
+
+
+def _circles(drawings: list[dict]) -> list[Circle]:
+    """Closed curves whose curve end points span a square: circles (lines in the same path,
+    such as nozzle stubs, are ignored)."""
+    circles = []
+    for drawing in drawings:
+        points = [pt for item in drawing["items"] if item[0] == "c" for pt in (item[1], item[4])]
+        if len(points) < MIN_CIRCLE_POINTS:
+            continue
+        x0, x1 = min(p.x for p in points), max(p.x for p in points)
+        y0, y1 = min(p.y for p in points), max(p.y for p in points)
+        width, height = x1 - x0, y1 - y0
+        if width > 0 and abs(height / width - 1) < CIRCLE_ASPECT_TOL:
+            circles.append(Circle((x0 + x1) / 2, (y0 + y1) / 2, (width + height) / 4))
+    return circles
+
+
+def _segments(drawings: list[dict]) -> list[Segment]:
     segments = []
-    for drawing in page.get_drawings():
+    for drawing in drawings:
         for item in drawing["items"]:
             if item[0] == "l":
                 p, q = item[1], item[2]
@@ -120,6 +148,7 @@ def load_pages(path: Path) -> list[Page]:
     with pymupdf.open(path) as doc:
         is_pdf = doc.is_pdf
         for page in doc:
+            drawings = page.get_drawings() if is_pdf else []
             pages.append(
                 Page(
                     document=path.name,
@@ -128,7 +157,8 @@ def load_pages(path: Path) -> list[Page]:
                     width=page.rect.width,
                     height=page.rect.height,
                     tokens=_tokens(page) if is_pdf else [],
-                    segments=_segments(page) if is_pdf else [],
+                    segments=_segments(drawings),
+                    circles=_circles(drawings),
                 )
             )
     return pages

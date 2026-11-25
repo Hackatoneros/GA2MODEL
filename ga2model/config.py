@@ -26,6 +26,7 @@ BASE_SCORE = {
     "label": 0.82,
     "excel": 0.9,
     "dimension": 0.8,
+    "plan_angle": 0.8,
     "filename": 0.95,
     "keyword": 0.6,
     "model_grounded": 0.7,

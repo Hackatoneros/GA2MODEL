@@ -1,5 +1,6 @@
 from ga2model.ingest.documents import TagDocuments, discover
 from ga2model.ingest.pages import (
+    Circle,
     Page,
     Segment,
     Token,
@@ -10,6 +11,7 @@ from ga2model.ingest.pages import (
 )
 
 __all__ = [
+    "Circle",
     "Page",
     "Segment",
     "TagDocuments",

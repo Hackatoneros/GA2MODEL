@@ -20,6 +20,7 @@ from ga2model.extract.ga import read_pages, tag_from_filename
 from ga2model.extract.hdm import read_hdm
 from ga2model.extract.readers import local_vlm
 from ga2model.extract.reconcile import assemble
+from ga2model.extract.vesor import read_vesor
 from ga2model.geometry import build_parts
 from ga2model.ifc import validate_ifc, write_ifc
 from ga2model.ingest import TagDocuments, discover, load_pages
@@ -39,6 +40,10 @@ def extract_revision(docs: TagDocuments, revision: str, reader: str) -> Equipmen
     if docs.hdm:
         candidates += read_hdm(docs.hdm)
         documents.append(DocumentRef(kind="HDM", name=docs.hdm.name))
+    if docs.vesor:
+        vesor_pages = load_pages(docs.vesor)
+        candidates += read_vesor(vesor_pages)
+        documents.append(DocumentRef(kind="VESOR", name=docs.vesor.name, pages=len(vesor_pages)))
     eq = assemble(docs.tag, revision, candidates, documents)
     if reader == "rules+local":
         model = local_vlm.served_model()
