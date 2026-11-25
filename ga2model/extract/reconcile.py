@@ -1,0 +1,276 @@
+"""Merge candidates from all documents into one `Equipment`, with confidence and findings.
+
+Confidence of a field = agreement of independent documents (noisy-OR of the best score per
+document), cut when another document disagrees, then adjusted by engineering consistency checks.
+Missing values the geometry needs are filled with named defaults at low confidence, so they
+land in the human review queue instead of being guessed silently.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+
+from ga2model.config import AGREE_ABS_MM, AGREE_REL
+from ga2model.extract.candidates import Candidate
+from ga2model.extract.units import STANDARD_DN, normalize
+from ga2model.schema import (
+    DocumentRef,
+    Equipment,
+    Finding,
+    Source,
+    Value,
+    find_head,
+    get_value,
+    set_value,
+)
+
+CONFLICT_PENALTY = 0.5  # confidence *= 1 - penalty * rival strength
+CHECK_FAIL_FACTOR = 0.7
+CHECK_PASS_GAIN = 0.2  # fraction of the remaining doubt removed by a passed check
+DERIVED_FACTOR = 0.95
+
+# Documents trusted first when they disagree: design data lives in the HDM, everything that a
+# revision changes (geometry, nozzles, weights) in the GA of that revision.
+PREFERRED_DOC = {"design": "HDM"}
+DEFAULT_DOC = "GAD"
+
+HEAD_DEPTH_RATIO = {
+    "ellipsoidal_2_1": 0.25,
+    "hemispherical": 0.5,
+    "torispherical": 0.194,
+    "flat": 0.0,
+    "conical": 0.5,
+}
+DEFAULT_HEAD_KIND = "ellipsoidal_2_1"
+DEFAULT_EQUIPMENT_TYPE = "vertical_vessel"
+DEFAULT_SHELL_THICKNESS_MM = 12.0
+DEFAULT_SUPPORT_HEIGHT_MM = 2000.0
+DEFAULT_PROJECTION_OUTSIDE_MM = 200.0  # flange face beyond the shell outer surface
+HEAD_NOZZLE_OFFSET_RATIO = 0.5  # of the outer radius
+DEFAULT_CONFIDENCE = 0.2
+
+
+def _agree(a: float | str, b: float | str) -> bool:
+    if isinstance(a, int | float) and isinstance(b, int | float):
+        return abs(a - b) <= max(AGREE_ABS_MM, AGREE_REL * max(abs(a), abs(b)))
+    return normalize(str(a)) == normalize(str(b))
+
+
+def _clusters(cands: list[Candidate]) -> list[list[Candidate]]:
+    clusters: list[list[Candidate]] = []
+    for cand in sorted(cands, key=lambda c: -c.score):
+        home = next((cl for cl in clusters if _agree(cl[0].value, cand.value)), None)
+        if home is None:
+            clusters.append([cand])
+        else:
+            home.append(cand)
+    return clusters
+
+
+def _strength(cluster: list[Candidate]) -> float:
+    """Noisy-OR over documents: repeated readings in one document count once."""
+    best_per_doc: dict[str, float] = {}
+    for cand in cluster:
+        best_per_doc[cand.source.document] = max(
+            best_per_doc.get(cand.source.document, 0), cand.score
+        )
+    doubt = 1.0
+    for score in best_per_doc.values():
+        doubt *= 1 - score
+    return 1 - doubt
+
+
+def _preferred(path: str, cluster: list[Candidate]) -> bool:
+    wanted = PREFERRED_DOC.get(path.split(".")[0], DEFAULT_DOC)
+    return any(c.doc_kind == wanted for c in cluster)
+
+
+def _sources(cluster: list[Candidate]) -> list[Source]:
+    seen, out = set(), []
+    for cand in sorted(cluster, key=lambda c: -c.score):
+        key = (cand.source.document, cand.source.page, cand.source.bbox, cand.source.cell)
+        if key not in seen:
+            seen.add(key)
+            out.append(cand.source)
+    return out
+
+
+def _describe(cluster: list[Candidate]) -> str:
+    docs = ", ".join(sorted({c.source.document for c in cluster}))
+    unit = cluster[0].unit or ""
+    return f"{cluster[0].value} {unit}".strip() + f" ({docs})"
+
+
+def resolve(path: str, cands: list[Candidate]) -> tuple[Value, Finding | None]:
+    clusters = sorted(_clusters(cands), key=lambda cl: (_preferred(path, cl), _strength(cl)))
+    clusters.reverse()
+    best = clusters[0]
+    confidence = _strength(best)
+    documents = {c.source.document for c in best}
+    checks = [f"sources agree: {len(documents)}"]
+    finding = None
+    if len(clusters) > 1:
+        rival = clusters[1]
+        confidence *= 1 - CONFLICT_PENALTY * _strength(rival)
+        checks.append(f"conflict: {_describe(rival)}")
+        finding = Finding(
+            path=path,
+            severity="conflict",
+            message=f"{path}: {_describe(best)} vs {_describe(rival)}",
+            sources=_sources(best) + _sources(rival),
+        )
+    value = Value(
+        value=best[0].value,
+        unit=best[0].unit,
+        confidence=round(confidence, 3),
+        sources=_sources(best),
+        checks=checks,
+    )
+    return value, finding
+
+
+def _derived(value: float | str | None, unit: str | None, inputs: list[Value], note: str) -> Value:
+    confidence = min((v.confidence for v in inputs), default=DEFAULT_CONFIDENCE)
+    source = Source(document="(derived)", raw_text=note, method="derived")
+    return Value(
+        value=value,
+        unit=unit,
+        confidence=round(confidence * DERIVED_FACTOR, 3),
+        sources=[source],
+        checks=[f"derived: {note}"],
+    )
+
+
+def _default(value: float | str, unit: str | None, note: str) -> Value:
+    source = Source(document="(default)", raw_text=note, method="default")
+    return Value(value=value, unit=unit, confidence=DEFAULT_CONFIDENCE, sources=[source])
+
+
+def _fill(eq: Equipment, path: str, value: Value) -> None:
+    current = get_value(eq, path)
+    if current is None or not current.known:
+        set_value(eq, path, value)
+
+
+def _derive(eq: Equipment) -> None:
+    _fill(eq, "equipment_type", _default(DEFAULT_EQUIPMENT_TYPE, None, "no type keyword found"))
+    _fill(eq, "shell.thickness", _default(DEFAULT_SHELL_THICKNESS_MM, "mm", "not found"))
+    _fill(eq, "support.height", _default(DEFAULT_SUPPORT_HEIGHT_MM, "mm", "not found"))
+    _fill(eq, "support.kind", _default("skirt", None, "not found"))
+    diameter = eq.shell.inner_diameter
+    for position in ("top", "bottom"):
+        _fill(eq, f"heads.{position}.kind", _default(DEFAULT_HEAD_KIND, None, "not found"))
+        head = find_head(eq, position)
+        ratio = HEAD_DEPTH_RATIO.get(str(head.kind.value), HEAD_DEPTH_RATIO[DEFAULT_HEAD_KIND])
+        if diameter.number is not None:
+            note = f"{head.kind.value}: depth = {ratio} x ID"
+            depth = round(diameter.number * ratio, 1)
+            _fill(eq, f"heads.{position}.depth", _derived(depth, "mm", [head.kind, diameter], note))
+    eq.heads.sort(key=lambda h: h.position != "top")
+    _derive_nozzles(eq)
+
+
+def _tangent_lines(eq: Equipment) -> tuple[float, float] | None:
+    support, length = eq.support.height.number, eq.shell.tangent_length.number
+    if support is None or length is None:
+        return None
+    return support, support + length
+
+
+def _derive_nozzles(eq: Equipment) -> None:
+    tls = _tangent_lines(eq)
+    radius_out = None
+    if eq.shell.inner_diameter.number is not None and eq.shell.thickness.number is not None:
+        radius_out = eq.shell.inner_diameter.number / 2 + eq.shell.thickness.number
+    head_nozzles = {"top_head": 0, "bottom_head": 0}
+    for nozzle in eq.nozzles:
+        base = f"nozzles.{nozzle.mark}"
+        elevation = nozzle.elevation.number
+        if not nozzle.location.known:
+            if tls and elevation is not None:
+                where = (
+                    "top_head"
+                    if elevation > tls[1]
+                    else "bottom_head"
+                    if elevation < tls[0]
+                    else "shell"
+                )
+                note = "elevation vs tangent lines"
+                _fill(eq, f"{base}.location", _derived(where, None, [nozzle.elevation], note))
+            else:
+                _fill(eq, f"{base}.location", _default("shell", None, "no elevation"))
+        location = nozzle.location.value
+        if location == "shell" and radius_out is not None:
+            projection = round(radius_out + DEFAULT_PROJECTION_OUTSIDE_MM, 1)
+            _fill(eq, f"{base}.projection", _default(projection, "mm", "shell OD/2 + 200"))
+        if location in head_nozzles:
+            # First nozzle of a head on the axis, the rest spread out so they do not overlap.
+            first = head_nozzles[location] == 0
+            offset = 0.0 if first else round(radius_out or 0.0) * HEAD_NOZZLE_OFFSET_RATIO
+            head_nozzles[location] += 1
+            _fill(eq, f"{base}.offset", _default(offset, "mm", "head nozzle position not found"))
+        _fill(eq, f"{base}.orientation", _default(0.0, "deg", "not found"))
+    eq.nozzles.sort(key=lambda n: (len(n.mark), n.mark))
+
+
+def _check(eq: Equipment, value: Value, path: str, ok: bool, name: str, message: str) -> None:
+    if ok:
+        value.checks.append(f"ok: {name}")
+        value.confidence = round(value.confidence + (1 - value.confidence) * CHECK_PASS_GAIN, 3)
+        return
+    value.checks.append(f"fail: {name}")
+    value.confidence = round(value.confidence * CHECK_FAIL_FACTOR, 3)
+    eq.findings.append(
+        Finding(path=path, severity="warning", message=message, sources=value.sources)
+    )
+
+
+def _run_checks(eq: Equipment) -> None:
+    tls = _tangent_lines(eq)
+    for nozzle in eq.nozzles:
+        path = f"nozzles.{nozzle.mark}"
+        size = nozzle.size_dn.number
+        if size is not None and nozzle.size_dn.sources[0].method != "default":
+            ok = size in STANDARD_DN
+            _check(
+                eq,
+                nozzle.size_dn,
+                f"{path}.size_dn",
+                ok,
+                "standard DN",
+                f"DN{size} is not standard",
+            )
+        elevation = nozzle.elevation.number
+        if tls and elevation is not None and nozzle.location.value == "shell":
+            ok = tls[0] <= elevation <= tls[1]
+            msg = f"{nozzle.mark} at {elevation} mm is outside the shell ({tls[0]}-{tls[1]} mm)"
+            _check(eq, nozzle.elevation, f"{path}.elevation", ok, "inside shell", msg)
+    empty, operating, test = (eq.weights.empty, eq.weights.operating, eq.weights.test)
+    if empty.number is not None and operating.number is not None:
+        ok = empty.number < operating.number
+        msg = "empty weight is not below operating weight"
+        _check(eq, operating, "weights.operating", ok, "empty < operating", msg)
+    if empty.number is not None and test.number is not None:
+        ok = empty.number < test.number
+        _check(
+            eq, test, "weights.test", ok, "empty < test", "empty weight is not below test weight"
+        )
+
+
+def assemble(
+    tag: str, revision: str, candidates: list[Candidate], documents: list[DocumentRef]
+) -> Equipment:
+    eq = Equipment(revision=revision, documents=documents)
+    by_path: dict[str, list[Candidate]] = defaultdict(list)
+    for cand in candidates:
+        by_path[cand.path].append(cand)
+    for path in sorted(by_path):
+        value, finding = resolve(path, by_path[path])
+        set_value(eq, path, value)
+        if finding:
+            eq.findings.append(finding)
+    if not eq.tag.known:
+        eq.tag = _default(tag, None, "from file name")
+    _derive(eq)
+    _run_checks(eq)
+    return eq

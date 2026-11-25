@@ -1,0 +1,115 @@
+"""Spanish / English vocabulary of GA drawings and HDM data sheets (the only place for it).
+
+Labels are written in `units.normalize` form: upper case, no accents. Grow these lists from what
+the real TR documents say.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class FieldSpec:
+    path: str
+    labels: tuple[str, ...]
+    kind: (
+        str  # length | elevation | mass | pressure | temperature | text | head_kind | support_kind
+    )
+
+
+FIELDS: tuple[FieldSpec, ...] = (
+    FieldSpec("tag", ("EQUIPMENT TAG", "EQUIPMENT NO", "ITEM NO", "TAG NO", "TAG", "N° EQUIPO",
+                      "NO EQUIPO", "EQUIPO"), "text"),
+    FieldSpec("design.pressure", ("DESIGN PRESSURE", "PRESION DE DISENO", "PRESION DISENO",
+                                  "P. DISENO"), "pressure"),
+    FieldSpec("design.temperature", ("DESIGN TEMPERATURE", "TEMPERATURA DE DISENO",
+                                     "TEMPERATURA DISENO", "T. DISENO"), "temperature"),
+    FieldSpec("design.material", ("SHELL MATERIAL", "MATERIAL CARCASA", "MATERIAL ENVOLVENTE",
+                                  "MATERIAL DE LA ENVOLVENTE", "MATERIAL"), "text"),
+    FieldSpec("design.code", ("DESIGN CODE", "CODIGO DE DISENO", "CODIGO", "CODE"), "text"),
+    FieldSpec("design.corrosion_allowance", ("CORROSION ALLOWANCE", "SOBRESPESOR DE CORROSION",
+                                             "SOBREESPESOR CORROSION", "C.A."), "length"),
+    FieldSpec("shell.inner_diameter", ("INSIDE DIAMETER", "INTERNAL DIAMETER", "DIAMETRO INTERIOR",
+                                       "DIAMETRO INTERNO", "I.D."), "length"),
+    FieldSpec("shell.tangent_length", ("TANGENT LENGTH", "LENGTH T/T", "LENGTH TL-TL",
+                                       "LONGITUD ENTRE TANGENTES", "LONGITUD T/T", "TL-TL",
+                                       "T/T"), "length"),
+    FieldSpec("shell.thickness", ("SHELL THICKNESS", "ESPESOR CARCASA", "ESPESOR ENVOLVENTE",
+                                  "ESPESOR DE LA ENVOLVENTE"), "length"),
+    FieldSpec("heads.top.kind", ("HEAD TYPE", "HEADS", "TIPO DE FONDOS", "TIPO DE FONDO",
+                                 "FONDOS"), "head_kind"),
+    FieldSpec("heads.bottom.kind", ("HEAD TYPE", "HEADS", "TIPO DE FONDOS", "TIPO DE FONDO",
+                                    "FONDOS"), "head_kind"),
+    FieldSpec("support.kind", ("SUPPORT TYPE", "SUPPORT", "TIPO DE SOPORTE", "SOPORTE"),
+              "support_kind"),
+    FieldSpec("support.height", ("SKIRT HEIGHT", "ALTURA FALDON", "ALTURA DEL FALDON",
+                                 "ALTURA DE FALDON", "LEG HEIGHT", "ALTURA PATAS"), "length"),
+    FieldSpec("weights.empty", ("EMPTY WEIGHT", "ERECTION WEIGHT", "PESO VACIO", "PESO EN VACIO",
+                                "PESO DE MONTAJE"), "mass"),
+    FieldSpec("weights.operating", ("OPERATING WEIGHT", "PESO EN OPERACION", "PESO OPERACION",
+                                    "PESO DE OPERACION"), "mass"),
+    FieldSpec("weights.test", ("TEST WEIGHT", "HYDROTEST WEIGHT", "PESO EN PRUEBA",
+                               "PESO DE PRUEBA", "PESO PRUEBA HIDRAULICA"), "mass"),
+)  # fmt: skip
+
+HEAD_KINDS: dict[str, tuple[str, ...]] = {
+    "ellipsoidal_2_1": ("ELLIPTICAL", "ELLIPSOIDAL", "SEMIELIPTICO", "ELIPTICO", "2:1"),
+    "hemispherical": ("HEMISPHERICAL", "SEMIESFERICO", "HEMIESFERICO"),
+    "torispherical": ("TORISPHERICAL", "TORIESFERICO", "KLOPPER", "KORBBOGEN", "F&D"),
+    "flat": ("FLAT", "PLANO"),
+    "conical": ("CONICAL", "CONICO"),
+}
+
+SUPPORT_KINDS: dict[str, tuple[str, ...]] = {
+    "skirt": ("SKIRT", "FALDON", "FALDA"),
+    "legs": ("LEGS", "PATAS"),
+    "saddles": ("SADDLES", "SADDLE", "SILLETAS", "CUNAS"),
+    "lugs": ("LUGS", "OREJETAS", "MENSULAS", "BRACKETS"),
+}
+
+EQUIPMENT_TYPES: dict[str, tuple[str, ...]] = {
+    "column": ("COLUMN", "COLUMNA", "TOWER", "TORRE"),
+    "tank": ("STORAGE TANK", "TANQUE", "TANK"),
+    "horizontal_vessel": ("HORIZONTAL",),
+    "vertical_vessel": ("VERTICAL", "VESSEL", "RECIPIENTE", "DEPOSITO", "DRUM", "SEPARATOR"),
+}
+
+NOZZLE_COLUMNS: dict[str, tuple[str, ...]] = {
+    "mark": ("MARK", "MARCA", "NOZZLE", "TOBERA", "BOQUILLA", "CONEXION", "ITEM", "REF"),
+    "size": ("SIZE", "TAMANO", "DIAMETRO", "DIAM", "DN", "NPS"),
+    "rating": ("RATING", "CLASS", "CLASE", "SERIE"),
+    "facing": ("FACING", "FACE", "CARA"),
+    "service": ("SERVICE", "SERVICIO", "DESCRIPTION", "DESCRIPCION", "DENOMINACION"),
+    "elevation": ("ELEVATION", "ELEV", "ELEVACION", "COTA", "ALTURA", "HEIGHT"),
+    "orientation": ("ORIENTATION", "ORIENT", "ORIENTACION", "ANGLE", "ANGULO", "ANG"),
+    "projection": ("PROJECTION", "PROJ", "PROYECCION", "SALIDA", "STANDOUT"),
+}
+MIN_HEADER_COLUMNS = 3
+
+NOZZLE_MARK = re.compile(r"^[A-Z]{1,3}-?\d{1,3}[A-Z]?$")
+TANGENT_MARKS = ("TL", "T.L.", "T.L", "LT", "L.T.")
+BASE_MARKS = ("BASE", "B.L.", "BL", "GRADE", "NPT", "N.P.T.", "BASE LINE", "LINEA BASE")
+DIAMETER_PREFIX = re.compile(r"^(?:Ø|ID|I\.D\.|DI)\s*([\d.,]+)\s*(?:MM)?$")
+
+
+def column_for(header_word: str) -> str | None:
+    word = header_word.strip(".:")
+    for column, words in NOZZLE_COLUMNS.items():
+        if word in words:
+            return column
+    return None
+
+
+def keyword_match(text: str, table: dict[str, tuple[str, ...]]) -> str | None:
+    """First key of `table` whose keyword appears as a whole word in normalised `text`."""
+    for key, words in table.items():
+        for word in words:
+            if re.search(rf"(?<![A-Z0-9]){re.escape(word)}(?![A-Z0-9])", text):
+                return key
+    return None
+
+
+def clean_mark(text: str) -> str:
+    return text.replace("-", "")
