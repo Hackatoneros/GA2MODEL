@@ -10,6 +10,9 @@
   --bad: #c62828;
   --scene-bg: #e9edf2;
   --changed: #f08c00;
+  --added: #2da44e;
+  --removed: #d1242f;
+  --faded: #b8c0c8;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -23,6 +26,9 @@
     --warn: #d29922;
     --bad: #f85149;
     --scene-bg: #1b212b;
+    --added: #3fb950;
+    --removed: #f85149;
+    --faded: #4a5563;
   }
 }
 * { box-sizing: border-box; }
@@ -114,6 +120,13 @@ tr.row:hover td, tr.row.highlight td { background: color-mix(in srgb, var(--acce
 #evidence img { max-width: 100%; display: block; margin-top: 6px; background: #fff; border-radius: 4px; }
 .evidence-pair { display: flex; gap: 8px; }
 .evidence-pair > div { flex: 1; min-width: 0; }
+#legend { right: 12px; top: 12px; max-width: 300px; font-size: 13px; }
+.swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+#legend .ghost { opacity: 0.45; outline: 1px dashed var(--muted); }
+#legend div { margin-top: 4px; }
+#empty { left: 50%; top: 40%; transform: translateX(-50%); max-width: 420px; text-align: center; }
+.change-row { cursor: pointer; padding: 3px 0; border-top: 1px solid var(--border); }
+.change-row:hover { color: var(--accent); }
 .hidden { display: none; }
 .close { float: right; background: transparent; color: var(--muted); padding: 0 4px; }
 @media (max-width: 800px) {

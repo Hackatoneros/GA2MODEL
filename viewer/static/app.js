@@ -4,9 +4,21 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 const REVIEW_THRESHOLD = 0.8;
 const ROLE_COLOURS = { SHELL: 0x9fb3c8, HEAD: 0x8aa4bf, SUPPORT: 0x7d8792, NOZZLE: 0x3d8bd9 };
 const GROUPS = ["shell", "support", "design", "weights"];
+// Delta tab: colour of each kind of change, how faded the unchanged parts are, and the
+// see-through "ghost" of a part as it is in the other revision (removed, added or moved).
+const STATUS_VAR = { added: "--added", modified: "--changed", removed: "--removed" };
+const STATUS_LABEL = { added: "added", modified: "modified", removed: "removed" };
+const FADED_OPACITY = 0.22;
+const GHOST_OPACITY = 0.3;
+const MOVE_TOL_MM = 1;
+const LOOSE_SHOWN = 5; // changes with no 3D part named in the legend; the rest are counted
+// Main dimensions without which no 3D model is built (see REQUIRED in ga2model/review.py).
+const REQUIRED = ["shell.inner_diameter", "shell.tangent_length"];
 
-const state = { tag: null, rev: null, eq: null, queue: [], deltas: [], selected: null, changed: new Set() };
+// `other`: meshes of the revision the active delta compares against, drawn as ghosts.
+const state = { tag: null, rev: null, eq: null, queue: [], deltas: [], selected: null, other: null };
 const $ = (id) => document.getElementById(id);
+const css = (name) => getComputedStyle(document.body).getPropertyValue(name).trim();
 
 async function api(path, options) {
   const response = await fetch(path, options);
@@ -145,23 +157,26 @@ function renderDelta() {
   const relevant = state.deltas.filter((d) => d.to_revision === state.rev || d.from_revision === state.rev);
   if (!relevant.length) {
     $("tab-delta").innerHTML = `<p class="muted">No other revision processed yet.</p>`;
-    state.changed = new Set();
+    recolour();
     return;
   }
   let html = "";
-  state.changed = new Set();
   for (const d of relevant) {
     html += `<h3>${d.from_revision} → ${d.to_revision}: ${d.changes.length} change(s)</h3>`;
     html += d.notes.map((n) => `<div class="note">${escapeHtml(n)}</div>`).join("");
     d.changes.forEach((c, i) => {
-      state.changed.add(c.path);
-      html += `<div class="card" data-d="${state.deltas.indexOf(d)}" data-i="${i}"><div>${escapeHtml(c.summary)}</div>
+      const dot = `<span class="swatch" style="background:${css(STATUS_VAR[c.kind])}"></span>`;
+      html += `<div class="card" data-d="${state.deltas.indexOf(d)}" data-i="${i}"><div>${dot}${escapeHtml(c.summary)}</div>
         <div>${c.disciplines.map((x) => `<span class="chip">${x}</span>`).join("")}</div></div>`;
     });
   }
   $("tab-delta").innerHTML = html;
   $("tab-delta").querySelectorAll(".card").forEach((card) =>
-    card.addEventListener("click", () => showChangeEvidence(state.deltas[card.dataset.d].changes[card.dataset.i])),
+    card.addEventListener("click", () => {
+      const change = state.deltas[card.dataset.d].changes[card.dataset.i];
+      showChangeEvidence(change);
+      focusPart(partForPath(change.path));
+    }),
   );
   recolour();
 }
@@ -184,6 +199,8 @@ grid.rotateX(Math.PI / 2);
 scene.add(grid);
 const model = new THREE.Group();
 scene.add(model);
+const ghosts = new THREE.Group();
+scene.add(ghosts);
 
 function resize() {
   const { clientWidth: w, clientHeight: h } = canvas.parentElement;
@@ -207,20 +224,138 @@ function partKey(m) {
   if (m.object_type === "HEAD") return `heads.${m.name.split(" ")[1]}`;
   return m.object_type.toLowerCase();
 }
-function isChanged(mesh) {
-  if (!document.querySelector('nav button[data-tab="delta"]').classList.contains("active")) return false;
-  const key = partKey(mesh.userData);
-  return [...state.changed].some((path) => path === key || path.startsWith(`${key}.`));
+const covers = (key, path) => path === key || path.startsWith(`${key}.`);
+
+// The delta shown in 3D: the one that ends at this revision, else the one that starts from it.
+function activeDelta() {
+  return state.deltas.find((d) => d.to_revision === state.rev) ?? state.deltas.find((d) => d.from_revision === state.rev) ?? null;
 }
+const deltaTabOpen = () => document.querySelector('nav button[data-tab="delta"]').classList.contains("active");
+const showingChanges = () => deltaTabOpen() && !$("colorConf").checked && activeDelta() !== null;
+
+// added / removed when the whole part appears or disappears, modified when any of its values changed.
+function partStatus(part) {
+  const delta = activeDelta();
+  if (!delta) return null;
+  const key = partKey(part);
+  let status = null;
+  for (const c of delta.changes) {
+    if (c.path === key && c.kind !== "modified") return c.kind;
+    if (covers(key, c.path)) status = "modified";
+  }
+  return status;
+}
+const partChanges = (part) => (activeDelta()?.changes ?? []).filter((c) => covers(partKey(part), c.path));
+
+function bboxOf(verts) {
+  const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < verts.length; i += 3) {
+    for (let k = 0; k < 3; k++) {
+      box[k] = Math.min(box[k], verts[i + k]);
+      box[k + 3] = Math.max(box[k + 3], verts[i + k]);
+    }
+  }
+  return box;
+}
+const moved = (a, b) => a.bbox.some((v, i) => Math.abs(v - b.bbox[i]) > MOVE_TOL_MM);
+
+function makeMesh(m, material) {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute(m.verts, 3));
+  geometry.setIndex(m.faces);
+  geometry.computeVertexNormals();
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.userData = { ...m, bbox: bboxOf(m.verts) };
+  return mesh;
+}
+function setLook(mesh, colour, opacity) {
+  const material = mesh.material;
+  material.color = colour;
+  material.opacity = opacity;
+  material.depthWrite = opacity === 1;
+  if (material.transparent !== opacity < 1) {
+    material.transparent = opacity < 1;
+    material.needsUpdate = true;
+  }
+}
+
 function recolour() {
   const byConf = $("colorConf").checked;
+  const changes = showingChanges();
+  const current = new Map(model.children.map((m) => [m.userData.guid, m.userData]));
   for (const mesh of model.children) {
-    let colour = new THREE.Color(ROLE_COLOURS[mesh.userData.object_type] ?? 0x999999);
-    if (byConf) colour = new THREE.Color(confColour(partConfidence(mesh.userData.paths || [])).trim());
-    if (isChanged(mesh) && !byConf) colour = new THREE.Color(getComputedStyle(document.body).getPropertyValue("--changed").trim());
-    if (state.selected === mesh.userData) colour.offsetHSL(0, 0, 0.18);
-    mesh.material.color = colour;
+    const part = mesh.userData;
+    let colour = new THREE.Color(ROLE_COLOURS[part.object_type] ?? 0x999999);
+    let opacity = 1;
+    if (byConf) colour = new THREE.Color(confColour(partConfidence(part.paths || [])).trim());
+    else if (changes) {
+      const status = partStatus(part);
+      colour = new THREE.Color(css(status ? STATUS_VAR[status] : "--faded"));
+      if (!status) opacity = FADED_OPACITY;
+    }
+    if (state.selected === part) {
+      colour.offsetHSL(0, 0, 0.18);
+      opacity = 1;
+    }
+    setLook(mesh, colour, opacity);
   }
+  // Ghosts: parts of the other revision that are missing here, or that moved and changed.
+  for (const ghost of ghosts.children) {
+    const part = ghost.userData;
+    const status = partStatus(part);
+    const twin = current.get(part.guid);
+    ghost.visible = changes && status !== null && (!twin || moved(part, twin));
+    const colour = new THREE.Color(css(status ? STATUS_VAR[status] : "--faded"));
+    setLook(ghost, colour, state.selected === part ? 0.6 : GHOST_OPACITY);
+  }
+  renderLegend();
+}
+
+function renderLegend() {
+  let box = $("legend");
+  if (!box) {
+    box = document.createElement("div");
+    box.id = "legend";
+    box.className = "overlay hidden";
+    $("view").appendChild(box);
+  }
+  const delta = activeDelta();
+  if (!showingChanges() || !model.children.length) return box.classList.add("hidden");
+  const counts = { added: new Set(), modified: new Set(), removed: new Set() };
+  for (const mesh of [...model.children, ...ghosts.children]) {
+    const status = partStatus(mesh.userData);
+    if (status) counts[status].add(mesh.userData.name);
+  }
+  const keys = [...model.children, ...ghosts.children].map((m) => partKey(m.userData));
+  const loose = delta.changes.filter((c) => !keys.some((k) => covers(k, c.path)));
+  const row = (status) =>
+    `<div><span class="swatch" style="background:${css(STATUS_VAR[status])}"></span>${counts[status].size} ${STATUS_LABEL[status]}</div>`;
+  const named = loose.slice(0, LOOSE_SHOWN).map((c) => c.path).join(", ");
+  const more = loose.length > LOOSE_SHOWN ? ` and ${loose.length - LOOSE_SHOWN} more (see the Delta list)` : "";
+  const looseText = loose.length ? `<div class="muted">${loose.length} change(s) with no 3D part: ${escapeHtml(named)}${more}</div>` : "";
+  box.innerHTML = `<b>${delta.from_revision} → ${delta.to_revision}</b>
+    ${row("added")}${row("modified")}${row("removed")}
+    <div><span class="swatch" style="background:${css("--faded")}"></span>unchanged (faded)</div>
+    <div><span class="swatch ghost" style="background:${css("--faded")}"></span>see-through: as in ${state.other?.rev ?? "the other revision"}</div>
+    ${looseText}`;
+  box.classList.remove("hidden");
+}
+
+// Without the main dimensions there is no IFC: say why instead of showing an empty scene.
+function renderEmpty(hasModel) {
+  let box = $("empty");
+  if (!box) {
+    box = document.createElement("div");
+    box.id = "empty";
+    box.className = "overlay hidden";
+    $("view").appendChild(box);
+  }
+  if (hasModel) return box.classList.add("hidden");
+  const missing = REQUIRED.filter((p) => !valueAt(p) || valueAt(p).value === null);
+  const why = missing.length ? `${missing.join(" and ")} could not be read from the drawing.` : "the geometry could not be built.";
+  box.innerHTML = `<b>No 3D model for ${escapeHtml(state.tag)} ${escapeHtml(state.rev)} yet</b>
+    <div class="muted">${escapeHtml(why)} Fill ${missing.length ? "it" : "the missing values"} in the Review tab to build the model.</div>`;
+  box.classList.remove("hidden");
 }
 
 async function loadMeshes() {
@@ -228,17 +363,41 @@ async function loadMeshes() {
   const keepView = model.children.length > 0;
   model.clear();
   for (const m of meshes) {
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute("position", new THREE.Float32BufferAttribute(m.verts, 3));
-    geometry.setIndex(m.faces);
-    geometry.computeVertexNormals();
     const material = new THREE.MeshStandardMaterial({ metalness: 0.25, roughness: 0.55, side: THREE.DoubleSide });
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.userData = m;
-    model.add(mesh);
+    model.add(makeMesh(m, material));
   }
+  await loadGhosts();
+  renderEmpty(meshes.length > 0);
   recolour();
-  if (!keepView) frame();
+  if (!keepView && meshes.length) frame();
+}
+
+async function loadGhosts() {
+  ghosts.clear();
+  state.other = null;
+  const delta = activeDelta();
+  if (!delta) return;
+  const rev = delta.to_revision === state.rev ? delta.from_revision : delta.to_revision;
+  const meshes = await api(`/api/${state.tag}/${rev}/meshes`).catch(() => []);
+  state.other = { rev };
+  for (const m of meshes) {
+    const material = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide });
+    ghosts.add(makeMesh(m, material));
+  }
+}
+
+function partForPath(path) {
+  const all = [...model.children, ...ghosts.children.filter((g) => g.visible)];
+  return all.find((m) => covers(partKey(m.userData), path)) ?? null;
+}
+// Highlight a part and turn the camera to it, keeping the current viewing distance.
+function focusPart(mesh) {
+  if (!mesh) return;
+  state.selected = mesh.userData;
+  recolour();
+  const centre = new THREE.Box3().setFromObject(mesh).getCenter(new THREE.Vector3());
+  camera.position.add(centre.clone().sub(controls.target));
+  controls.target.copy(centre);
 }
 function frame() {
   const box = new THREE.Box3().setFromObject(model);
@@ -257,7 +416,8 @@ canvas.addEventListener("click", (event) => {
   const rect = canvas.getBoundingClientRect();
   const pointer = new THREE.Vector2(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
   raycaster.setFromCamera(pointer, camera);
-  const hit = raycaster.intersectObjects(model.children)[0];
+  const targets = [...model.children, ...ghosts.children.filter((g) => g.visible)];
+  const hit = raycaster.intersectObjects(targets)[0];
   state.selected = hit ? hit.object.userData : null;
   recolour();
   renderData();
@@ -268,10 +428,18 @@ canvas.addEventListener("click", (event) => {
     .filter(([, v]) => v && v.value !== null)
     .map(([p, v]) => `<tr class="row" data-path="${p}"><td>${escapeHtml(p)}</td><td>${escapeHtml(fmt(v))}</td><td><span class="conf" style="background:${confColour(v.confidence)}">${v.confidence.toFixed(2)}</span></td></tr>`)
     .join("");
+  const changes = showingChanges() ? partChanges(state.selected) : [];
+  const status = showingChanges() ? partStatus(state.selected) : null;
+  const ghostNote = ghosts.children.some((g) => g.userData === state.selected) ? ` · as in ${state.other.rev}` : "";
+  const changeRows = changes
+    .map((c, i) => `<div class="change-row" data-i="${i}"><span class="swatch" style="background:${css(STATUS_VAR[c.kind])}"></span>${escapeHtml(c.summary)}</div>`)
+    .join("");
+  const header = status ? `<div><b>${STATUS_LABEL[status]}</b>${ghostNote}</div>${changeRows}` : "";
   panel.innerHTML = `<button class="close" onclick="this.parentElement.classList.add('hidden')">✕</button>
-    <b>${escapeHtml(state.selected.name)}</b> <span class="muted">${state.selected.ifc_class} · ${state.selected.guid}</span><table>${rows}</table>`;
+    <b>${escapeHtml(state.selected.name)}</b> <span class="muted">${state.selected.ifc_class} · ${state.selected.guid}</span>${header}<table>${rows}</table>`;
   panel.classList.remove("hidden");
   panel.querySelectorAll("tr.row").forEach((tr) => tr.addEventListener("click", () => showEvidence(tr.dataset.path, valueAt(tr.dataset.path))));
+  panel.querySelectorAll(".change-row").forEach((div) => div.addEventListener("click", () => showChangeEvidence(changes[div.dataset.i])));
 });
 
 // ---------- loading ----------
