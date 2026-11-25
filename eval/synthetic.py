@@ -3,6 +3,7 @@
 Writes to `data/SYNTH-V101/` (gitignored, like the real data), following the TR naming:
   GAD_SYNTH-V101_rev1.pdf, GAD_SYNTH-V101_rev2.pdf   vector GA drawings
   HDM_SYNTH-V101.xlsx                                 Spanish data sheet (not updated for rev2)
+  VESOR_SYNTH-V101.pdf                                nozzle orientation plan view (rev1)
   SYNTH-V101.ifc                                      reference model built from the rev2 truth
   truth/truth_rev1.json, truth/truth_rev2.json        ground truth as {path: value}
 and `data/SYNTH-V102/GAD_SYNTH-V102_rev1.png`: the rev1 GA as a raster image only.
@@ -242,6 +243,40 @@ def write_ga(path: Path, rev: int) -> None:
     doc.close()
 
 
+VESOR_CENTRE = (500.0, 420.0)
+VESOR_RADIUS = 150.0
+VESOR_STUB = 50.0
+
+
+def write_vesor(path: Path) -> None:
+    """Plan view: vessel circle, radial nozzle stubs at their orientation, 0°/90°/... labels."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=PAGE_W, height=PAGE_H)
+    cx, cy = VESOR_CENTRE
+    r = VESOR_RADIUS
+    shape = page.new_shape()
+    shape.draw_circle((cx, cy), r)
+
+    def at(bearing: float, dist: float) -> tuple[float, float]:
+        rad = math.radians(bearing)
+        return cx + dist * math.sin(rad), cy - dist * math.cos(rad)
+
+    for mark, *_rest, location, _elev, orient, _proj in nozzle_rows(1):
+        if location != "shell":
+            continue
+        shape.draw_line(at(orient, r), at(orient, r + VESOR_STUB))
+        x, y = at(orient, r + VESOR_STUB + 14)
+        _text(page, x - 6, y, mark)
+    shape.finish(color=(0, 0, 0), width=0.6)
+    shape.commit()
+    for bearing, label in ((0, "0°"), (90, "90°"), (180, "180°"), (270, "270°")):
+        x, y = at(bearing, r + 110)
+        _text(page, x - 8, y, label)
+    _text(page, 900, 775, f"NOZZLE ORIENTATION - {TAG}")
+    doc.save(path)
+    doc.close()
+
+
 def write_hdm(path: Path) -> None:
     data = truth(1)
     wb = Workbook()
@@ -301,6 +336,7 @@ def main() -> None:
         write_ga(folder / f"GAD_{TAG}_rev{rev}.pdf", rev)
         (folder / "truth" / f"truth_rev{rev}.json").write_text(json.dumps(truth(rev), indent=2))
     write_hdm(folder / f"HDM_{TAG}.xlsx")
+    write_vesor(folder / f"VESOR_{TAG}.pdf")
     reference = truth_equipment(2)
     write_ifc(reference, build_parts(reference), folder / f"{TAG}.ifc")
     scan_folder = DATA_DIR / SCAN_TAG
