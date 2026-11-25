@@ -6,7 +6,8 @@
 - Callout: `+30700 TO T.L.` or `EL.+ 2879` written next to the nozzle mark.
 
 Values are kept as written, relative to the drawing's reference (usually a tangent line); the
-source text says which. Converting that datum to the schema's is #22's job.
+source text says which. Reconcile converts this reference to the schema origin before selecting
+a reading.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from ga2model.extract.candidates import Candidate
 from ga2model.extract.context import DrawingContext
 from ga2model.extract.layout import phrases, text_of
 from ga2model.extract.units import normalize, to_float
-from ga2model.extract.vocab import marks_of
+from ga2model.extract.vocab import TANGENT_MARKS, marks_of
 from ga2model.ingest import Page, Token, union_bbox
 from ga2model.schema import Source
 
@@ -33,7 +34,20 @@ OFF_LINE_PENALTY = -0.3
 CALLOUT_REACH = 4.0  # a callout names the nearest mark within this many text heights
 CALLOUT_VERTICAL_REACH = 6.0
 
+# Nozzle bubbles stack the mark over the size (a hexagon with `M2` above `24"`): the mark's
+# centre sits about 0.6 text heights above the callout's line, so half a height is too tight.
+BUBBLE_ROW_TOL = 0.75
+# Other drawings put the bubbles on top of the callout (`L3 L7 L5` above `EL.+ 1100`): marks in
+# this band above the callout's line, over its width, all share that elevation.
+ABOVE_BAND = (0.75, 1.5)  # text heights above the callout
+
 PLAIN_NUMBER = re.compile(r"\d[\d.,]*")
+# `EL.±0.00`, `EL 0.00`, `+0,00`, `0.00` written next to a T.L. mark: elevations are from it.
+ZERO_LEVEL = re.compile(r"^(?:EL\.?)?\s*[±+]?\s*0[.,]00$")
+ZERO_NEAR_HEIGHTS = 3.0
+TL_WORDS = ("B.T.L.", "BTL", *TANGENT_MARKS)
+# `EL.+ 2879` / `EL.- 410`, or `+30700 TO T.L.` / `-1400 A LA T.L.`
+
 # `EL.+ 2879` / `EL.- 410`, or `+30700 TO T.L.` / `-1400 A LA T.L.`
 CALLOUT = re.compile(
     r"(?:EL\.?\s*([+-])\s*(\d[\d.,]*))"
@@ -201,18 +215,60 @@ def _tangent_zero(context: DrawingContext) -> bool:
     return False
 
 
+def _tl_at_zero(page: Page) -> bool:
+    """The sheet puts the bottom tangent line at level 0: `L.T./T.L.` next to `EL.±0.00`."""
+    zeros = [t for t in page.tokens if ZERO_LEVEL.match(normalize(t.text))]
+    marks = [t for t in page.tokens if normalize(t.text) in TL_WORDS]
+    return any(
+        abs(z.cx - m.cx) <= ZERO_NEAR_HEIGHTS * 4 * z.height
+        and abs(z.cy - m.cy) <= ZERO_NEAR_HEIGHTS * z.height
+        for z in zeros
+        for m in marks
+    )
+
+
+def _adjacent_callout_marks(phrase: list[Token], marks: list[tuple[str, Token]]) -> list[str]:
+    """The marks a callout names: one inside the callout itself; else the nearest one on the
+    same text line (or in the bubble beside it) within CALLOUT_REACH heights of either end;
+    else every mark in the bubbles stacked just above the callout."""
+    inside = [mark for mark, m in marks if m in phrase]
+    if inside:
+        return inside[:1]
+    height = max(t.text_height for t in phrase)
+    x0, x1, cy = phrase[0].bbox[0], phrase[-1].bbox[2], phrase[0].cy
+    beside = [
+        (min(abs(m.bbox[2] - x0), abs(m.bbox[0] - x1)), mark)
+        for mark, m in marks
+        if abs(m.cy - cy) <= BUBBLE_ROW_TOL * height
+    ]
+    beside = [b for b in beside if b[0] <= CALLOUT_REACH * height]
+    if beside:
+        return [min(beside)[1]]
+    low, high = ABOVE_BAND
+    above = [
+        (m.cx, mark)
+        for mark, m in marks
+        if low * height <= cy - m.cy <= high * height and x0 - height <= m.cx <= x1 + height
+    ]
+    return [mark for _, mark in sorted(above)]
+
+
 def _callout_candidates(page: Page, marks: list[tuple[str, Token]]) -> list[Candidate]:
     found = []
     groups = _mark_groups(marks)
     context = DrawingContext(page)
-    tangent_zero = _tangent_zero(context)
+    tangent_zero = _tangent_zero(context) or _tl_at_zero(page)
     for row in context.rows:
         for phrase in phrases(row):
             raw = text_of(phrase)
             value = _callout_value(normalize(raw))
             if value is None:
                 continue
-            group, bonus = _callout_marks(phrase, groups)
+            adjacent = _adjacent_callout_marks(phrase, marks)
+            group = [(mark, token) for mark, token in marks if mark in adjacent]
+            bonus = 0.0
+            if not group:
+                group, bonus = _callout_marks(phrase, groups)
             if not group:
                 continue
             reference = (
@@ -225,6 +281,7 @@ def _callout_candidates(page: Page, marks: list[tuple[str, Token]]) -> list[Cand
                 reference=reference,
                 raw_text=f"{' / '.join(mark for mark, _ in group)}: {raw}",
             )
+            source.datum = "bottom_tl" if reference == "tangent" else None
             for mark, _ in group:
                 found.append(
                     Candidate(f"nozzles.{mark}.elevation", value, "mm", source, "label", bonus)

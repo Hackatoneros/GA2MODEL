@@ -45,8 +45,15 @@ TAG_TYPE_CODES = {"C": "column", "T": "tank"}
 
 # Optional local vision-language model behind an OpenAI-compatible API:
 # llama.cpp `llama-server` (default port 8080) or Ollama (`http://localhost:11434/v1`).
-VLM_URL = os.environ.get("GA2MODEL_VLM_URL", "http://localhost:8080/v1")
-VLM_MODEL = os.environ.get("GA2MODEL_VLM_MODEL", "")  # empty: whatever the server serves
+# Default: Claude Haiku 5.5 served in the team's Databricks workspace (hackathon environment, EU).
+# Measured on the 6 hand-labelled TR GAs: as accurate as Sonnet / Opus 5.5 at a fraction of the
+# cost. A local server works too: GA2MODEL_VLM_URL=http://localhost:8080/v1 GA2MODEL_VLM_MODEL=.
+VLM_URL = os.environ.get(
+    "GA2MODEL_VLM_URL", "https://adb-7405608071222425.5.azuredatabricks.net/serving-endpoints"
+)
+VLM_MODEL = os.environ.get("GA2MODEL_VLM_MODEL", "databricks-claude-haiku-5-5")
+# Without GA2MODEL_VLM_KEY, a Databricks token is taken from the CLI with this profile.
+VLM_DATABRICKS_PROFILE = os.environ.get("GA2MODEL_DATABRICKS_PROFILE", "hack")
 # Bearer token for servers that need one (Databricks model serving); never commit it.
 VLM_KEY = os.environ.get("GA2MODEL_VLM_KEY", "")
 VLM_MAX_SIDE_PX = 1600

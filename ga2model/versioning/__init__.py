@@ -1,3 +1,19 @@
-from ga2model.versioning.store import commit, last_commit, read_log, read_tags, tag
+from ga2model.versioning.store import (
+    commit,
+    commit_delta,
+    last_commit,
+    last_delta,
+    read_log,
+    read_tags,
+    tag,
+)
 
-__all__ = ["commit", "last_commit", "read_log", "read_tags", "tag"]
+__all__ = [
+    "commit",
+    "commit_delta",
+    "last_commit",
+    "last_delta",
+    "read_log",
+    "read_tags",
+    "tag",
+]

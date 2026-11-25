@@ -33,6 +33,10 @@ HORIZONTAL_VESSEL = "horizontal_vessel"
 Method = Literal["pdf_text", "ocr", "vector", "excel", "model", "derived", "default", "human"]
 ReviewState = Literal["draft", "approved", "corrected"]
 BBox = tuple[float, float, float, float]
+# What a position read from a document is measured from. GAs mostly measure nozzle elevations
+# from the bottom tangent line (`+500 TO T.L.`, `EL.+ 24180` with `T.L. EL ±0.00`); the schema
+# measures from the base. None: not a position, or the document does not say.
+Datum = Literal["base", "bottom_tl"]
 
 
 class Source(BaseModel):
@@ -51,6 +55,7 @@ class Source(BaseModel):
     original_unit: str | None = None
     view_bbox: BBox | None = None
     endpoints: list[tuple[float, float]] = Field(default_factory=list)
+    datum: Datum | None = None  # positions only: what the document measured from
 
 
 class Value(BaseModel):

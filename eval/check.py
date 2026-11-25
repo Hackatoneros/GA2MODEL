@@ -2,9 +2,9 @@
 
     uv run python -m eval.check                      # rules only: deterministic, free, ~20 s
     uv run python -m eval.check --save-baseline      # make this run the reference to compare to
-    uv run python -m eval.check --reader rules+local # with the vision model (GA2MODEL_VLM_* env)
+    uv run python -m eval.check --reader auto        # the default pipeline setup (rules + model)
 
-For every TAG with a hand-read answer key (`data/tr_truth/<TAG>/truth_<rev>.json`) it runs the
+For every TAG with a hand-read answer key (`eval/answers/<TAG>/truth_<rev>.json`) it runs the
 pipeline, scores each field (correct / wrong / missing) and saves the crop of the drawing the
 value came from, so the number can be checked against the drawing by eye. It also records basic
 ingest figures per drawing (words, segments, circles) and, against the saved baseline, lists
@@ -19,12 +19,13 @@ import sys
 from pathlib import Path
 
 from eval.score import score_attributes
+from eval.sets import ANSWERS_DIR
 from ga2model.config import DATA_DIR, OUTPUTS_DIR
 from ga2model.ingest import TagDocuments, discover, load_pages, render_evidence
-from ga2model.pipeline import extract_revision, publish
+from ga2model.pipeline import extract_revision, publish, resolve_reader
 from ga2model.schema import Equipment, get_value
 
-TRUTH_DIR = DATA_DIR / "tr_truth"
+TRUTH_DIR = ANSWERS_DIR
 OUT_DIR = OUTPUTS_DIR / "check"
 RESULTS_FILE = "results.json"
 BASELINE_FILE = "baseline.json"
@@ -149,7 +150,7 @@ def to_markdown(results: dict, before: dict | None) -> str:
         "# Ingest + extraction check",
         "",
         f"Reader: `{results['reader']}`. **{ok}/{len(fields)} fields correct**, {wrong} wrong, "
-        f"{len(fields) - ok - wrong} missing. Answer key: `data/tr_truth/` (hand-read).",
+        f"{len(fields) - ok - wrong} missing. Answer key: `eval/answers/` (hand-read).",
         "",
         "## Changes since the baseline",
         "",
@@ -181,14 +182,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Check ingest + extraction on the TR drawings")
     parser.add_argument("--data", type=Path, default=DATA_DIR / "tr")
     parser.add_argument("--truth", type=Path, default=TRUTH_DIR)
-    parser.add_argument("--reader", choices=("rules", "rules+local"), default="rules")
+    # Rules only by default: fast, free and deterministic, so a change in the report is a change
+    # in the code. `auto` measures what the pipeline produces by default (rules + model).
+    parser.add_argument("--reader", choices=("auto", "rules", "rules+local"), default="rules")
     parser.add_argument("--out", type=Path, default=OUT_DIR)
     parser.add_argument("--save-baseline", action="store_true", help="compare future runs to this")
     args = parser.parse_args(argv)
     if not args.truth.exists():
         print(f"No answer key in {args.truth}: see AGENTS.md > Data")
         return 1
-    results = run(args.data, args.truth, args.reader, args.out)
+    results = run(args.data, args.truth, resolve_reader(args.reader), args.out)
     baseline = args.out / BASELINE_FILE
     before = json.loads(baseline.read_text()) if baseline.exists() else None
     (args.out / RESULTS_FILE).write_text(json.dumps(results, indent=1))

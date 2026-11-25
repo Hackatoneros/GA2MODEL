@@ -50,7 +50,9 @@ PLATE_DIMENSIONS = re.compile(r"\b(\d{3,6})\s*X\s*(\d{1,3}(?:[.,]\d+)?)\b")
 TL_BEFORE = re.compile(rf"{NUM}\s*\(?\s*(?:{TL_LABEL.pattern})")
 TL_AFTER = re.compile(rf"(?:{TL_LABEL.pattern})\s*\)?\s*[:=]?\s*(?:\(?\d{{1,2}}\)\s*)?{NUM}")
 PLAIN_NUMBER = re.compile(r"\d[\d.,]*")
-OUTSIDE_DIAMETER = re.compile(r"\bO\.?\s?D\.?(?![A-Z])")
+# An outside diameter in the same text means the I.D. describes a ring, plate or nozzle part,
+# not the shell: `O.D. 5112 x I.D. 4752`, or the Spanish `ØEXT.892; ØINT.825` / `D.E.`.
+OUTSIDE_DIAMETER = re.compile(r"\bO\.?\s?D\.?(?![A-Z])|\bD\.\s?E\.|(?:Ø\s?|\b)EXT(?:\.|ERIOR\b)")
 
 
 def _candidate(

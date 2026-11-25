@@ -62,8 +62,11 @@ commit message to **"Pull request title"**, and leave "Automatically delete head
 (personal branches are reused).
 
 ## Run it
-Everything runs locally and offline by default: rules on the PDF text layer and vector lines, no API
-keys. A local vision model (Ollama) is an optional extra reader for what the rules miss.
+By default (`--reader auto`) the pipeline reads with rules on the PDF text layer and vector lines
+**plus** the vision model `databricks-claude-haiku-5-5` on the team's Databricks workspace, for the
+key fields and what the rules miss. The token comes from the Databricks CLI (`databricks auth login
+-p hack`, it lasts ~1 h); with no token or no network it says so and runs rules only. Force one with
+`--reader rules` (offline, free, deterministic) or `--reader rules+local`.
 
 For outlined or damaged PDF text, install the English language data once with
 `uv run python scripts/setup_ocr.py` (about 4 MB, cached outside git). PyMuPDF then runs OCR
@@ -76,15 +79,15 @@ uv run python -m eval.synthetic_horizontal                    # horizontal vesse
 uv run python -m ga2model.pipeline --tag SYNTH-V101           # rev1 + rev2 -> outputs/SYNTH-V101/ (JSON, IFC, delta)
 uv run python -m ga2model.pipeline --all                      # every TAG found in data/
 uv run python -m eval.score                                   # outputs/eval/report.md (accuracy, calibration, geometry, delta)
-uv run python -m eval.check                                   # real TR drawings vs data/tr_truth: outputs/check/check.md
+uv run python -m eval.check                                   # real TR drawings vs eval/answers: outputs/check/check.md
 uv run python -m eval.check --save-baseline                   # make this run the reference the next ones compare to
 uv run python -m eval.show --tag BF-C-0003                    # by eye: GA with every value boxed + our model's views
 uv run python -m eval.show --random                           # random TAG + 6 random zooms: drawing vs what was read
 uv run uvicorn viewer.app:app --port 8000                     # viewer + review queue at http://localhost:8000
 ```
 
-Optional local vision model (reads what the rules miss, and image-only GAs): any server with an
-OpenAI-compatible API. Tested with llama.cpp (CUDA build) + Qwen2.5-VL-7B Q4 on an 8 GB laptop GPU:
+Another vision model instead of Haiku (`GA2MODEL_VLM_URL`, `GA2MODEL_VLM_MODEL`, `GA2MODEL_VLM_KEY`): any
+server with an OpenAI-compatible API. Tested with llama.cpp (CUDA build) + Qwen2.5-VL-7B Q4 on an 8 GB laptop GPU:
 
 ```bash
 llama-server -m Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf --mmproj mmproj-Qwen2.5-VL-7B-Instruct-Q8_0.gguf -ngl 99 -c 8192 --port 8080

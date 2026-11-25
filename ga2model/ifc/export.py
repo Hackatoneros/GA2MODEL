@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import math
 import re
-import time
 import uuid
 from pathlib import Path
 
@@ -21,7 +20,7 @@ import ifcopenshell
 import ifcopenshell.guid
 
 from ga2model.geometry import Box, Cylinder, HeadSolid, Part
-from ga2model.schema import DocumentRef, Equipment, Value, get_value, iter_values
+from ga2model.schema import Change, Delta, DocumentRef, Equipment, Value, get_value, iter_values
 
 HEAD_PROFILE_SEGMENTS = 16
 PART_CLASS = {"nozzle": "IfcPipeFitting"}
@@ -35,6 +34,12 @@ ORG_NAME = "Hackatoneros"
 APP_NAME = "GA2MODEL"
 APP_VERSION = "0.1.0"
 PERSON_NAME = "GA2MODEL draft"
+# Revision change marking: same palette as the viewer (one constant to align them).
+CHANGE_PSET = "Pset_GA2MODEL_Change"
+CHANGE_COLORS = {
+    "added": (0.0, 0.65, 0.31),  # green
+    "modified": (1.0, 0.55, 0.0),  # orange
+}
 # Revision written in a file name: GAD_<TAG>_rev2.pdf, HDM_<TAG>_rev1.pdf, BOMBA-GA1-Rev0.pdf
 FILE_REVISION = re.compile(r"[_-](rev\d+)$", re.IGNORECASE)
 
@@ -69,7 +74,13 @@ class _Writer:
     def __init__(self, tag: str) -> None:
         self.tag = tag
         self.f = ifcopenshell.file(schema="IFC4")
+        # Deterministic export: same data -> same bytes, so commits dedupe and
+        # `versioning status` reports clean on a clean re-run. Real run time
+        # lives in the versioning log timestamps.
+        self.f.header.file_name.time_stamp = "1970-01-01T00:00:00"
         self.origin = self._placement3d((0.0, 0.0, 0.0))
+        self._user = None
+        self._app = None
         self.context = self.f.create_entity(
             "IfcGeometricRepresentationContext",
             ContextType="Model",
@@ -229,26 +240,53 @@ class _Writer:
             RelatingPropertyDefinition=pset,
         )
 
-    def owner_history(self):
-        organization = self.f.create_entity("IfcOrganization", Name=ORG_NAME)
-        person = self.f.create_entity("IfcPerson", FamilyName=PERSON_NAME)
-        user = self.f.create_entity(
-            "IfcPersonAndOrganization", ThePerson=person, TheOrganization=organization
-        )
-        application = self.f.create_entity(
-            "IfcApplication",
-            ApplicationDeveloper=organization,
-            Version=APP_VERSION,
-            ApplicationFullName=APP_NAME,
-            ApplicationIdentifier=APP_NAME,
-        )
+    def owner_history(self, action: str = "NOTDEFINED"):
+        """One owner history per change action: the IFC-native revision marking."""
+        if self._user is None:
+            organization = self.f.create_entity("IfcOrganization", Name=ORG_NAME)
+            person = self.f.create_entity("IfcPerson", FamilyName=PERSON_NAME)
+            self._user = self.f.create_entity(
+                "IfcPersonAndOrganization", ThePerson=person, TheOrganization=organization
+            )
+            self._app = self.f.create_entity(
+                "IfcApplication",
+                ApplicationDeveloper=organization,
+                Version=APP_VERSION,
+                ApplicationFullName=APP_NAME,
+                ApplicationIdentifier=APP_NAME,
+            )
         return self.f.create_entity(
             "IfcOwnerHistory",
-            OwningUser=user,
-            OwningApplication=application,
-            ChangeAction="NOTDEFINED",
-            CreationDate=int(time.time()),
+            OwningUser=self._user,
+            OwningApplication=self._app,
+            ChangeAction=action,
+            # Deterministic export: the same data must produce the same bytes, so the
+            # commits dedupe and `versioning status` reports clean on a clean re-run.
+            # The real run time lives in the versioning log timestamps.
+            CreationDate=0,
         )
+
+    def change_style(self, kind: str) -> object:
+        """Surface colour for a changed part, so any BIM tool shows the revision."""
+        rgb = CHANGE_COLORS[kind]
+        colour = self.f.create_entity("IfcColourRgb", Red=rgb[0], Green=rgb[1], Blue=rgb[2])
+        rendering = self.f.create_entity(
+            "IfcSurfaceStyleRendering",
+            SurfaceColour=colour,
+            Transparency=0.0,
+            ReflectanceMethod="NOTDEFINED",
+        )
+        style = self.f.create_entity(
+            "IfcSurfaceStyle", Name=f"GA2MODEL {kind}", Side="BOTH", Styles=[rendering]
+        )
+        return self.f.create_entity("IfcPresentationStyleAssignment", Styles=[style])
+
+    def mark_change(self, shape, kind: str) -> None:
+        """Colour every representation item of a part."""
+        assignment = self.change_style(kind)
+        for representation in shape.Representations:
+            for item in representation.Items:
+                self.f.create_entity("IfcStyledItem", Styles=[assignment], Item=item)
 
     def documents(self, owner, documents: list[DocumentRef]) -> None:
         """Reference each source document from `owner`; the link id is stable per document kind."""
@@ -278,9 +316,12 @@ class _Writer:
             )
 
     def stamp(self, history) -> None:
-        """Give every rooted entity the owner history (one pass, after the model is built)."""
+        """Give every rooted entity an owner history (one pass, after the model is built).
+
+        Parts marked with a change keep their ADDED / MODIFIED history."""
         for entity in self.f.by_type("IfcRoot"):
-            entity.OwnerHistory = history
+            if getattr(entity, "OwnerHistory", None) is None:
+                entity.OwnerHistory = history
 
     def nozzle_port(self, nozzle: object, part: Part, placement) -> object:
         """One IfcDistributionPort at the nozzle flange face, nested to the nozzle.
@@ -331,8 +372,49 @@ def _value_props(eq: Equipment, paths: list[str]) -> tuple[dict, dict]:
     return data, provenance
 
 
-def write_ifc(eq: Equipment, parts: list[Part], path: Path) -> None:
+def _part_of(path: str) -> str | None:
+    """The IFC element (part) a changed schema field belongs to; None = the vessel."""
+    if path.startswith("nozzles."):
+        return path.split(".")[1]
+    if path.startswith("shell."):
+        return "Shell"
+    if path.startswith("heads."):
+        return f"Head {path.split('.')[1]}"
+    if path.startswith("support."):
+        return "Support"
+    return None
+
+
+def _changes_by_part(changes: list[Change]) -> dict[str, dict]:
+    """part name -> {kind, fields} for the parts the revision touched."""
+    parts: dict[str, dict] = {}
+    for change in changes:
+        part = _part_of(change.path)
+        if part is None:
+            continue
+        entry = parts.setdefault(part, {"kind": change.kind, "fields": []})
+        if change.kind == "added":  # a part appears once: keep the stronger action
+            entry["kind"] = "added"
+        entry["fields"].append(change.path)
+    return parts
+
+
+def _match_change(by_part: dict[str, dict], name: str) -> dict | None:
+    if name in by_part:  # nozzle marks are exact part names
+        return by_part[name]
+    if name.split(" ")[0] == "Support":  # "Support skirt / legs / saddles"
+        return next(
+            (entry for part, entry in by_part.items() if part.startswith("Support")),
+            None,
+        )
+    return None
+
+
+def write_ifc(
+    eq: Equipment, parts: list[Part], path: Path, changes: list[Change] | None = None
+) -> None:
     tag = str(eq.tag.value)
+    by_part = _changes_by_part(changes or [])
     w = _Writer(tag)
     project = w.f.create_entity(
         "IfcProject",
@@ -391,10 +473,22 @@ def write_ifc(eq: Equipment, parts: list[Part], path: Path) -> None:
     w.pset(tank, DATA_PSET, {"Status": eq.status, "Revision": eq.revision, **data})
     w.pset(tank, PROVENANCE_PSET, provenance)
     w.documents(tank, eq.documents)
+    if changes is not None:
+        removed = [c.summary for c in changes if c.kind == "removed"]
+        vessel_fields = [c.summary for c in changes if _part_of(c.path) is None]
+        w.pset(
+            tank,
+            CHANGE_PSET,
+            {
+                "RemovedParts": "; ".join(removed) or None,
+                "VesselFields": "; ".join(vessel_fields) or None,
+            },
+        )
 
     elements = []
     for part in parts:
         ifc_class = PART_CLASS.get(part.role, DEFAULT_PART_CLASS)
+        change = _match_change(by_part, part.name)
         element = w.f.create_entity(
             ifc_class,
             GlobalId=w.guid(f"part/{part.name}"),
@@ -408,6 +502,19 @@ def write_ifc(eq: Equipment, parts: list[Part], path: Path) -> None:
         w.pset(element, DATA_PSET, {"Role": part.role, **data})
         notes = {"Notes": "; ".join(part.notes)} if part.notes else {}
         w.pset(element, PROVENANCE_PSET, {**provenance, **notes})
+        if change is not None:
+            element.OwnerHistory = w.owner_history(
+                "ADDED" if change["kind"] == "added" else "MODIFIED"
+            )
+            w.pset(
+                element,
+                CHANGE_PSET,
+                {
+                    "Change": change["kind"],
+                    "Fields": "; ".join(change["fields"]),
+                },
+            )
+            w.mark_change(element.Representation, change["kind"])
         elements.append(element)
         if part.role == "nozzle":
             port = w.nozzle_port(element, part, tank_place)
@@ -420,6 +527,122 @@ def write_ifc(eq: Equipment, parts: list[Part], path: Path) -> None:
     w.stamp(w.owner_history())
     path.parent.mkdir(parents=True, exist_ok=True)
     w.f.write(str(path))
+
+
+def _fmt(value: Value) -> str:
+    number = value.number
+    shown = f"{number:g}" if number is not None else str(value.value)
+    return f"{shown} {value.unit}" if value.unit else shown
+
+
+def _part_keys(name: str, changes: list) -> list:
+    """The changes of one part, matched the same way the coloured model matches them."""
+    return [
+        c
+        for c in changes
+        if _part_of(c.path) == name
+        or (_part_of(c.path) == "Support" and name.startswith("Support"))
+    ]
+
+
+def _change_props(change: Change, prefix: str) -> dict[str, object]:
+    """What a reviewer opens alone needs: old and new value and the source."""
+    old = _fmt(change.old) if change.old is not None else "-"
+    new = _fmt(change.new) if change.new is not None else "-"
+    source = describe_source(change.new or change.old)
+    confidence = (change.new or change.old).confidence
+    return {
+        f"{prefix} change ({change.path})": f"{old} -> {new}",
+        f"{prefix} source": source,
+        f"{prefix} confidence": confidence,
+        f"{prefix} kind": change.kind,
+    }
+
+
+def write_delta_ifc(eq: Equipment, parts: list[Part], delta: Delta, path: Path) -> int:
+    """A self-contained IFC with only the parts a revision pair added or modified.
+
+    Same GlobalIds as model.ifc, so the elements link back to the full model; the final
+    (to-revision) geometry; a pset per element with the change, old and new value and the
+    source; the removed marks in a pset of the vessel. Returns the element count."""
+    tag = str(eq.tag.value)
+    w = _Writer(tag)
+    project = w.f.create_entity(
+        "IfcProject",
+        GlobalId=w.guid("project"),
+        Name=f"GA2MODEL {tag} delta",
+        RepresentationContexts=[w.context],
+        UnitsInContext=w.units(),
+    )
+    site = w.f.create_entity(
+        "IfcSite",
+        GlobalId=w.guid("site"),
+        Name="Site",
+        ObjectPlacement=w.local_placement(),
+    )
+    building = w.f.create_entity(
+        "IfcBuilding",
+        GlobalId=w.guid("building"),
+        Name="Plant",
+        ObjectPlacement=w.local_placement(),
+    )
+    w.aggregate(project, [site])
+    w.aggregate(site, [building])
+    tank_place = w.local_placement()
+    tank = w.f.create_entity(
+        "IfcTank",
+        GlobalId=w.guid("equipment"),
+        Name=tag,
+        Description=f"delta {delta.from_revision} -> {delta.to_revision}",
+        ObjectType=str(eq.equipment_type.value),
+        ObjectPlacement=tank_place,
+        PredefinedType="PRESSUREVESSEL",
+    )
+    w.f.create_entity(
+        "IfcRelContainedInSpatialStructure",
+        GlobalId=w.guid(f"{building.GlobalId}/contains"),
+        RelatedElements=[tank],
+        RelatingStructure=building,
+    )
+    removed = "; ".join(c.summary for c in delta.changes if c.kind == "removed") or None
+    w.pset(
+        tank,
+        CHANGE_PSET,
+        {
+            "FromRevision": delta.from_revision,
+            "ToRevision": delta.to_revision,
+            "RemovedParts": removed,
+        },
+    )
+    count = 0
+    elements = []
+    for part in parts:
+        fields = _part_keys(part.name, delta.changes)
+        if not fields:
+            continue
+        props: dict[str, object] = {
+            "FromRevision": delta.from_revision,
+            "ToRevision": delta.to_revision,
+        }
+        for i, change in enumerate(fields):
+            props.update(_change_props(change, str(i + 1)))
+        element = w.f.create_entity(
+            PART_CLASS.get(part.role, DEFAULT_PART_CLASS),
+            GlobalId=w.guid(f"part/{part.name}"),
+            Name=part.name,
+            ObjectType=part.role.upper(),
+            ObjectPlacement=w.local_placement(tank_place),
+            Representation=w.shape(part),
+            PredefinedType="USERDEFINED",
+        )
+        w.pset(element, CHANGE_PSET, props)
+        elements.append(element)
+        count += 1
+    w.aggregate(tank, elements)
+    w.stamp(w.owner_history())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    w.f.write(str(path))
+    return count
 
 
 def validate_ifc(path: Path) -> list[str]:

@@ -2,9 +2,10 @@
 
 A *commit* is one revision of one equipment as the pipeline produced it: the artefacts
 (equipment.json, model.ifc, ...) hashed, the source documents, the draft/approved
-status and a link to the previous commit. Commits are append-only (log.jsonl per TAG);
-the artefact files themselves are stored once per revision and never overwritten, so a
-commit hashes them rather than copying them.
+status and a link to the previous commit. A *delta commit* is one revision pair: the
+delta_*.json / .md / .ifc artefacts hashed, with both revision commits as parents.
+Commits are append-only (log.jsonl per TAG); the artefact files themselves are stored
+once per revision and never overwritten, so a commit hashes them rather than copying them.
 
     uv run python -m ga2model.versioning log SYNTH-V101
     uv run python -m ga2model.versioning status SYNTH-V101 rev2
@@ -25,24 +26,20 @@ from ga2model.schema import Equipment
 LOG_FILE = "log.jsonl"
 TAGS_FILE = "tags.json"
 EQUIPMENT_FILE = "equipment.json"
+DELTA_FILE = "delta_{old}_{new}.json"
 
 
-def file_hashes(rev_dir: Path) -> dict[str, str]:
-    """sha256 of every artefact in the revision folder: the commit's content."""
+def file_hashes(folder: Path, pattern: str = "*") -> dict[str, str]:
+    """sha256 of every artefact in the folder matching the pattern: the commit content."""
     return {
         p.name: hashlib.sha256(p.read_bytes()).hexdigest()
-        for p in sorted(rev_dir.iterdir())
+        for p in sorted(folder.glob(pattern))
         if p.is_file()
     }
 
 
-def _commit_id(tag: str, rev: str, files: dict[str, str]) -> str:
-    """The commit identity follows the equipment data, not the derived files.
-
-    model.ifc is regenerated on every run (its OwnerHistory timestamp changes), while the
-    same extraction produces the same equipment.json: identical data must map to the
-    same commit, so only EQUIPMENT_FILE decides the identity."""
-    return hashlib.sha256(f"{tag}/{rev}:{files.get(EQUIPMENT_FILE, '')}".encode()).hexdigest()[:12]
+def _hash(content: str) -> str:
+    return hashlib.sha256(content.encode()).hexdigest()[:12]
 
 
 def read_log(tag_dir: Path) -> list[dict]:
@@ -52,37 +49,98 @@ def read_log(tag_dir: Path) -> list[dict]:
     return [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines() if line]
 
 
-def commit(tag_dir: Path, rev: str) -> dict | None:
-    """Index one revision run as a commit; identical content re-commits the same entry."""
-    rev_dir = tag_dir / rev
-    files = file_hashes(rev_dir) if rev_dir.is_dir() else {}
-    if EQUIPMENT_FILE not in files:
-        return None
-    entry_id = _commit_id(tag_dir.name, rev, files)
-    log = read_log(tag_dir)
-    for entry in log:
-        if entry["commit"] == entry_id:
-            return entry
-    eq = Equipment.model_validate_json((rev_dir / EQUIPMENT_FILE).read_text(encoding="utf-8"))
-    entry = {
-        "commit": entry_id,
-        "tag": tag_dir.name,
-        "revision": rev,
-        "timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
-        "status": eq.status,
-        "parent": log[-1]["commit"] if log else None,
-        "documents": [{"kind": d.kind, "name": d.name, "pages": d.pages} for d in eq.documents],
-        "files": files,
-    }
+def _append(tag_dir: Path, entry: dict) -> dict:
     tag_dir.mkdir(parents=True, exist_ok=True)
     with open(tag_dir / LOG_FILE, "a", encoding="utf-8") as handle:
         handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
     return entry
 
 
+def _commit_id(tag: str, rev: str, files: dict[str, str]) -> str:
+    """The commit identity follows the equipment data, not the derived files.
+
+    model.ifc is regenerated on every run (its OwnerHistory timestamp changes), while the
+    same extraction produces the same equipment.json: identical data must map to the
+    same commit, so only EQUIPMENT_FILE decides the identity."""
+    return _hash(f"{tag}/{rev}:{files.get(EQUIPMENT_FILE, '')}")
+
+
+def commit(tag_dir: Path, rev: str) -> dict | None:
+    """Index one revision run as a commit; identical content re-commits the same entry."""
+    files = file_hashes(tag_dir / rev) if (tag_dir / rev).is_dir() else {}
+    if EQUIPMENT_FILE not in files:
+        return None
+    entry_id = _commit_id(tag_dir.name, rev, files)
+    for entry in read_log(tag_dir):
+        if entry["commit"] == entry_id:
+            return entry
+    log = read_log(tag_dir)
+    eq = Equipment.model_validate_json((tag_dir / rev / EQUIPMENT_FILE).read_text(encoding="utf-8"))
+    return _append(
+        tag_dir,
+        {
+            "commit": entry_id,
+            "tag": tag_dir.name,
+            "revision": rev,
+            "timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
+            "status": eq.status,
+            "parent": log[-1]["commit"] if log else None,
+            "documents": [{"kind": d.kind, "name": d.name, "pages": d.pages} for d in eq.documents],
+            "files": files,
+        },
+    )
+
+
+def commit_delta(tag_dir: Path, old_rev: str, new_rev: str) -> dict | None:
+    """Index a delta run as a commit with both revision commits as parents."""
+    files = file_hashes(tag_dir, delta_glob(old_rev, new_rev))
+    delta_json = DELTA_FILE.format(old=old_rev, new=new_rev)
+    if delta_json not in files:
+        return None
+    # Identity follows the delta data: the json is deterministic, while the ifc and md
+    # are derived from it (and regenerated per run).
+    entry_id = _hash(f"{tag_dir.name}/delta:{old_rev}->{new_rev}:{files.get(delta_json)}")
+    for entry in read_log(tag_dir):
+        if entry["commit"] == entry_id:
+            return entry
+    parents = [
+        entry["commit"]
+        for rev in (old_rev, new_rev)
+        if (entry := last_commit(tag_dir, rev)) is not None
+    ]
+    return _append(
+        tag_dir,
+        {
+            "commit": entry_id,
+            "kind": "delta",
+            "tag": tag_dir.name,
+            "from": old_rev,
+            "to": new_rev,
+            "timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
+            "parents": parents,
+            "files": files,
+        },
+    )
+
+
+def delta_glob(old_rev: str, new_rev: str) -> str:
+    return f"delta_{old_rev}_{new_rev}.*"
+
+
 def last_commit(tag_dir: Path, rev: str) -> dict | None:
     return next(
-        (e for e in reversed(read_log(tag_dir)) if e["revision"] == rev),
+        (e for e in reversed(read_log(tag_dir)) if e.get("revision") == rev),
+        None,
+    )
+
+
+def last_delta(tag_dir: Path, old_rev: str, new_rev: str) -> dict | None:
+    return next(
+        (
+            e
+            for e in reversed(read_log(tag_dir))
+            if e.get("kind") == "delta" and e.get("from") == old_rev and e.get("to") == new_rev
+        ),
         None,
     )
 

@@ -1,39 +1,49 @@
 """Single entry point: documents -> JSON -> IFC -> delta.
 
-    uv run python -m ga2model.pipeline --tag <TAG> [--rev rev1|rev2|all] [--reader rules]
+    uv run python -m ga2model.pipeline --tag <TAG> [--rev rev1|rev2|all] [--reader auto]
     uv run python -m ga2model.pipeline --all
 
-Outputs go to `outputs/<TAG>/<rev>/` (equipment.json, model.ifc, review.json) and
+Reader `auto` (default): rules + the vision model when it is reachable (Databricks Haiku 5.5 by
+default, token from the `databricks` CLI), else rules only, saying so. `rules` forces rules only
+(fast, free, deterministic: what eval.check compares); `rules+local` requires the model.
+
+Outputs go to `outputs/<TAG>/<rev>/` (equipment.json, model.ifc, review.json, trace.jsonl) and
 `outputs/<TAG>/delta_<from>_<to>.{json,md}`. Earlier revisions are never overwritten.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from pathlib import Path
 
 from ga2model.config import DATA_DIR, OUTPUTS_DIR, VLM_URL
 from ga2model.delta import compare, page_text_diff, to_markdown
+from ga2model.extract.candidates import Candidate
 from ga2model.extract.ga import read_pages, tag_from_filename, tag_type_candidates
 from ga2model.extract.hdm import read_hdm
 from ga2model.extract.readers import local_vlm
-from ga2model.extract.reconcile import assemble
+from ga2model.extract.reconcile import assemble, trace
 from ga2model.extract.vesor import read_vesor
 from ga2model.geometry import build_parts
-from ga2model.ifc import validate_ifc, write_ifc
+from ga2model.ifc import validate_ifc, write_delta_ifc, write_ifc
 from ga2model.ingest import TagDocuments, discover, load_pages
 from ga2model.review import apply_review, load_review, review_queue
 from ga2model.schema import DocumentRef, Equipment
-from ga2model.versioning import commit
+from ga2model.versioning import commit, commit_delta
 
-READERS = ("rules", "rules+local")
+READERS = ("auto", "rules", "rules+local")
 EQUIPMENT_FILE = "equipment.json"
 IFC_FILE = "model.ifc"
+TRACE_FILE = "trace.jsonl"
 
 
-def extract_revision(docs: TagDocuments, revision: str, reader: str) -> Equipment:
+def extract_revision(
+    docs: TagDocuments, revision: str, reader: str, readings: list[Candidate] | None = None
+) -> Equipment:
+    """`readings`, when given, receives every candidate read, for the trace."""
     ga_path = docs.ga[revision]
     ga_pages = load_pages(ga_path)
     candidates = [
@@ -56,15 +66,20 @@ def extract_revision(docs: TagDocuments, revision: str, reader: str) -> Equipmen
             raise RuntimeError(f"no local model at {VLM_URL}: start llama-server or Ollama")
         extra = local_vlm.read_gaps(ga_pages, eq, model)
         if extra:
-            eq = assemble(docs.tag, revision, candidates + extra, documents)
+            candidates += extra
+            eq = assemble(docs.tag, revision, candidates, documents)
+    if readings is not None:
+        readings.extend(candidates)
     return eq
 
 
-def publish(eq: Equipment, out_dir: Path) -> list[str]:
-    """Apply review decisions, write equipment.json + model.ifc; return IFC issues.
+def publish(eq: Equipment, out_dir: Path, previous: Equipment | None = None) -> list[str]:
+    """Apply review decisions, write equipment.json + model.ifc with the rev changes
+    marked; return IFC issues.
 
-    Without the main dimensions there is no model to build: the JSON is still written and the
-    missing values wait in the review queue."""
+    Without the main dimensions there is no model to build: the JSON is still written and
+    the missing values wait in the review queue. `previous` is the earlier published
+    revision, when there is one: the delta against it colours the added / modified parts."""
     eq = apply_review(eq, load_review(out_dir))
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / EQUIPMENT_FILE).write_text(eq.model_dump_json(indent=2), encoding="utf-8")
@@ -74,15 +89,23 @@ def publish(eq: Equipment, out_dir: Path) -> list[str]:
     except ValueError as err:
         ifc_path.unlink(missing_ok=True)
         return [f"no IFC: {err}"]
-    write_ifc(eq, parts, ifc_path)
+    changes = compare(previous, eq).changes if previous is not None else None
+    write_ifc(eq, parts, ifc_path, changes)
     return validate_ifc(ifc_path)
+
+
+def write_trace(records: list[dict], path: Path) -> None:
+    lines = (json.dumps(r, ensure_ascii=False, default=str) for r in records)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def load_equipment(out_dir: Path) -> Equipment:
     return Equipment.model_validate_json((out_dir / EQUIPMENT_FILE).read_text(encoding="utf-8"))
 
 
-def write_delta(tag_dir: Path, old_rev: str, new_rev: str, docs: TagDocuments) -> Path:
+def write_delta(
+    tag_dir: Path, old_rev: str, new_rev: str, docs: TagDocuments
+) -> tuple[Path, int | None]:
     delta = compare(load_equipment(tag_dir / old_rev), load_equipment(tag_dir / new_rev))
     old_ga, new_ga = docs.ga.get(old_rev), docs.ga.get(new_rev)
     if old_ga and new_ga:
@@ -91,16 +114,30 @@ def write_delta(tag_dir: Path, old_rev: str, new_rev: str, docs: TagDocuments) -
     stem = tag_dir / f"delta_{old_rev}_{new_rev}"
     stem.with_suffix(".json").write_text(delta.model_dump_json(indent=2), encoding="utf-8")
     stem.with_suffix(".md").write_text(to_markdown(delta), encoding="utf-8")
-    return stem.with_suffix(".md")
+    count = None
+    try:  # no IFC when the geometry cannot be built (missing main dimensions, #61)
+        eq = load_equipment(tag_dir / new_rev)
+        parts = build_parts(eq)
+    except ValueError:
+        commit_delta(tag_dir, old_rev, new_rev)
+        return stem.with_suffix(".md"), count
+    count = write_delta_ifc(eq, parts, delta, stem.with_suffix(".ifc"))
+    for issue in validate_ifc(stem.with_suffix(".ifc")):
+        print(f"  delta IFC: {issue}")
+    commit_delta(tag_dir, old_rev, new_rev)
+    return stem.with_suffix(".md"), count
 
 
 def run_tag(docs: TagDocuments, revisions: list[str], reader: str, out_root: Path) -> None:
     tag_dir = out_root / docs.tag
+    previous: Equipment | None = None
     for rev in revisions:
         start = time.perf_counter()
-        eq = extract_revision(docs, rev, reader)
-        issues = publish(eq, tag_dir / rev)
+        readings: list[Candidate] = []
+        eq = extract_revision(docs, rev, reader, readings)
+        issues = publish(eq, tag_dir / rev, previous)
         eq = load_equipment(tag_dir / rev)
+        write_trace(trace(eq, readings), tag_dir / rev / TRACE_FILE)
         elapsed = time.perf_counter() - start
         print(
             f"{docs.tag} {rev}: {len(eq.nozzles)} nozzles, {len(eq.findings)} findings, "
@@ -111,9 +148,24 @@ def run_tag(docs: TagDocuments, revisions: list[str], reader: str, out_root: Pat
         entry = commit(tag_dir, rev)
         if entry:
             print(f"  committed {entry['commit']}")
+        previous = eq
     done = [r for r in docs.revisions if (tag_dir / r / EQUIPMENT_FILE).exists()]
     for old_rev, new_rev in zip(done, done[1:], strict=False):
-        print(f"{docs.tag} delta: {write_delta(tag_dir, old_rev, new_rev, docs)}")
+        md, elements = write_delta(tag_dir, old_rev, new_rev, docs)
+        summary = f"{md} (delta ifc: {elements} elements)" if elements else f"{md}"
+        print(f"{docs.tag} delta: {summary}")
+
+
+def resolve_reader(reader: str) -> str:
+    """`auto` -> `rules+local` when the vision model answers, else `rules`, printed either way."""
+    if reader != "auto":
+        return reader
+    model = local_vlm.served_model()
+    if model:
+        print(f"reader: rules + {model}")
+        return "rules+local"
+    print(f"reader: rules only (no vision model at {VLM_URL}: `databricks auth login -p hack`)")
+    return "rules"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -122,7 +174,7 @@ def main(argv: list[str] | None = None) -> int:
     target.add_argument("--tag", help="equipment TAG as in the file names")
     target.add_argument("--all", action="store_true", help="every TAG found in the data folder")
     parser.add_argument("--rev", default="all", help="rev1, rev2, ... or all (default)")
-    parser.add_argument("--reader", choices=READERS, default="rules")
+    parser.add_argument("--reader", choices=READERS, default="auto")
     parser.add_argument("--data", type=Path, default=DATA_DIR)
     parser.add_argument("--out", type=Path, default=OUTPUTS_DIR)
     args = parser.parse_args(argv)
@@ -132,9 +184,10 @@ def main(argv: list[str] | None = None) -> int:
     if not selected or selected[0] is None:
         print(f"TAG {args.tag!r} not found in {args.data} (found: {sorted(tags)})")
         return 1
+    reader = resolve_reader(args.reader)
     for docs in selected:
         revisions = docs.revisions if args.rev == "all" else [args.rev]
-        run_tag(docs, revisions, args.reader, args.out)
+        run_tag(docs, revisions, reader, args.out)
     return 0
 
 
