@@ -59,6 +59,7 @@ keys. A local vision model (Ollama) is an optional extra reader for what the rul
 
 ```bash
 uv run python -m eval.synthetic                               # synthetic sample in data/SYNTH-V101 (until the TR data is in data/)
+uv run python -m eval.synthetic_horizontal                    # horizontal vessel on saddles in data/SYNTH-H201
 uv run python -m ga2model.pipeline --tag SYNTH-V101           # rev1 + rev2 -> outputs/SYNTH-V101/ (JSON, IFC, delta)
 uv run python -m ga2model.pipeline --all                      # every TAG found in data/
 uv run python -m eval.score                                   # outputs/eval/report.md (accuracy, calibration, geometry, delta)
