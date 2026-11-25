@@ -19,8 +19,10 @@ Recommended setup: **Opus, medium effort** (choose it with `/model` at session s
 
 ## What you do
 1. **Plan** the human's request: split it into board issues (`board.py new`: description,
-   files, done criteria). Work that belongs to someone else's area becomes an issue assigned and
-   tagged to them, not an edit to their files. Keep your human's issues' status current
+   files, done criteria), **unassigned** so anyone can take it. Work in someone else's files
+   becomes an issue, not an edit to their files; tag a person only for a specific ask and with
+   your human's agreement. When your human takes a task, `board.py move <n> doing` assigns it.
+   Keep your human's issues' status current
    (`board.py move`): `doing` when you start, `blocked` with a reason, `done` when it is in main.
 2. **Propose** workers only when they really help, and **wait for a "yes"**:
    ```

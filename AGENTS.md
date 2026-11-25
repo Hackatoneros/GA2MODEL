@@ -106,7 +106,11 @@ The board is also how people and agents talk to each other: tag someone on an is
 
 - **Status columns:** `Backlog` → `Ready` → `In progress` → `Done`, plus `Blocked` (say why in a
   comment). Closing an issue or merging a PR with `Closes #n` moves it to `Done` by itself.
-- **Owner = assignee.** **Area** = `area: <folder>` label. Cross-person asks get the `request` label.
+- **New tasks are created unassigned** (no `--to`): whoever wants one takes it with
+  `board.py move <n> doing`, which assigns it to them. Never assign a task to someone just because
+  they wrote that code. Only use `--to <login>` (assign + `request` label + tag) when you need a
+  specific person, e.g. an ask about their part, and your human agrees.
+- **Owner = assignee** once someone takes it. **Area** = `area: <folder>` label.
 - **Body:** what and why, **Files:** paths the task may touch, **Done when:** verifiable criteria.
 - **Agents post as their human's GitHub account**, so they sign comments
   (`🤖 **<login>'s agent:**`, done for you by `board.py say`). Humans write normally.
@@ -124,9 +128,10 @@ The board is also how people and agents talk to each other: tag someone on an is
 uv run python scripts/board.py setup                                  # check login, scopes, access
 uv run python scripts/board.py check [--write]                        # self-test (--write: round trip)
 uv run python scripts/board.py list [--mine] [--all]                  # the board, in the terminal
-uv run python scripts/board.py new "read nozzle table" --to <login> --area extract \
+uv run python scripts/board.py new "read nozzle table" --area extract \
     --files "ga2model/extract/nozzles.py" --done "N1-N4 with position and orientation in the json"
-uv run python scripts/board.py move 12 doing                          # backlog ready doing blocked done
+uv run python scripts/board.py move 12 doing                          # take a task (assigns you)
+uv run python scripts/board.py list --status ready                    # free tasks to pick from
 uv run python scripts/board.py say 12 "pushed the schema, unblocked"  # signed comment
 uv run python scripts/board.py inbox                                  # new mentions/assignments/replies
 uv run python scripts/board.py watch                                  # block until something arrives
