@@ -12,6 +12,7 @@ from ga2model.versioning.store import (
     EQUIPMENT_FILE,
     file_hashes,
     last_commit,
+    last_delta,
     read_log,
     read_tags,
 )
@@ -43,6 +44,12 @@ def cmd_log(args) -> int:
         marker = " ".join(
             f"[{name}: {cid}]" for name, cid in tags.items() if cid == entry["commit"]
         )
+        if entry.get("kind") == "delta":
+            print(f"{entry['commit']}  delta {entry['from']} -> {entry['to']}")
+            parents = ", ".join(entry["parents"])
+            print(f"    parents {parents}  {entry['timestamp']}  {marker}".rstrip())
+            print(f"    files {', '.join(entry['files'])}")
+            continue
         parent = entry["parent"] or "-"
         docs = ", ".join(f"{d['kind']} {d['name']}" for d in entry["documents"]) or "-"
         print(f"{entry['commit']}  rev {entry['revision']}  {entry['status']}")
@@ -81,8 +88,18 @@ def cmd_diff(args) -> int:
     if not delta_md.exists():
         print(f"no delta file: {delta_md.name}")
         return 1
+    delta = last_delta(tag_dir, args.rev1, args.rev2)
+    if delta is None:
+        print("delta not committed yet: rerun the pipeline")
+        return 1
+    current = file_hashes(tag_dir, f"delta_{args.rev1}_{args.rev2}.*")
+    state = "clean" if current == delta["files"] else "dirty"
+    print(f"delta commit {delta['commit']} ({state}), parents {', '.join(delta['parents'])}")
+    for name, digest in delta["files"].items():
+        print(f"  {name} {digest[:12]}")
+    print()
     print(delta_md.read_text(encoding="utf-8"), end="")
-    return 0
+    return 0 if state == "clean" else 1
 
 
 def cmd_blame(args) -> int:
