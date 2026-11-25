@@ -34,6 +34,8 @@ from ga2model.schema import Equipment, Source, get_value
 PROMPT_VERSION = "v1"
 TIMEOUT_S = 900
 MAX_ANSWER_TOKENS = 2048
+MAX_NOZZLES = 40
+EMPTY_ANSWER: dict = {"fields": [], "nozzles": []}
 NUMBER_MATCH_TOL = 0.5
 SPEC_BY_PATH = {spec.path: spec for spec in reversed(FIELDS)}
 FIELD_HINTS = {
@@ -85,6 +87,7 @@ def _schema(paths: list[str]) -> dict:
         "properties": {
             "fields": {
                 "type": "array",
+                "maxItems": max(1, len(paths)),
                 "items": {
                     "type": "object",
                     "properties": {
@@ -96,6 +99,7 @@ def _schema(paths: list[str]) -> dict:
             },
             "nozzles": {
                 "type": "array",
+                "maxItems": MAX_NOZZLES,
                 "items": {"type": "object", "properties": nozzle_props, "required": ["mark"]},
             },
         },
@@ -156,8 +160,15 @@ def _ask(page: Page, prompt: str, schema: dict, model: str) -> dict:
         headers={"Content-Type": "application/json"},
     )
     with urllib.request.urlopen(request, timeout=TIMEOUT_S) as resp:
-        content = json.load(resp)["choices"][0]["message"]["content"]
-    answer = json.loads(content)
+        choice = json.load(resp)["choices"][0]
+    try:
+        answer = json.loads(choice["message"]["content"])
+    except json.JSONDecodeError:
+        # Small models sometimes run past the token limit mid-JSON: no reading for this page,
+        # the rules' values stand, and nothing is cached so a better model can retry.
+        reason = choice.get("finish_reason")
+        print(f"  local model: unusable answer for {page.document} p{page.number} ({reason})")
+        return EMPTY_ANSWER
     cache.parent.mkdir(parents=True, exist_ok=True)
     cache.write_text(json.dumps(answer, indent=2), encoding="utf-8")
     return answer
