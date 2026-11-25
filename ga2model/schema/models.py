@@ -28,6 +28,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 SCHEMA_VERSION = "0.1"
+HORIZONTAL_VESSEL = "horizontal_vessel"
 
 Method = Literal["pdf_text", "ocr", "vector", "excel", "model", "derived", "default", "human"]
 ReviewState = Literal["draft", "approved", "corrected"]
@@ -136,6 +137,10 @@ class Equipment(BaseModel):
     findings: list[Finding] = Field(default_factory=list)
     documents: list[DocumentRef] = Field(default_factory=list)
     status: Literal["DRAFT", "APPROVED"] = "DRAFT"
+
+    @property
+    def horizontal(self) -> bool:
+        return self.equipment_type.value == HORIZONTAL_VESSEL
 
 
 class Change(BaseModel):
