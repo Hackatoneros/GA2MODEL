@@ -2,11 +2,15 @@
 
 Built from plain entities (no ifcopenshell.api) so it does not depend on the api version.
 Every part carries its values and their provenance (source + confidence) as property sets.
+
+GlobalIds are derived from the TAG and a stable key (the part name for parts), so an element
+keeps its id across revisions and BIM tools keep the links, comments and connections made on it.
 """
 
 from __future__ import annotations
 
 import math
+import uuid
 from pathlib import Path
 
 import ifcopenshell
@@ -20,6 +24,7 @@ PART_CLASS = {"nozzle": "IfcPipeFitting"}
 DEFAULT_PART_CLASS = "IfcBuildingElementProxy"
 DATA_PSET = "Pset_GA2MODEL_Data"
 PROVENANCE_PSET = "Pset_GA2MODEL_Provenance"
+GUID_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "ga2model/ifc")
 
 
 def _cross(a, b):
@@ -44,7 +49,8 @@ def describe_source(value: Value) -> str:
 
 
 class _Writer:
-    def __init__(self) -> None:
+    def __init__(self, tag: str) -> None:
+        self.tag = tag
         self.f = ifcopenshell.file(schema="IFC4")
         self.origin = self._placement3d((0.0, 0.0, 0.0))
         self.context = self.f.create_entity(
@@ -62,8 +68,9 @@ class _Writer:
             TargetView="MODEL_VIEW",
         )
 
-    def guid(self) -> str:
-        return ifcopenshell.guid.new()
+    def guid(self, key: str) -> str:
+        """Same TAG + key -> same GlobalId in every revision."""
+        return ifcopenshell.guid.compress(uuid.uuid5(GUID_NAMESPACE, f"{self.tag}/{key}").hex)
 
     def point(self, xyz):
         return self.f.create_entity("IfcCartesianPoint", Coordinates=tuple(float(c) for c in xyz))
@@ -194,19 +201,23 @@ class _Writer:
         ]
         if not values:
             return
+        key = f"{owner.GlobalId}/{name}"
         pset = self.f.create_entity(
-            "IfcPropertySet", GlobalId=self.guid(), Name=name, HasProperties=values
+            "IfcPropertySet", GlobalId=self.guid(key), Name=name, HasProperties=values
         )
         self.f.create_entity(
             "IfcRelDefinesByProperties",
-            GlobalId=self.guid(),
+            GlobalId=self.guid(f"{key}/rel"),
             RelatedObjects=[owner],
             RelatingPropertyDefinition=pset,
         )
 
     def aggregate(self, parent, children) -> None:
         self.f.create_entity(
-            "IfcRelAggregates", GlobalId=self.guid(), RelatingObject=parent, RelatedObjects=children
+            "IfcRelAggregates",
+            GlobalId=self.guid(f"{parent.GlobalId}/aggregates"),
+            RelatingObject=parent,
+            RelatedObjects=children,
         )
 
 
@@ -225,11 +236,11 @@ def _value_props(eq: Equipment, paths: list[str]) -> tuple[dict, dict]:
 
 
 def write_ifc(eq: Equipment, parts: list[Part], path: Path) -> None:
-    w = _Writer()
     tag = str(eq.tag.value)
+    w = _Writer(tag)
     project = w.f.create_entity(
         "IfcProject",
-        GlobalId=w.guid(),
+        GlobalId=w.guid("project"),
         Name=f"GA2MODEL {tag}",
         RepresentationContexts=[w.context],
         UnitsInContext=w.units(),
@@ -237,7 +248,7 @@ def write_ifc(eq: Equipment, parts: list[Part], path: Path) -> None:
     site_place = w.local_placement()
     site = w.f.create_entity(
         "IfcSite",
-        GlobalId=w.guid(),
+        GlobalId=w.guid("site"),
         Name="Site",
         ObjectPlacement=site_place,
         CompositionType="ELEMENT",
@@ -245,7 +256,7 @@ def write_ifc(eq: Equipment, parts: list[Part], path: Path) -> None:
     building_place = w.local_placement(site_place)
     building = w.f.create_entity(
         "IfcBuilding",
-        GlobalId=w.guid(),
+        GlobalId=w.guid("building"),
         Name="Plant",
         ObjectPlacement=building_place,
         CompositionType="ELEMENT",
@@ -253,7 +264,7 @@ def write_ifc(eq: Equipment, parts: list[Part], path: Path) -> None:
     storey_place = w.local_placement(building_place)
     storey = w.f.create_entity(
         "IfcBuildingStorey",
-        GlobalId=w.guid(),
+        GlobalId=w.guid("storey"),
         Name="Grade",
         ObjectPlacement=storey_place,
         CompositionType="ELEMENT",
@@ -266,7 +277,7 @@ def write_ifc(eq: Equipment, parts: list[Part], path: Path) -> None:
     tank_place = w.local_placement(storey_place)
     tank = w.f.create_entity(
         "IfcTank",
-        GlobalId=w.guid(),
+        GlobalId=w.guid("equipment"),
         Name=tag,
         Description=f"{eq.status} rev {eq.revision}",
         ObjectType=str(eq.equipment_type.value),
@@ -275,7 +286,7 @@ def write_ifc(eq: Equipment, parts: list[Part], path: Path) -> None:
     )
     w.f.create_entity(
         "IfcRelContainedInSpatialStructure",
-        GlobalId=w.guid(),
+        GlobalId=w.guid(f"{storey.GlobalId}/contains"),
         RelatedElements=[tank],
         RelatingStructure=storey,
     )
@@ -289,7 +300,7 @@ def write_ifc(eq: Equipment, parts: list[Part], path: Path) -> None:
         ifc_class = PART_CLASS.get(part.role, DEFAULT_PART_CLASS)
         element = w.f.create_entity(
             ifc_class,
-            GlobalId=w.guid(),
+            GlobalId=w.guid(f"part/{part.name}"),
             Name=part.name,
             ObjectType=part.role.upper(),
             ObjectPlacement=w.local_placement(tank_place),
