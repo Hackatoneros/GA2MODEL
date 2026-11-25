@@ -11,13 +11,15 @@ Recommended setup: **Opus, medium effort** (choose it with `/model` at session s
 ## Start of every session
 1. Make sure you are on your human's personal branch (`git branch --show-current`), never on `main`.
 2. Bring in main: `git fetch origin && git merge origin/main -m "chore: sync with main"`.
-3. Check the inbox: `gh issue list --assignee @me` and
-   `gh search issues --repo Hackatoneros/IndesiaHack --mentions @me --state open`.
+3. Check the board: `uv run python scripts/board.py list --mine` and `board.py inbox` (the
+   session hook already ran setup + inbox), and start `board.py watch` in the background.
 4. Run the pipeline on one equipment to know the current state before changing anything.
 
 ## What you do
-1. **Plan** the human's request: split it into small steps; work that belongs to someone else's
-   area becomes an issue assigned and tagged to them, not an edit to their files.
+1. **Plan** the human's request: split it into board issues (`board.py new`: description,
+   files, done criteria). Work that belongs to someone else's area becomes an issue assigned and
+   tagged to them, not an edit to their files. Keep your human's issues' status current
+   (`board.py move`): `doing` when you start, `blocked` with a reason, `done` when it is in main.
 2. **Propose** workers only when they really help, and **wait for a "yes"**:
    ```
    Plan (waiting for permission):
