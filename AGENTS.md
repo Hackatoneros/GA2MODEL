@@ -53,7 +53,10 @@ outputs/      generated JSON / IFC / reports, NEVER committed
 ## Data
 The TR dataset is real engineering data (anonymised). It lives in `data/` on each laptop and is
 shared outside git. **Never commit it**, never upload it to public services, never paste it into
-issues or PRs.
+issues or PRs. **Only exception:** the hand-read answer keys in `eval/answers/<TAG>/` (values
+transcribed from the TR documents, agreed by the team so everyone scores against the same
+answers). They are TR data too: the repo must stay private, or remove them from the history
+before making it public.
 
 **Get it** (Databricks CLI logged in with profile `hack`, see README): it is in the workspace folder,
 not in the Unity Catalog volume (that one is empty).
@@ -89,8 +92,8 @@ and it is the only one that models the equipment itself:
 
 `eval/reference.py` looks for a shell and nozzles by name and finds none in any of the four (names
 are anonymised part codes): matching BF-C-0003 needs geometry (the big cylinder along the axis),
-not names. Hand-read answers for 6 rev1 GAs (main dimensions, heads, support) are kept outside git
-in `data/tr_truth/` (not from TR: verify before trusting).
+not names. Hand-read answer keys are in `eval/answers/<TAG>/` (read from the documents by the
+team, not by TR: verify before trusting).
 
 ## Branches: one personal branch, not one per feature
 Each person (and their agent) works on **one long-lived branch named after them**
@@ -227,7 +230,7 @@ uv add <package>                                   # add a dependency (only when
 5. **Before every commit:** `uv run ruff check .` passes and you have run what you changed. We do
    not write automated tests; `eval/` scores the output against the reference instead.
    **Changes in `ga2model/ingest/` or `ga2model/extract/`:** run `uv run python -m eval.check`
-   (real TR drawings vs the hand-read answers in `data/tr_truth/`, ~30 s, no model, no cost)
+   (real TR drawings vs the hand-read answers in `eval/answers/`, ~30 s, no model, no cost)
    and paste its "Changes since the baseline" section in the PR to main. Any **BROKEN** line
    must be explained or fixed. Report with an evidence crop per value: `outputs/check/check.md`.
    To look at one equipment by eye: `uv run python -m eval.show --tag <TAG>` writes
