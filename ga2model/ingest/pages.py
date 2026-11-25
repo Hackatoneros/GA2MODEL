@@ -38,6 +38,8 @@ class Token:
     text: str
     bbox: BBox
     vertical: bool = False
+    direction: tuple[float, float] = (1.0, 0.0)
+    method: str = "pdf_text"
 
     @property
     def cx(self) -> float:
@@ -50,6 +52,10 @@ class Token:
     @property
     def height(self) -> float:
         return self.bbox[3] - self.bbox[1]
+
+    @property
+    def text_height(self) -> float:
+        return self.bbox[2] - self.bbox[0] if self.vertical else self.height
 
 
 @dataclass(frozen=True)
@@ -104,22 +110,26 @@ def union_bbox(boxes: list[BBox]) -> BBox:
     )
 
 
-def _vertical_line_boxes(page: pymupdf.Page) -> list[pymupdf.Rect]:
-    boxes = []
-    for block in page.get_text("dict")["blocks"]:
-        for line in block.get("lines", []):
-            if abs(line["dir"][1]) > AXIS_TOL:
-                boxes.append(pymupdf.Rect(line["bbox"]))
-    return boxes
-
-
 def _tokens(page: pymupdf.Page) -> list[Token]:
-    vertical_boxes = _vertical_line_boxes(page)
+    directions = {
+        (block.get("number", i), j): tuple(line["dir"])
+        for i, block in enumerate(page.get_text("dict")["blocks"])
+        for j, line in enumerate(block.get("lines", []))
+    }
     tokens = []
-    for i, (x0, y0, x1, y1, text, *_rest) in enumerate(page.get_text("words", sort=True)):
-        centre = pymupdf.Point((x0 + x1) / 2, (y0 + y1) / 2)
-        vertical = any(box.contains(centre) for box in vertical_boxes)
-        tokens.append(Token(id=i, text=text, bbox=(x0, y0, x1, y1), vertical=vertical))
+    for i, (x0, y0, x1, y1, text, block, line, _word) in enumerate(
+        page.get_text("words", sort=True)
+    ):
+        direction = directions.get((block, line), (1.0, 0.0))
+        tokens.append(
+            Token(
+                id=i,
+                text=text,
+                bbox=(x0, y0, x1, y1),
+                vertical=abs(direction[1]) > AXIS_TOL,
+                direction=direction,
+            )
+        )
     return tokens
 
 

@@ -48,15 +48,24 @@ def to_float(token: str) -> float | None:
 
 
 def first_number(text: str) -> tuple[float, str] | None:
-    match = re.search(NUMBER, text)
-    if not match:
-        return None
-    value = to_float(match.group(0))
-    return None if value is None else (value, match.group(0))
+    for match in _number_tokens(text):
+        value = to_float(match.group(0))
+        if value is not None:
+            return value, match.group(0)
+    return None
+
+
+def _number_tokens(text: str):
+    for match in re.finditer(NUMBER, text):
+        # Exponents in cm2 and digits in identifiers are not measurements.
+        before = text[match.start() - 1] if match.start() else ""
+        if before and (before.isalpha() or before == "_") and before not in "Øø":
+            continue
+        yield match
 
 
 def numbers(text: str) -> list[float]:
-    return [v for m in re.finditer(NUMBER, text) if (v := to_float(m.group(0))) is not None]
+    return [v for m in _number_tokens(text) if (v := to_float(m.group(0))) is not None]
 
 
 def _inches(text: str) -> float | None:
