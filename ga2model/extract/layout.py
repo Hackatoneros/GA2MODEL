@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from statistics import median
 
@@ -27,6 +28,7 @@ from ga2model.schema import Source
 ROW_TOL = 0.5  # fraction of the median token height
 PHRASE_GAP = 1.2  # gap larger than this many token heights starts a new phrase
 VALUE_SEPARATORS = {":", "=", "-", "–"}
+FOOTNOTE = re.compile(r"^\(?\d{1,2}\)$")  # `2)` after a label points to a note, it is not the value
 
 
 def rows(tokens: list[Token]) -> list[list[Token]]:
@@ -99,12 +101,16 @@ def parse_field(spec: FieldSpec, text: str) -> tuple[float | str, str | None] | 
     return None if value is None else (value, UNITS.get(spec.kind))
 
 
+def _meaningful(tokens: list[Token]) -> list[Token]:
+    return [t for t in tokens if t.text not in VALUE_SEPARATORS and not FOOTNOTE.match(t.text)]
+
+
 def _value_tokens(phrase: list[Token], covered: int, row_phrases, index) -> list[Token]:
-    tokens = [t for t in phrase[covered:] if t.text not in VALUE_SEPARATORS]
-    if tokens:
-        return tokens
-    if index + 1 < len(row_phrases):
-        return row_phrases[index + 1]
+    """The rest of the label's phrase, else the next phrase on the row that holds more than
+    separators and footnote marks."""
+    for tokens in [phrase[covered:], *row_phrases[index + 1 : index + 3]]:
+        if meaningful := _meaningful(tokens):
+            return meaningful
     return []
 
 

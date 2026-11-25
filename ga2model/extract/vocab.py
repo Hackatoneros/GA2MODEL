@@ -30,8 +30,9 @@ FIELDS: tuple[FieldSpec, ...] = (
     FieldSpec("design.corrosion_allowance", ("CORROSION ALLOWANCE", "SOBRESPESOR DE CORROSION",
                                              "SOBREESPESOR CORROSION", "C.A."), "length"),
     FieldSpec("shell.inner_diameter", ("INSIDE DIAMETER", "INTERNAL DIAMETER", "DIAMETRO INTERIOR",
-                                       "DIAMETRO INTERNO", "I.D."), "length"),
-    FieldSpec("shell.tangent_length", ("TANGENT LENGTH", "LENGTH T/T", "LENGTH TL-TL",
+                                       "DIAMETRO INTERNO"), "length"),  # I.D. forms: main_dims
+    FieldSpec("shell.tangent_length", ("TANGENT LENGTH", "LENGTH BETWEEN TANGENTS",
+                                       "LENGTH T/T", "LENGTH TL-TL",
                                        "LONGITUD ENTRE TANGENTES", "LONGITUD T/T", "TL-TL",
                                        "T/T"), "length"),
     FieldSpec("shell.thickness", ("SHELL THICKNESS", "ESPESOR CARCASA", "ESPESOR ENVOLVENTE",
@@ -42,7 +43,8 @@ FIELDS: tuple[FieldSpec, ...] = (
                                     "FONDOS"), "head_kind"),
     FieldSpec("support.kind", ("SUPPORT TYPE", "SUPPORT", "TIPO DE SOPORTE", "SOPORTE"),
               "support_kind"),
-    FieldSpec("support.height", ("SKIRT HEIGHT", "ALTURA FALDON", "ALTURA DEL FALDON",
+    FieldSpec("support.height", ("SKIRT HEIGHT", "SKIRT LENGTH", "HEIGHT OF SKIRT",
+                                 "ALTURA FALDON", "ALTURA DEL FALDON",
                                  "ALTURA DE FALDON", "LEG HEIGHT", "ALTURA PATAS",
                                  "AXIS ELEVATION", "CENTERLINE HEIGHT", "CENTRELINE HEIGHT",
                                  "ALTURA AL EJE", "ALTURA DEL EJE", "ELEVACION DEL EJE"), "length"),
@@ -82,7 +84,7 @@ EQUIPMENT_TYPES: dict[str, tuple[str, ...]] = {
 }
 
 NOZZLE_COLUMNS: dict[str, tuple[str, ...]] = {
-    "mark": ("MARK", "MARCA", "NOZZLE", "TOBERA", "BOQUILLA", "CONEXION", "ITEM", "REF"),
+    "mark": ("MARK", "MARCA", "NOZZLE", "TOBERA", "BOQUILLA", "CONEXION", "ITEM", "REF", "POS"),
     "size": ("SIZE", "TAMANO", "DIAMETRO", "DIAM", "DN", "NPS"),
     "rating": ("RATING", "CLASS", "CLASE", "SERIE"),
     "facing": ("FACING", "FACE", "CARA"),
@@ -100,12 +102,14 @@ NOZZLE_COLUMNS: dict[str, tuple[str, ...]] = {
         "DISTANCIA",
     ),  # horizontal: X from TL
     "orientation": ("ORIENTATION", "ORIENT", "ORIENTACION", "ANGLE", "ANGULO", "ANG"),
-    "projection": ("PROJECTION", "PROJ", "PROYECCION", "SALIDA", "STANDOUT"),
+    "projection": ("PROJECTION", "PROYECTION", "PROJ", "PROYECCION", "SALIDA", "STANDOUT"),
 }
 MIN_HEADER_COLUMNS = 3
 
 NOZZLE_MARK = re.compile(r"^[A-Z]{1,3}-?\d{1,3}[A-Z]?$")
-TANGENT_MARKS = ("TL", "T.L.", "T.L", "LT", "L.T.")
+MARK_RANGE = re.compile(r"^([A-Z]{1,3})(\d{1,3})-(\d{1,3})$")  # `L1-6`: L1 to L6, one row
+MAX_RANGE = 12
+TANGENT_MARKS = ("TL", "T.L.", "T.L", "LT", "L.T.", "L.T./T.L.", "T.L./L.T.")
 BASE_MARKS = ("BASE", "B.L.", "BL", "GRADE", "NPT", "N.P.T.", "BASE LINE", "LINEA BASE")
 DIAMETER_PREFIX = re.compile(r"^(?:Ø|ID|I\.D\.|DI)\s*([\d.,]+)\s*(?:MM)?$")
 
@@ -129,3 +133,16 @@ def keyword_match(text: str, table: dict[str, tuple[str, ...]]) -> str | None:
 
 def clean_mark(text: str) -> str:
     return text.replace("-", "")
+
+
+def marks_of(text: str) -> list[str]:
+    """The nozzle marks a table cell names: one mark, a `L1-6` range, or none."""
+    if NOZZLE_MARK.match(text):
+        return [clean_mark(text)]
+    found = MARK_RANGE.match(text)
+    if not found:
+        return []
+    prefix, first, last = found.group(1), int(found.group(2)), int(found.group(3))
+    if not 0 < last - first < MAX_RANGE:
+        return []
+    return [f"{prefix}{n}" for n in range(first, last + 1)]

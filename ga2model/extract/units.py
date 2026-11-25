@@ -172,9 +172,13 @@ def parse_rating(text: str) -> str | None:
     return None
 
 
+FLANGE_TYPES = ("LWN", "WN", "SO", "BL", "SW", "LJ")  # written fused with the facing: `WNRF`
+
+
 def parse_facing(text: str) -> str | None:
-    norm = normalize(text)
+    norm = normalize(text).replace(".", "")  # `R.F.` -> `RF`
+    types = "|".join(FLANGE_TYPES)
     for code in ("RTJ", "RF", "FF", "MFM", "TG"):
-        if re.search(rf"\b{code}\b", norm):
+        if re.search(rf"\b(?:{types})?{code}\b", norm):
             return code
     return None
