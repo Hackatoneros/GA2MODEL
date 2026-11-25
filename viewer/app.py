@@ -133,10 +133,13 @@ def review(tag: str, rev: str, decision: Decision) -> dict:
     eq = load_equipment(out)
     if decision.action not in ("approve", "correct"):
         raise HTTPException(400, "action must be approve or correct")
+    docs = discover(DATA_DIR).get(tag)
+    if docs is None:
+        raise HTTPException(404, f"no source documents for {tag}")
     value = _coerce(get_value(eq, decision.path), decision.value)
     record_decision(out, decision.path, decision.action, value)
     publish(eq, out)
     revs = _revisions(out.parent)
     for old_rev, new_rev in zip(revs, revs[1:], strict=False):
-        write_delta(out.parent, old_rev, new_rev)
+        write_delta(out.parent, old_rev, new_rev, docs)
     return equipment(tag, rev)
