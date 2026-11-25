@@ -10,6 +10,82 @@ Every upgrade below has a **Why** line: the problem it solves in *our* pipeline 
 
 ---
 
+## Glossary: what the specific terms and numbers mean
+
+**Careful: "token" means two different things in this document.**
+- **Text token (PDF token)**: one word or number read from the PDF together with its position (a box on the page). In code it is a `Token` object (`ingest/pages.py`). "A page gives 0 tokens" means we read **no text at all** from it, so the rule readers have nothing to work with.
+- **Model token (LLM token)**: the unit a language or vision model reads and writes, roughly ¾ of a word or 3–4 characters. "2048 answer tokens" means the model may write about 1,500 words before it is cut off. "Image tokens" are the same idea for pictures: Qwen splits an image into 28×28-pixel patches, and each one is a token. More image tokens means more detail the model can see.
+
+**Drawings and documents**
+
+| Term | Meaning |
+|---|---|
+| GA | General Arrangement drawing: the main drawing of the vessel, with its views, dimensions and nozzle table |
+| HDM | Mechanical data sheet: design pressure, temperature, weights, materials |
+| VESOR | Nozzle orientation plan: the vessel seen from above, with each nozzle's angle |
+| Vector PDF / text layer | A PDF exported from CAD stores lines as geometry and text as real characters, so it can be read exactly, with no OCR errors |
+| SHX / stroke text | AutoCAD fonts that the PDF export draws as **little line segments** instead of characters. A human sees text; a program sees only lines. That is the case for BP-T-710 and the 62T02 VESOR |
+| Raster | A picture (scan or image). It has no text layer at all |
+| OCR | Optical character recognition: turning pixels of text into characters with positions |
+| TL, BTL, TTL | Tangent line: where the cylindrical shell meets a head. BTL = bottom TL, TTL = top TL. TL-TL = shell length |
+| BOS / B.O.B.P. | Bottom of skirt / bottom of base plate: where the vessel stands |
+| Datum | The zero that an elevation is measured from (a TL, the base plate or the plant grade). "+500 TO T.L." means 500 mm above the tangent line. The same number means a different height for a different datum |
+| Ordinate chain | A row of dimensions all measured from one origin (0, 450, 1200, 2600…) instead of each one from the previous |
+| NTS | "Not to scale": a sketch whose drawn lengths don't match the numbers written on it |
+| Skirt, legs, saddles, lugs | Supports: a cylinder under a vertical vessel; posts; cradles under a horizontal vessel; brackets welded to the shell |
+| 2:1 ellipsoidal, hemispherical, F&D, Klöpper | Head shapes. Depth ratio = head depth ÷ diameter: 0.25 for 2:1, 0.5 for hemispherical, 0.169 for ASME F&D (torispherical), 0.194 for Klöpper (the DIN version) |
+| DN / NPS, class 150 | Nozzle size (metric / inch) and flange pressure rating |
+| pt | PDF point = 1/72 inch ≈ 0.35 mm on the printed sheet. Our thresholds (12 pt, 15 pt…) are distances on the paper, not on the real vessel |
+| DPI, px/mm | Resolution when we render a PDF page to an image. At 3.8 px/mm, 2.5 mm text is ≈10 px tall, about the smallest a model can still read reliably |
+
+**Our pipeline**
+
+| Term | Meaning |
+|---|---|
+| Reader | One piece of code that extracts values in one way (label reader, table reader, dimension reader, VLM…) |
+| Candidate | One reading of a field by one reader, with its source and a raw score |
+| Base score (prior) | The confidence we give a reader before anything else, e.g. table 0.88, keyword 0.6. Today these are **hand-set guesses**, not measured |
+| Fusion / reconcile | Merging all candidates for one field into one value and one confidence |
+| Noisy-OR | The rule we use to combine documents: P(right) = 1 − ∏(1 − score of each document). Two documents at 0.8 give 0.96. It assumes the documents are **independent**, which fails when one is copied from the other |
+| Default (0.2) | A value we assume because nothing was read (e.g. support height 2000 mm). 0.2 means "almost certainly needs a human" |
+| Review threshold (0.8) | Below this confidence, a field goes to the human review queue |
+| Tile | A piece of the page sent to the VLM. A 2×2 grid = 4 overlapping pieces, so small text is big enough to read |
+| Grounding | Checking that a value the VLM says it read actually exists as **text tokens** on the page, and using their position as the source. Grounded = we found it (score 0.7); ungrounded = we didn't (0.35). On a page with no text tokens, *nothing* can be grounded, so every VLM answer gets 0.35 whether it is right or wrong. That is why §4.1 needs OCR |
+| Hallucination | A model writing a value that isn't on the drawing |
+| VLM | Vision-language model: reads an image and answers in text (Qwen-VL, GPT-4o…) |
+| Zero-shot / fine-tuned | Used as downloaded / further trained on our own labelled examples |
+| LoRA | A cheap way to fine-tune a big model by training only a small add-on |
+
+**Scores and metrics**
+
+| Term | Meaning |
+|---|---|
+| Precision / recall / F1 | Precision = how many of the things we reported are right; recall = how many of the real things we found; F1 = their combination (1.0 = perfect). "F1 0.96" ≈ 96% |
+| CER | Character error rate: the share of characters OCR gets wrong. 8% ≈ 1 wrong character in 12, so a 4-digit number is wrong quite often |
+| Calibration | Whether confidence matches reality: of all fields at 0.9, are about 90% right? |
+| Brier score | Mean of (confidence − correct)², with correct = 1 or 0. 0 = perfect; lower is better. Needs no bins |
+| ECE | Expected calibration error: group fields into confidence bins and measure the average gap between confidence and accuracy. 0 = perfect. It gets noisy when bins hold few fields |
+| Platt / beta / isotonic calibration | Small functions fitted on (confidence, correct) data that map our raw confidence to a calibrated one. Platt and beta have 2–3 parameters (safe with little data); isotonic is free-form (needs a lot) |
+| Leave-one-vessel-out | Fit on all vessels but one, test on that one, repeat. It stops fields of the same vessel from leaking between training and testing |
+| Risk-coverage curve | For each threshold: what share of fields we accept automatically (coverage) and how many of those are wrong (risk). It is used to choose the review threshold |
+| Chamfer / Hausdorff distance | Sample points on both 3D models. Chamfer = the average distance from each point to the nearest point on the other model; Hausdorff = the worst such distance. In mm; lower is better |
+| Voxel IoU | Fill both models with 50 mm cubes; IoU = shared cubes ÷ all cubes. 1.0 = identical shapes |
+| Hungarian assignment | An algorithm that finds the best one-to-one pairing between two lists (our nozzles vs reference nozzles) by minimising total distance |
+| TEDS / TEDS-struct, OmniDocBench, OCRBench, DocVQA | Public benchmark scores for table structure, document parsing and OCR. They are on documents, **not** on vessel drawings, so they only hint at how a model will do on ours |
+| Kasa / Taubin fit | Two formulas for fitting a circle to points. Kasa is fast but comes out too small on short arcs; Taubin is less biased |
+
+**IFC and models**
+
+| Term | Meaning |
+|---|---|
+| IFC, IFC2X3 / IFC4 | The open BIM file format, in two versions. TR's references are IFC2X3, ours is IFC4 |
+| GlobalId (uuid5) | Each IFC element's unique id. We derive it from TAG + part name, so the same part keeps the same id across revisions, and diff tools can match them |
+| IfcTank / IfcPipeFitting / IfcBuildingElementProxy / IfcDistributionPort | IFC classes for the vessel / the nozzle / a generic "something" / the connection point where a pipe attaches |
+| Tekla / ST-DEVELOPER | The CAD tools that made TR's reference IFCs (mostly steel structure) |
+| GNN | Graph neural network: learns on nodes and links, here PDF lines and texts and how they connect |
+
+---
+
 ## Note on the `guillermo` branch (checked 2026-11-25, not yet in main)
 
 The proposals below are ours and stay as written. Where the `guillermo` branch (10 commits ahead of main, last one `c540e02`) already has something similar or relevant, a comment marked 🔀 says what it does. Talk to Guillermo before working on an item that has one.
@@ -38,7 +114,7 @@ The audit and research found these defects. Fixing them is worth more than any m
 
 ## 1. Ingestion: PDF text and vector layer
 
-**Today:** PyMuPDF text and vector layer only. A raster or stroke-text page gives 0 tokens.
+**Today:** PyMuPDF text and vector layer only. A raster or stroke-text page gives 0 text tokens: we read no words at all from it, so every rule reader returns nothing for that page.
 
 **Probe of the real files [R, measured]:**
 - `GAD_BP-T-710_rev1` has 391 characters of text and 23,767 vector drawings.
@@ -189,7 +265,7 @@ A **GNN on the vector graph of the PDF**, with link prediction between dimension
 
 **Today:** Qwen2.5-VL-7B with 2×2 tiles at 1600 px, matching answers against tokens anywhere on the page, and confidence 0.7 / 0.35.
 
-**The main flaw [R]:** on stroke-text pages (BP-T-710, 62T02) there are no tokens to match, so every VLM answer gets 0.35, right or wrong. Confidence carries no information exactly where the VLM is needed. Matching against any token on the page can also "ground" a wrong value to an unrelated number.
+**The main flaw [R]:** on stroke-text pages (BP-T-710, 62T02) there are no text tokens to match. Grounding looks for the VLM's answer among the words we read from the PDF, and on these pages that list is empty. So every VLM answer gets the "ungrounded" 0.35, right or wrong. Confidence carries no information exactly where the VLM is needed. Matching against any token on the page can also "ground" a wrong value to an unrelated number.
 
 | Model | Evidence | Verdict |
 |---|---|---|
@@ -228,12 +304,12 @@ Derive the tile grid from the sheet size so text is ≥15 px tall (a 3×3 grid o
 
 **Why:**
 - With 2×2 tiles on an A1 sheet, 2.5 mm text is about 10 px, at the edge of legibility, which is where models hallucinate digits.
-- llama.cpp silently downscales images above its token cap, and Qwen grounding needs ≥1024 image tokens, so without the flags the resolution we render is thrown away.
+- llama.cpp silently downscales images above its image-token cap, and Qwen grounding needs ≥1024 image tokens, so without the flags the resolution we render is thrown away. An image token is one 28×28-pixel patch: a 1600×1130 px tile is about 57 × 40 ≈ 2,300 patches. Under a lower cap the server shrinks the tile, and small text turns into a blur.
 
 ### Upgrade 4.5: longer answers or a separate nozzle request
 Set `max_tokens` to 4096, or ask for nozzles in a separate request.
 
-**Why:** 40 nozzles × 8 keys overflows 2048 tokens. The JSON is then cut off, fails to parse, and the **whole answer is dropped** (and not cached). We lose exactly the big vessels where the VLM is most useful.
+**Why:** 40 nozzles × 8 keys overflows 2048 answer tokens. Each nozzle row in JSON (`{"mark": "N1", "size": "6\"", "rating": "150", …}`) costs roughly 50–70 model tokens, so 40 rows plus the other fields go past 2048. The JSON is then cut off, fails to parse, and the **whole answer is dropped** (and not cached). We lose exactly the big vessels where the VLM is most useful.
 
 > 🔀 **Guillermo's branch:** `MAX_ANSWER_TOKENS` is already 4096 (reasoning models spend part of it before answering). A separate nozzle request is still worth it for very large schedules.
 
