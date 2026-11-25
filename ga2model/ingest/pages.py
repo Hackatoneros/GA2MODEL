@@ -12,6 +12,7 @@ import numpy as np
 import pymupdf
 
 from ga2model.config import RENDER_DPI
+from ga2model.ingest.ocr import WordBounds, keep_digital, recover
 from ga2model.schema import BBox
 
 AXIS_TOL = 0.5  # pt: a segment is horizontal/vertical when its other extent is below this
@@ -95,6 +96,7 @@ class Page:
     tokens: list[Token] = field(default_factory=list)
     segments: list[Segment] = field(default_factory=list)
     circles: list[Circle] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
 
     @property
     def has_text(self) -> bool:
@@ -336,6 +338,27 @@ def load_pages(path: Path) -> list[Page]:
         for page in doc:
             drawings = page.get_drawings() if is_pdf else []
             segments, polyline_circles = _rebuild_polylines(_segments(drawings))
+            tokens = _tokens(page) if is_pdf else []
+            recovery = recover(page, path, page.get_text("words") if is_pdf else [], len(drawings))
+            if recovery.words:
+                tokens = [t for t in tokens if keep_digital(t.text, t.bbox, recovery.regions)]
+                next_id = max((t.id for t in tokens), default=-1) + 1
+                bounds = WordBounds([t.bbox for t in tokens])
+                for word in recovery.words:
+                    if bounds.overlaps(word.bbox):
+                        continue
+                    tokens.append(
+                        Token(
+                            id=next_id,
+                            text=word.text,
+                            bbox=word.bbox,
+                            vertical=abs(word.direction[1]) > AXIS_TOL,
+                            direction=word.direction,
+                            method="ocr",
+                        )
+                    )
+                    bounds.add(word.bbox)
+                    next_id += 1
             pages.append(
                 Page(
                     document=path.name,
@@ -343,9 +366,10 @@ def load_pages(path: Path) -> list[Page]:
                     number=page.number + 1,
                     width=page.rect.width,
                     height=page.rect.height,
-                    tokens=_tokens(page) if is_pdf else [],
+                    tokens=tokens,
                     segments=segments,
                     circles=_circles(drawings) + polyline_circles,
+                    warnings=[recovery.warning] if recovery.warning else [],
                 )
             )
     return pages

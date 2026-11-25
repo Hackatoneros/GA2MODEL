@@ -65,6 +65,11 @@ commit message to **"Pull request title"**, and leave "Automatically delete head
 Everything runs locally and offline by default: rules on the PDF text layer and vector lines, no API
 keys. A local vision model (Ollama) is an optional extra reader for what the rules miss.
 
+For outlined or damaged PDF text, install the English language data once with
+`uv run python scripts/setup_ocr.py` (about 4 MB, cached outside git). PyMuPDF then runs OCR
+locally only on unreadable regions and caches their located words. `GA2MODEL_TESSDATA` can point
+to an existing language-data directory. OCR readings remain in the engineer's review queue.
+
 ```bash
 uv run python -m eval.synthetic                               # synthetic sample in data/SYNTH-V101 (until the TR data is in data/)
 uv run python -m eval.synthetic_horizontal                    # horizontal vessel on saddles in data/SYNTH-H201
