@@ -69,11 +69,13 @@ def extract_revision(
     return eq
 
 
-def publish(eq: Equipment, out_dir: Path) -> list[str]:
-    """Apply review decisions, write equipment.json + model.ifc; return IFC issues.
+def publish(eq: Equipment, out_dir: Path, previous: Equipment | None = None) -> list[str]:
+    """Apply review decisions, write equipment.json + model.ifc with the rev changes
+    marked; return IFC issues.
 
-    Without the main dimensions there is no model to build: the JSON is still written and the
-    missing values wait in the review queue."""
+    Without the main dimensions there is no model to build: the JSON is still written and
+    the missing values wait in the review queue. `previous` is the earlier published
+    revision, when there is one: the delta against it colours the added / modified parts."""
     eq = apply_review(eq, load_review(out_dir))
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / EQUIPMENT_FILE).write_text(eq.model_dump_json(indent=2), encoding="utf-8")
@@ -83,7 +85,8 @@ def publish(eq: Equipment, out_dir: Path) -> list[str]:
     except ValueError as err:
         ifc_path.unlink(missing_ok=True)
         return [f"no IFC: {err}"]
-    write_ifc(eq, parts, ifc_path)
+    changes = compare(previous, eq).changes if previous is not None else None
+    write_ifc(eq, parts, ifc_path, changes)
     return validate_ifc(ifc_path)
 
 
@@ -110,11 +113,12 @@ def write_delta(tag_dir: Path, old_rev: str, new_rev: str, docs: TagDocuments) -
 
 def run_tag(docs: TagDocuments, revisions: list[str], reader: str, out_root: Path) -> None:
     tag_dir = out_root / docs.tag
+    previous: Equipment | None = None
     for rev in revisions:
         start = time.perf_counter()
         readings: list[Candidate] = []
         eq = extract_revision(docs, rev, reader, readings)
-        issues = publish(eq, tag_dir / rev)
+        issues = publish(eq, tag_dir / rev, previous)
         eq = load_equipment(tag_dir / rev)
         write_trace(trace(eq, readings), tag_dir / rev / TRACE_FILE)
         elapsed = time.perf_counter() - start
@@ -124,12 +128,14 @@ def run_tag(docs: TagDocuments, revisions: list[str], reader: str, out_root: Pat
         )
         for issue in issues[:5]:
             print(f"  IFC: {issue}")
-        entry = commit(tag_dir, rev)
-        if entry:
-            print(f"  committed {entry['commit']}")
+        previous = eq
     done = [r for r in docs.revisions if (tag_dir / r / EQUIPMENT_FILE).exists()]
     for old_rev, new_rev in zip(done, done[1:], strict=False):
         print(f"{docs.tag} delta: {write_delta(tag_dir, old_rev, new_rev, docs)}")
+    for rev in done:
+        entry = commit(tag_dir, rev)
+        if entry:
+            print(f"  committed {entry['commit']}")
 
 
 def main(argv: list[str] | None = None) -> int:
