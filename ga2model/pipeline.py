@@ -26,6 +26,7 @@ from ga2model.ifc import validate_ifc, write_ifc
 from ga2model.ingest import TagDocuments, discover, load_pages
 from ga2model.review import apply_review, load_review, review_queue
 from ga2model.schema import DocumentRef, Equipment
+from ga2model.versioning import commit
 
 READERS = ("rules", "rules+local")
 EQUIPMENT_FILE = "equipment.json"
@@ -103,6 +104,9 @@ def run_tag(docs: TagDocuments, revisions: list[str], reader: str, out_root: Pat
         )
         for issue in issues[:5]:
             print(f"  IFC: {issue}")
+        entry = commit(tag_dir, rev)
+        if entry:
+            print(f"  committed {entry['commit']}")
     done = [r for r in docs.revisions if (tag_dir / r / EQUIPMENT_FILE).exists()]
     for old_rev, new_rev in zip(done, done[1:], strict=False):
         print(f"{docs.tag} delta: {write_delta(tag_dir, old_rev, new_rev, docs)}")
