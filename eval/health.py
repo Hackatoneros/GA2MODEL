@@ -20,7 +20,15 @@ CORE_GROUPS = (
     "weights.",
 )
 HEAD_FIELDS = ("kind",)
-NOZZLE_FIELDS = ("size_dn", "rating", "facing", "service", "elevation", "orientation")
+NOZZLE_FIELDS = (
+    "size_dn",
+    "rating",
+    "facing",
+    "service",
+    "elevation",
+    "orientation",
+    "projection",
+)
 NOZZLE_COMPLETE = ("size_dn", "rating", "elevation")
 # The direction in which each metric is better, used by eval.compare.
 HIGHER_IS_BETTER = {
