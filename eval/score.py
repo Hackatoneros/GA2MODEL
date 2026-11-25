@@ -31,30 +31,75 @@ def _matches(found, expected) -> bool:
 
 
 def score_attributes(eq: Equipment, truth: dict) -> list[dict]:
+    """One row per truth field. A `null` truth means "not in the documents": staying empty (or
+    on a default) is correct there, and a value read from a document is spurious."""
     rows = []
     for path, expected in truth.items():
+        if path.startswith("_"):
+            continue
         value = get_value(eq, path)
         found = value.value if value is not None and value.known else None
         is_default = bool(value and value.sources and value.sources[0].method == "default")
+        if expected is None:
+            correct = found is None or is_default
+            missing, spurious = False, not correct
+        else:
+            missing = found is None or is_default
+            correct = not missing and _matches(found, expected)
+            spurious = False
         rows.append(
             {
                 "path": path,
                 "expected": expected,
                 "found": found,
                 "confidence": value.confidence if value is not None else 0.0,
-                "correct": found is not None and _matches(found, expected),
-                "missing": found is None or is_default,
+                "correct": correct,
+                "missing": missing,
+                "spurious": spurious,
                 "method": value.sources[0].method if value and value.sources else None,
             }
         )
     return rows
 
 
+def _group(path: str) -> str:
+    return path.split(".")[0]
+
+
+def by_group(rows: list[dict]) -> dict[str, float]:
+    out = {}
+    for group in sorted({_group(r["path"]) for r in rows}):
+        members = [r for r in rows if _group(r["path"]) == group]
+        out[group] = round(sum(r["correct"] for r in members) / len(members), 3)
+    return out
+
+
+def score_nozzle_set(eq: Equipment, truth: dict) -> dict | None:
+    """Precision / recall of the nozzle marks, only when the truth lists every nozzle."""
+    if str(truth.get("_meta", {}).get("nozzles_complete", "")).lower() not in ("yes", "true"):
+        return None
+    expected = {p.split(".")[1] for p, v in truth.items() if p.startswith("nozzles.") and v}
+    found = {n.mark for n in eq.nozzles}
+    hits = expected & found
+    return {
+        "precision": round(len(hits) / len(found), 3) if found else None,
+        "recall": round(len(hits) / len(expected), 3) if expected else None,
+        "missed": sorted(expected - found),
+        "spurious": sorted(found - expected),
+    }
+
+
+def _extracted(row: dict) -> bool:
+    """A value we output from a document: what confidence is about."""
+    return not row["missing"] and row["found"] is not None and row["method"] != "default"
+
+
 def by_method(rows: list[dict]) -> dict[str, dict]:
     """Accuracy vs mean confidence per extraction method: what BASE_SCORE should be tuned to."""
     out = {}
-    for method in sorted({r["method"] for r in rows if not r["missing"]}):
-        members = [r for r in rows if r["method"] == method and not r["missing"]]
+    extracted = [r for r in rows if _extracted(r)]
+    for method in sorted({r["method"] for r in extracted}):
+        members = [r for r in extracted if r["method"] == method]
         out[method] = {
             "n": len(members),
             "accuracy": round(sum(r["correct"] for r in members) / len(members), 3),
@@ -65,7 +110,7 @@ def by_method(rows: list[dict]) -> dict[str, dict]:
 
 def calibration(rows: list[dict]) -> dict:
     """Reliability bins, Brier score and expected calibration error over extracted fields."""
-    scored = [r for r in rows if not r["missing"]]
+    scored = [r for r in rows if _extracted(r)]
     if not scored:
         return {"bins": [], "brier": None, "ece": None}
     bins = []
@@ -126,6 +171,7 @@ def true_changes(old: dict, new: dict) -> set[str]:
 
 
 def score_delta(delta: Delta, old: dict, new: dict) -> dict:
+    old, new = ({k: v for k, v in t.items() if not k.startswith("_")} for t in (old, new))
     expected = true_changes(old, new)
     found = {c.path for c in delta.changes}
     hits = expected & found
@@ -145,18 +191,30 @@ def evaluate_tag(tag: str, docs, out_root: Path) -> dict:
         truth_file, out_dir = truth_dir / f"truth_{rev}.json", out_root / tag / rev
         if not truth_file.exists() or not (out_dir / EQUIPMENT_FILE).exists():
             continue
-        truths[rev] = json.loads(truth_file.read_text())
-        rows = score_attributes(load_equipment(out_dir), truths[rev])
+        truths[rev] = json.loads(truth_file.read_text(encoding="utf-8"))
+        eq = load_equipment(out_dir)
+        rows = score_attributes(eq, truths[rev])
+        if not rows:
+            continue
         entry = {
+            "labelled_by": truths[rev].get("_meta", {}).get("labelled_by"),
+            "fields": len(rows),
             "accuracy": round(sum(r["correct"] for r in rows) / len(rows), 3),
             "coverage": round(sum(not r["missing"] for r in rows) / len(rows), 3),
+            "spurious": sum(r["spurious"] for r in rows),
+            "by_group": by_group(rows),
+            "nozzle_set": score_nozzle_set(eq, truths[rev]),
             "calibration": calibration(rows),
             "by_method": by_method(rows),
             "wrong": [r for r in rows if not r["correct"] and not r["missing"]],
             "missing": [r["path"] for r in rows if r["missing"]],
+            "rows": rows,
         }
-        if docs.reference_ifc and rev == docs.revisions[-1]:
-            entry["geometry"] = score_geometry(out_dir / IFC_FILE, docs.reference_ifc)
+        if docs.reference_ifc and rev == docs.revisions[-1] and (out_dir / IFC_FILE).exists():
+            try:
+                entry["geometry"] = score_geometry(out_dir / IFC_FILE, docs.reference_ifc)
+            except ValueError as err:  # a reference element without geometry
+                entry["geometry"] = {"error": str(err)}
         result["revisions"][rev] = entry
     revs = [r for r in docs.revisions if r in truths]
     for old_rev, new_rev in zip(revs, revs[1:], strict=False):
