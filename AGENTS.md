@@ -226,6 +226,10 @@ uv add <package>                                   # add a dependency (only when
    abstractions.
 5. **Before every commit:** `uv run ruff check .` passes and you have run what you changed. We do
    not write automated tests; `eval/` scores the output against the reference instead.
+   **Changes in `ga2model/ingest/` or `ga2model/extract/`:** run `uv run python -m eval.check`
+   (real TR drawings vs the hand-read answers in `data/tr_truth/`, ~30 s, no model, no cost)
+   and paste its "Changes since the baseline" section in the PR to main. Any **BROKEN** line
+   must be explained or fixed. Report with an evidence crop per value: `outputs/check/check.md`.
 6. New dependencies: say so in the commit / PR. Prefer light packages.
 7. No secrets, `.env`, API keys, dataset files, generated outputs or model weights in git.
 8. **Feature freeze: Fri 27 Nov, 08:00.** After that only `fix:` for the demo; `main` must always
