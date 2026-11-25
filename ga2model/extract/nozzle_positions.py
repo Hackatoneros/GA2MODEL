@@ -30,6 +30,12 @@ FIT_TOL_ABS_MM = 30.0
 ON_LINE_BONUS = 0.08
 OFF_LINE_PENALTY = -0.3
 CALLOUT_REACH = 4.0  # a callout names the nearest mark within this many text heights
+# Nozzle bubbles stack the mark over the size (a hexagon with `M2` above `24"`): the mark's
+# centre sits about 0.6 text heights above the callout's line, so half a height is too tight.
+BUBBLE_ROW_TOL = 0.75
+# Other drawings put the bubbles on top of the callout (`L3 L7 L5` above `EL.+ 1100`): marks in
+# this band above the callout's line, over its width, all share that elevation.
+ABOVE_BAND = (0.75, 1.5)  # text heights above the callout
 
 PLAIN_NUMBER = re.compile(r"\d[\d.,]*")
 # `EL.+ 2879` / `EL.- 410`, or `+30700 TO T.L.` / `-1400 A LA T.L.`
@@ -126,21 +132,30 @@ def _callout_value(text: str) -> float | None:
     return -value if sign == "-" else value
 
 
-def _callout_mark(phrase: list[Token], marks: list[tuple[str, Token]]) -> str | None:
-    """The mark a callout names: one inside the callout itself, else the nearest one on the
-    same text line within CALLOUT_REACH heights of either end of the callout."""
+def _callout_marks(phrase: list[Token], marks: list[tuple[str, Token]]) -> list[str]:
+    """The marks a callout names: one inside the callout itself; else the nearest one on the
+    same text line (or in the bubble beside it) within CALLOUT_REACH heights of either end;
+    else every mark in the bubbles stacked just above the callout."""
     inside = [mark for mark, m in marks if m in phrase]
     if inside:
-        return inside[0]
+        return inside[:1]
     height = max(t.height for t in phrase)
     x0, x1, cy = phrase[0].bbox[0], phrase[-1].bbox[2], phrase[0].cy
-    near = [
+    beside = [
         (min(abs(m.bbox[2] - x0), abs(m.bbox[0] - x1)), mark)
         for mark, m in marks
-        if abs(m.cy - cy) <= height / 2
+        if abs(m.cy - cy) <= BUBBLE_ROW_TOL * height
     ]
-    near = [n for n in near if n[0] <= CALLOUT_REACH * height]
-    return min(near)[1] if near else None
+    beside = [b for b in beside if b[0] <= CALLOUT_REACH * height]
+    if beside:
+        return [min(beside)[1]]
+    low, high = ABOVE_BAND
+    above = [
+        (m.cx, mark)
+        for mark, m in marks
+        if low * height <= cy - m.cy <= high * height and x0 - height <= m.cx <= x1 + height
+    ]
+    return [mark for _, mark in sorted(above)]
 
 
 def _callout_candidates(page: Page, marks: list[tuple[str, Token]]) -> list[Candidate]:
@@ -151,9 +166,6 @@ def _callout_candidates(page: Page, marks: list[tuple[str, Token]]) -> list[Cand
             value = _callout_value(normalize(raw))
             if value is None:
                 continue
-            mark = _callout_mark(phrase, marks)
-            if mark is None:
-                continue
             anchor = phrase[0]
             source = Source(
                 document=page.document,
@@ -162,7 +174,8 @@ def _callout_candidates(page: Page, marks: list[tuple[str, Token]]) -> list[Cand
                 raw_text=raw,
                 method="pdf_text",
             )
-            found.append(Candidate(f"nozzles.{mark}.elevation", value, "mm", source, "label"))
+            for mark in _callout_marks(phrase, marks):
+                found.append(Candidate(f"nozzles.{mark}.elevation", value, "mm", source, "label"))
     return found
 
 
