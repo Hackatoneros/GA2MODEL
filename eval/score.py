@@ -15,47 +15,109 @@ import statistics
 from pathlib import Path
 
 from eval.reference import summarize
-from ga2model.config import AGREE_ABS_MM, AGREE_REL, DATA_DIR, OUTPUTS_DIR
+from eval.sets import truth_dir
+from ga2model.config import DATA_DIR, OUTPUTS_DIR
 from ga2model.extract.units import normalize
 from ga2model.ingest import discover
 from ga2model.pipeline import EQUIPMENT_FILE, IFC_FILE, load_equipment
 from ga2model.schema import Delta, Equipment, get_value
 
 CALIBRATION_BINS = 5
+# Numeric match: within 1 unit or 0.2 %, whichever is smaller, never below 0.01.
+SCORE_TOL_ABS = 1.0
+SCORE_TOL_REL = 0.002
+SCORE_TOL_FLOOR = 0.01
 REPORT_DIR = OUTPUTS_DIR / "eval"
 
 
 def _matches(found, expected) -> bool:
+    """A list in the truth means the documents state several valid values (e.g. a different
+    thickness per shell course, or weights that differ between the HDM and the GA)."""
+    if isinstance(expected, list):
+        if isinstance(found, list):
+            return len(found) == len(expected) and all(map(_matches, found, expected))
+        return any(_matches(found, option) for option in expected)
     if isinstance(expected, int | float) and isinstance(found, int | float):
-        return abs(found - expected) <= max(AGREE_ABS_MM, AGREE_REL * abs(expected))
+        return abs(found - expected) <= tolerance(expected)
     return normalize(str(found)) == normalize(str(expected))
 
 
+def tolerance(expected: float) -> float:
+    """Scoring is stricter than the extraction agreement (AGREE_*): a relative tolerance on a
+    13 m elevation would hide a 50 mm nozzle move, and 1 unit would accept 5 for 4.9 barg."""
+    return max(SCORE_TOL_FLOOR, min(SCORE_TOL_ABS, SCORE_TOL_REL * abs(expected)))
+
+
 def score_attributes(eq: Equipment, truth: dict) -> list[dict]:
+    """One row per truth field. A `null` truth means "not in the documents": staying empty (or
+    on a default) is correct there, and a value read from a document is spurious."""
     rows = []
     for path, expected in truth.items():
+        if path.startswith("_"):
+            continue
         value = get_value(eq, path)
         found = value.value if value is not None and value.known else None
         is_default = bool(value and value.sources and value.sources[0].method == "default")
+        if expected is None:
+            correct = found is None or is_default
+            missing, spurious = False, not correct
+        else:
+            missing = found is None or is_default
+            correct = not missing and _matches(found, expected)
+            spurious = False
         rows.append(
             {
                 "path": path,
                 "expected": expected,
                 "found": found,
                 "confidence": value.confidence if value is not None else 0.0,
-                "correct": found is not None and _matches(found, expected),
-                "missing": found is None or is_default,
+                "correct": correct,
+                "missing": missing,
+                "spurious": spurious,
                 "method": value.sources[0].method if value and value.sources else None,
             }
         )
     return rows
 
 
+def _group(path: str) -> str:
+    return path.split(".")[0]
+
+
+def by_group(rows: list[dict]) -> dict[str, float]:
+    out = {}
+    for group in sorted({_group(r["path"]) for r in rows}):
+        members = [r for r in rows if _group(r["path"]) == group]
+        out[group] = round(sum(r["correct"] for r in members) / len(members), 3)
+    return out
+
+
+def score_nozzle_set(eq: Equipment, truth: dict) -> dict | None:
+    """Precision / recall of the nozzle marks, only when the truth lists every nozzle."""
+    if str(truth.get("_meta", {}).get("nozzles_complete", "")).lower() not in ("yes", "true"):
+        return None
+    expected = {p.split(".")[1] for p, v in truth.items() if p.startswith("nozzles.") and v}
+    found = {n.mark for n in eq.nozzles}
+    hits = expected & found
+    return {
+        "precision": round(len(hits) / len(found), 3) if found else None,
+        "recall": round(len(hits) / len(expected), 3) if expected else None,
+        "missed": sorted(expected - found),
+        "spurious": sorted(found - expected),
+    }
+
+
+def _extracted(row: dict) -> bool:
+    """A value we output from a document: what confidence is about."""
+    return not row["missing"] and row["found"] is not None and row["method"] != "default"
+
+
 def by_method(rows: list[dict]) -> dict[str, dict]:
     """Accuracy vs mean confidence per extraction method: what BASE_SCORE should be tuned to."""
     out = {}
-    for method in sorted({r["method"] for r in rows if not r["missing"]}):
-        members = [r for r in rows if r["method"] == method and not r["missing"]]
+    extracted = [r for r in rows if _extracted(r)]
+    for method in sorted({r["method"] for r in extracted}):
+        members = [r for r in extracted if r["method"] == method]
         out[method] = {
             "n": len(members),
             "accuracy": round(sum(r["correct"] for r in members) / len(members), 3),
@@ -66,7 +128,7 @@ def by_method(rows: list[dict]) -> dict[str, dict]:
 
 def calibration(rows: list[dict]) -> dict:
     """Reliability bins, Brier score and expected calibration error over extracted fields."""
-    scored = [r for r in rows if not r["missing"]]
+    scored = [r for r in rows if _extracted(r)]
     if not scored:
         return {"bins": [], "brier": None, "ece": None}
     bins = []
@@ -158,6 +220,7 @@ def true_changes(old: dict, new: dict) -> set[str]:
 
 
 def score_delta(delta: Delta, old: dict, new: dict) -> dict:
+    old, new = ({k: v for k, v in t.items() if not k.startswith("_")} for t in (old, new))
     expected = true_changes(old, new)
     found = {c.path for c in delta.changes}
     hits = expected & found
@@ -170,25 +233,37 @@ def score_delta(delta: Delta, old: dict, new: dict) -> dict:
 
 
 def evaluate_tag(tag: str, docs, out_root: Path) -> dict:
-    truth_dir = next(iter(docs.ga.values())).parent / "truth"
+    folder = truth_dir(docs)
     result: dict = {"tag": tag, "revisions": {}}
     truths = {}
     for rev in docs.revisions:
-        truth_file, out_dir = truth_dir / f"truth_{rev}.json", out_root / tag / rev
+        truth_file, out_dir = folder / f"truth_{rev}.json", out_root / tag / rev
         if not truth_file.exists() or not (out_dir / EQUIPMENT_FILE).exists():
             continue
-        truths[rev] = json.loads(truth_file.read_text())
-        rows = score_attributes(load_equipment(out_dir), truths[rev])
+        truths[rev] = json.loads(truth_file.read_text(encoding="utf-8"))
+        eq = load_equipment(out_dir)
+        rows = score_attributes(eq, truths[rev])
+        if not rows:
+            continue
         entry = {
+            "labelled_by": truths[rev].get("_meta", {}).get("labelled_by"),
+            "fields": len(rows),
             "accuracy": round(sum(r["correct"] for r in rows) / len(rows), 3),
             "coverage": round(sum(not r["missing"] for r in rows) / len(rows), 3),
+            "spurious": sum(r["spurious"] for r in rows),
+            "by_group": by_group(rows),
+            "nozzle_set": score_nozzle_set(eq, truths[rev]),
             "calibration": calibration(rows),
             "by_method": by_method(rows),
             "wrong": [r for r in rows if not r["correct"] and not r["missing"]],
             "missing": [r["path"] for r in rows if r["missing"]],
+            "rows": rows,
         }
-        if docs.reference_ifc and rev == docs.revisions[-1]:
-            entry["geometry"] = score_geometry(out_dir / IFC_FILE, docs.reference_ifc)
+        if docs.reference_ifc and rev == docs.revisions[-1] and (out_dir / IFC_FILE).exists():
+            try:
+                entry["geometry"] = score_geometry(out_dir / IFC_FILE, docs.reference_ifc)
+            except ValueError as err:  # a reference element without geometry
+                entry["geometry"] = {"error": str(err)}
         result["revisions"][rev] = entry
     if docs.reference_ifc and docs.revisions:
         last_rev, last_dir = docs.revisions[-1], out_root / tag / docs.revisions[-1]
