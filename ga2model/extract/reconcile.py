@@ -22,6 +22,7 @@ from ga2model.schema import (
     Value,
     find_head,
     get_value,
+    iter_values,
     set_value,
 )
 
@@ -130,6 +131,63 @@ def resolve(path: str, cands: list[Candidate]) -> tuple[Value, Finding | None]:
         checks=checks,
     )
     return value, finding
+
+
+def explain(path: str, cands: list[Candidate]) -> list[dict]:
+    """The clusters `resolve` weighed for `path`, winner first, with why each other one lost."""
+    clusters = sorted(_clusters(cands), key=lambda cl: (_preferred(path, cl), _strength(cl)))
+    clusters.reverse()
+    best = clusters[0]
+    out = []
+    for i, cluster in enumerate(clusters):
+        reason = "kept"
+        if i:
+            beaten_by_doc = _preferred(path, best) and not _preferred(path, cluster)
+            reason = "non-preferred document" if beaten_by_doc else "weaker agreement"
+        out.append(
+            {
+                "value": cluster[0].value,
+                "unit": cluster[0].unit,
+                "strength": round(_strength(cluster), 3),
+                "reason": reason,
+                "readings": [
+                    {
+                        "document": c.source.document,
+                        "page": c.source.page,
+                        "origin": c.origin,
+                        "score": round(c.score, 3),
+                        "raw_text": c.source.raw_text,
+                    }
+                    for c in cluster
+                ],
+            }
+        )
+    return out
+
+
+def trace(eq: Equipment, candidates: list[Candidate]) -> list[dict]:
+    """One record per field: final value, and the candidates behind it or what filled it."""
+    by_path: dict[str, list[Candidate]] = defaultdict(list)
+    for cand in candidates:
+        by_path[cand.path].append(cand)
+    records = []
+    for path, value in iter_values(eq):
+        if not value.known and path not in by_path:
+            continue
+        first = value.sources[0] if value.sources else None
+        records.append(
+            {
+                "path": path,
+                "value": value.value,
+                "unit": value.unit,
+                "confidence": value.confidence,
+                "method": first.method if first else None,
+                "checks": value.checks,
+                "filled_by": first.raw_text if first and path not in by_path else None,
+                "clusters": explain(path, by_path[path]) if path in by_path else [],
+            }
+        )
+    return records
 
 
 def _derived(value: float | str | None, unit: str | None, inputs: list[Value], note: str) -> Value:
