@@ -53,6 +53,21 @@ Also in Settings → General → Pull Requests: allow **merge commits**, set the
 commit message to **"Pull request title"**, and leave "Automatically delete head branches" **off**
 (personal branches are reused).
 
+## Run it
+Everything runs locally and offline by default: rules on the PDF text layer and vector lines, no API
+keys. A local vision model (Ollama) is an optional extra reader for what the rules miss.
+
+```bash
+uv run python -m eval.synthetic                               # synthetic sample in data/SYNTH-V101 (until the TR data is in data/)
+uv run python -m ga2model.pipeline --tag SYNTH-V101           # rev1 + rev2 -> outputs/SYNTH-V101/ (JSON, IFC, delta)
+uv run python -m ga2model.pipeline --all                      # every TAG found in data/
+uv run python -m eval.score                                   # outputs/eval/report.md (accuracy, calibration, geometry, delta)
+uv run uvicorn viewer.app:app --port 8000                     # viewer + review queue at http://localhost:8000
+```
+
+Optional local model (GPU): install [Ollama](https://ollama.com), `ollama serve`, `ollama pull qwen2.5vl:7b`,
+then add `--reader rules+local` to the pipeline. Model and URL: `GA2MODEL_VLM`, `OLLAMA_URL`.
+
 ## Layout
-No application code yet. Planned layout (folders are created when needed): see
-[AGENTS.md](AGENTS.md#project).
+See [AGENTS.md](AGENTS.md#project). `ga2model/` (schema, ingest, extract, geometry, ifc, delta,
+pipeline), `viewer/`, `eval/`.
