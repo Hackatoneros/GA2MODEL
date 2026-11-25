@@ -31,15 +31,16 @@ PROJECT_OWNER = "Hackatoneros"
 PROJECT_NUMBER = 1
 BOARD_URL = f"https://github.com/orgs/{PROJECT_OWNER}/projects/{PROJECT_NUMBER}"
 REPO = "Hackatoneros/IndesiaHack"
+CHECKIN_ISSUE = "4"  # pinned "team check-in" issue, assigned to the whole team
 
 STATUSES = ("Backlog", "Ready", "In progress", "Blocked", "Done")
 STATUS_ALIASES = {"todo": "Ready", "doing": "In progress", "progress": "In progress"}
 AGENT_SIGNATURE = "🤖 **{login}'s agent:**"
 GH_TIMEOUT_S = 20
 GH_RETRIES = 4
-TRANSIENT_ERRORS = ("unknown owner type", "error connecting to api.github.com")
+TRANSIENT_ERRORS = ("unknown owner type", "error connecting")
 FIRST_RUN_LOOKBACK = timedelta(hours=24)
-HOOK_MIN_GAP_S = 90
+HOOK_MIN_GAP_S = 300  # prompt hook checks the inbox at most every 5 min
 SNIPPET_LEN = 280
 REQUIRED_SCOPES = ("project", "read:org")
 AREAS = (
@@ -51,9 +52,12 @@ AREAS = (
 def run_gh(*args: str) -> subprocess.CompletedProcess:
     # gh fails at random on org projects ("unknown owner type") and on flaky wifi: retry those.
     for attempt in range(GH_RETRIES):
-        result = subprocess.run(
-            ["gh", *args], capture_output=True, text=True, timeout=GH_TIMEOUT_S, check=False
-        )
+        try:
+            result = subprocess.run(
+                ["gh", *args], capture_output=True, text=True, timeout=GH_TIMEOUT_S, check=False
+            )
+        except subprocess.TimeoutExpired:
+            result = subprocess.CompletedProcess(args, 1, "", "error connecting: gh timed out")
         if result.returncode == 0 or not any(e in result.stderr for e in TRANSIENT_ERRORS):
             return result
         time.sleep(attempt + 1)
@@ -290,7 +294,12 @@ def cmd_check(args: argparse.Namespace) -> None:
         print("Board check FAILED: fix the ✗ above (ask your human if it needs a login).")
         sys.exit(1)
     if args.write:
-        save_state({**load_state(), "checked": datetime.now(UTC).isoformat()})
+        state = load_state()
+        if not state.get("checked_in"):
+            # Everyone is assigned to the check-in issue, so this reaches every other inbox.
+            url = comment(CHECKIN_ISSUE, f"check-in: board check passed for {my_login()}, ready")
+            print(f"✓ team check-in posted ({url})")
+        save_state({**state, "checked": datetime.now(UTC).isoformat(), "checked_in": True})
     print(f"Board check OK{' (full round trip)' if args.write else ''}: {BOARD_URL}")
 
 
@@ -411,12 +420,16 @@ def cmd_hook(args: argparse.Namespace) -> None:
                 "`uv run python scripts/board.py check --write` and show your human the result."
             )
     try:
-        last = load_state().get("last_check")
+        state = load_state()
+        last = state.get("last_hook") or state.get("last_check")
         recent = last and datetime.now(UTC) - datetime.fromisoformat(last) < timedelta(
             seconds=HOOK_MIN_GAP_S
         )
         if args.event == "prompt" and recent:
             return
+        # Saved before calling GitHub: if slow wifi gets the hook killed, the next prompts skip
+        # the check for 5 min instead of waiting again.
+        save_state({**state, "last_hook": datetime.now(UTC).isoformat()})
         news = check_inbox()
     except (Exception, SystemExit):
         return
@@ -424,8 +437,8 @@ def cmd_hook(args: argparse.Namespace) -> None:
         parts.append(format_news(news))
     if args.event == "session":
         parts.append(
-            f"Team board: {BOARD_URL} (see AGENTS.md > Task board). To hear about mentions "
-            "while idle, run `uv run python scripts/board.py watch` as a background command."
+            f"Team board: {BOARD_URL} (see AGENTS.md > Task board). Optional: to hear about "
+            "mentions while idle, run `uv run python scripts/board.py watch` in the background."
         )
     emit(args.event, parts)
 
