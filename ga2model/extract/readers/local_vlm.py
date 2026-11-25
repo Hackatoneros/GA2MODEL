@@ -14,6 +14,8 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
+import time
 import urllib.error
 import urllib.request
 
@@ -38,12 +40,27 @@ from ga2model.schema import BBox, Equipment, Source, get_value
 
 PROMPT_VERSION = "v1"
 HTTP_BAD_REQUEST = 400
+# Event wifi and busy endpoints drop requests: retry those, never a request the server refused.
+RETRIES = 4
+RETRY_STATUS = {429, 500, 502, 503, 504}
 TIMEOUT_S = 900
 MAX_ANSWER_TOKENS = 4096  # reasoning models spend part of it before answering
 MAX_NOZZLES = 40
 MAX_TILE_DPI = 200
 EMPTY_ANSWER: dict = {"fields": [], "nozzles": []}
 NUMBER_MATCH_TOL = 0.5
+# A number on a drawing only means something next to the word that names it. A matching number
+# with none of its field's markers around it (or right after an elevation mark) can be any other
+# number on the sheet: such readings stay ungrounded and go to review.
+CONTEXT_HEIGHTS = 4.0  # markers this many text heights around the value count
+ROW_TOL_HEIGHTS = 0.6  # tokens on the same text line (a schedule row) count at any distance
+FIELD_MARKERS = {
+    "shell.inner_diameter": ("I.D", "ID", "D.I", "DI", "Ø", "DIAM", "INT", "INSIDE", "INTERIOR"),
+    "shell.tangent_length": ("T.L", "TL", "T/T", "TANGENT", "T.T.L", "B.T.L"),
+    "shell.thickness": ("THK", "THICK", "ESP", "ESPESOR"),
+    "support.height": ("SKIRT", "FALDON", "LEG", "LEGS", "PATA", "PATAS", "BASE", "B.L"),
+}
+ELEVATION_MARKS = ("EL", "ELEV", "COTA", "+")
 SPEC_BY_PATH = {spec.path: spec for spec in reversed(FIELDS)}
 FIELD_HINTS = {
     "shell.inner_diameter": "inside diameter of the shell (ID, Ø)",
@@ -65,6 +82,22 @@ FIELD_HINTS = {
 NOZZLE_KEYS = ("size", "rating", "facing", "service", "elevation", "orientation", "projection")
 
 
+def _open(request: urllib.request.Request, timeout: float) -> dict:
+    """urlopen + JSON with retries (1, 2, 4 s) on dropped connections and busy servers."""
+    for attempt in range(RETRIES):
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as resp:
+                return json.load(resp)
+        except urllib.error.HTTPError as err:
+            if err.code not in RETRY_STATUS or attempt == RETRIES - 1:
+                raise
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            if attempt == RETRIES - 1:
+                raise
+        time.sleep(2**attempt)
+    raise AssertionError("unreachable")
+
+
 def _headers() -> dict[str, str]:
     headers = {"Content-Type": "application/json"}
     if VLM_KEY:
@@ -77,8 +110,7 @@ def served_model() -> str | None:
     Servers without a model list (Databricks serving endpoints) are taken at VLM_MODEL's word."""
     request = urllib.request.Request(f"{VLM_URL}/models", headers=_headers())
     try:
-        with urllib.request.urlopen(request, timeout=10) as resp:
-            models = [m["id"] for m in json.load(resp).get("data", [])]
+        models = [m["id"] for m in _open(request, timeout=10).get("data", [])]
     except urllib.error.HTTPError:
         return VLM_MODEL or None
     except (urllib.error.URLError, OSError, ValueError):
@@ -164,8 +196,7 @@ def _post(payload: dict) -> dict:
     request = urllib.request.Request(
         f"{VLM_URL}/chat/completions", data=json.dumps(payload).encode(), headers=_headers()
     )
-    with urllib.request.urlopen(request, timeout=TIMEOUT_S) as resp:
-        return json.load(resp)["choices"][0]
+    return _open(request, timeout=TIMEOUT_S)["choices"][0]
 
 
 def _plain(payload: dict, schema: dict) -> dict:
@@ -247,20 +278,75 @@ def _located(page: Page, chunk: list[Token]) -> Source:
     )
 
 
-def _ground(page: Page, tile: BBox, text: str, value: float | str) -> tuple[Source, bool]:
-    """Locate the model's text among the page tokens: exact phrase first, then a token holding
-    the same number. Ungrounded readings keep the tile as a coarse region and a low score."""
-    wanted = normalize(text)
+def _markers(path: str) -> tuple[str, ...]:
+    """Words that must be near a number read for `path`: the nozzle mark, the field's own
+    markers, or its vocabulary labels."""
+    if path.startswith("nozzles."):
+        return (path.split(".")[1],)
+    spec = SPEC_BY_PATH.get(path)
+    return FIELD_MARKERS.get(path, ()) + (spec.labels if spec else ())
+
+
+def _says(text: str, marker: str) -> bool:
+    if not marker[0].isalnum():  # a symbol (Ø, +): anywhere
+        return marker in text
+    return re.search(rf"(?<![A-Z0-9]){re.escape(marker)}(?![A-Z0-9])", text) is not None
+
+
+def _in(token: Token, box: BBox) -> bool:
+    return box[0] <= token.cx <= box[2] and box[1] <= token.cy <= box[3]
+
+
+def _context_ok(page: Page, span: list[Token], path: str) -> bool:
+    """The span has one of its field's markers around it and is not an elevation reading."""
+    first, height = span[0], max(t.height for t in span)
+    reach = CONTEXT_HEIGHTS * height
+    near = [
+        t
+        for t in page.tokens
+        if abs(t.cy - first.cy) < ROW_TOL_HEIGHTS * height
+        or (abs(t.cx - first.cx) <= reach and abs(t.cy - first.cy) <= reach)
+    ]
+    before = [
+        t
+        for t in near
+        if abs(t.cy - first.cy) < ROW_TOL_HEIGHTS * height
+        and 0 <= first.bbox[0] - t.bbox[2] < 2 * height
+    ]
+    own = normalize(text_of(span))
+    elevation = any(_says(normalize(t.text), m) for t in [*before, *span] for m in ELEVATION_MARKS)
+    if elevation and not path.startswith("nozzles."):  # a nozzle elevation is meant to be one
+        return False
+    context = " ".join(normalize(t.text) for t in near) + " " + own
+    return any(_says(context, normalize(m)) for m in _markers(path))
+
+
+def _spans(page: Page, text: str, value: float | str) -> list[list[Token]]:
+    """Every place the reading could come from: the exact phrase, then tokens with the number."""
+    wanted, found = normalize(text), []
     for row in rows(page.tokens):
         for phrase in phrases(row):
             for start in range(len(phrase)):
                 for end in range(start + 1, len(phrase) + 1):
                     if normalize(text_of(phrase[start:end])) == wanted:
-                        return _located(page, phrase[start:end]), True
+                        found.append(phrase[start:end])
     if isinstance(value, int | float):
         for token in page.tokens:
             if any(abs(n - value) < NUMBER_MATCH_TOL for n in numbers(normalize(token.text))):
-                return _located(page, [token]), True
+                found.append([token])
+    return found
+
+
+def _ground(
+    page: Page, tile: BBox, text: str, value: float | str, path: str
+) -> tuple[Source, bool]:
+    """Locate the model's reading among the page tokens, inside the tile the model saw. Numbers
+    also need their field's marker around them; text values (materials, codes) are specific
+    enough on their own. Ungrounded readings keep the tile as a coarse region and a low score."""
+    numeric = isinstance(value, int | float)
+    for span in _spans(page, text, value):
+        if all(_in(t, tile) for t in span) and (not numeric or _context_ok(page, span, path)):
+            return _located(page, span), True
     source = Source(
         document=page.document, page=page.number, bbox=tile, raw_text=text, method="model"
     )
@@ -268,7 +354,7 @@ def _ground(page: Page, tile: BBox, text: str, value: float | str) -> tuple[Sour
 
 
 def _candidate(path: str, value, unit, page: Page, tile: BBox, text: str) -> Candidate:
-    source, grounded = _ground(page, tile, text, value)
+    source, grounded = _ground(page, tile, text, value, path)
     origin = "model_grounded" if grounded else "model_ungrounded"
     return Candidate(path, value, unit, source, origin)
 
