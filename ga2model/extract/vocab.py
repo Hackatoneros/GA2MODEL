@@ -132,7 +132,8 @@ def keyword_match(text: str, table: dict[str, tuple[str, ...]]) -> str | None:
 
 
 def clean_mark(text: str) -> str:
-    return text.replace("-", "")
+    """One spelling per nozzle across documents: `N-1`, `N01` and `N1` are all `N1`."""
+    return re.sub(r"(?<=[A-Z])0+(?=\d)", "", text.replace("-", ""))
 
 
 def marks_of(text: str) -> list[str]:
