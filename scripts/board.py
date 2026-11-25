@@ -2,6 +2,7 @@
 
 Usage:
     uv run python scripts/board.py setup                   # check gh login, scopes and board access
+    uv run python scripts/board.py check [--write]         # self-test; --write: full round trip
     uv run python scripts/board.py new "title" --to LOGIN [--to LOGIN] [--area extract]
                                          [--files "a.py, b/"] [--done "criteria"] [--body TEXT]
     uv run python scripts/board.py move <issue> <status>   # backlog ready doing blocked done
@@ -41,6 +42,10 @@ FIRST_RUN_LOOKBACK = timedelta(hours=24)
 HOOK_MIN_GAP_S = 90
 SNIPPET_LEN = 280
 REQUIRED_SCOPES = ("project", "read:org")
+AREAS = (
+    "schema", "ingest", "extract", "geometry", "ifc",
+    "delta", "pipeline", "viewer", "eval", "docs",
+)  # fmt: skip
 
 
 def run_gh(*args: str) -> subprocess.CompletedProcess:
@@ -135,39 +140,71 @@ def set_status(issue_url: str, status: str) -> None:
     )  # fmt: skip
 
 
-def cmd_new(args: argparse.Namespace) -> None:
+def create_task(
+    title: str,
+    to: list[str],
+    area: str | None = None,
+    files: str | None = None,
+    done: str | None = None,
+    body: str | None = None,
+    status: str = "Ready",
+) -> str:
+    """Open an issue, assign + tag `to`, put it on the board; returns the issue URL."""
     login = my_login()
-    mentions = " ".join(f"@{who.lstrip('@')}" for who in args.to)
-    sections = [args.body or "", f"**For:** {mentions}" if mentions else ""]
-    if args.files:
-        sections.append(f"**Files:** {args.files}")
-    if args.done:
-        sections.append(f"**Done when:** {args.done}")
+    mentions = " ".join(f"@{who.lstrip('@')}" for who in to)
+    sections = [body or "", f"**For:** {mentions}" if mentions else ""]
+    if files:
+        sections.append(f"**Files:** {files}")
+    if done:
+        sections.append(f"**Done when:** {done}")
     sections.append(f"_{AGENT_SIGNATURE.format(login=login)} opened via scripts/board.py_")
-    cmd = ["issue", "create", "--repo", REPO, "--title", args.title]
+    cmd = ["issue", "create", "--repo", REPO, "--title", title]
     cmd += ["--body", "\n\n".join(s for s in sections if s)]
-    for who in args.to:
+    for who in to:
         cmd += ["--assignee", who.lstrip("@")]
-    if args.area:
-        cmd += ["--label", f"area: {args.area}"]
-    if any(who.lstrip("@") != login for who in args.to):
+    if area:
+        cmd += ["--label", f"area: {area}"]
+    if any(who.lstrip("@") != login for who in to):
         cmd += ["--label", "request"]
     url = gh(*cmd).strip()
-    set_status(url, resolve_status(args.status))
+    set_status(url, resolve_status(status))
+    return url
+
+
+def move_task(number: str, status_name: str) -> str:
+    """Set the board column, keeping the issue's open/closed state and assignee in line."""
+    status = resolve_status(status_name)
+    issue = gh_json("issue", "view", number, "--repo", REPO, "--json", "url,state,assignees")
+    set_status(issue["url"], status)
+    if status == "In progress" and not issue["assignees"]:
+        gh("issue", "edit", number, "--repo", REPO, "--add-assignee", "@me")
+    if status == "Done" and issue["state"] == "OPEN":
+        gh("issue", "close", number, "--repo", REPO)
+    if status != "Done" and issue["state"] == "CLOSED":
+        gh("issue", "reopen", number, "--repo", REPO)
+    return status
+
+
+def comment(number: str, text: str) -> str:
+    body = f"{AGENT_SIGNATURE.format(login=my_login())} {text}"
+    return gh("issue", "comment", number, "--repo", REPO, "--body", body).strip()
+
+
+def board_status(number: str) -> str | None:
+    data = gh_json("project", "item-list", *project_ref(), "--format", "json", "--limit", "300")
+    for item in data["items"]:
+        if str((item.get("content") or {}).get("number")) == number:
+            return item.get("status")
+    return None
+
+
+def cmd_new(args: argparse.Namespace) -> None:
+    url = create_task(args.title, args.to, args.area, args.files, args.done, args.body, args.status)
     print(url)
 
 
 def cmd_move(args: argparse.Namespace) -> None:
-    status = resolve_status(args.status)
-    issue = gh_json("issue", "view", args.issue, "--repo", REPO, "--json", "url,state,assignees")
-    set_status(issue["url"], status)
-    if status == "In progress" and not issue["assignees"]:
-        gh("issue", "edit", args.issue, "--repo", REPO, "--add-assignee", "@me")
-    if status == "Done" and issue["state"] == "OPEN":
-        gh("issue", "close", args.issue, "--repo", REPO)
-    if status != "Done" and issue["state"] == "CLOSED":
-        gh("issue", "reopen", args.issue, "--repo", REPO)
-    print(f"#{args.issue} -> {status}")
+    print(f"#{args.issue} -> {move_task(args.issue, args.status)}")
 
 
 def cmd_list(args: argparse.Namespace) -> None:
@@ -194,8 +231,67 @@ def cmd_list(args: argparse.Namespace) -> None:
 
 
 def cmd_say(args: argparse.Namespace) -> None:
-    body = f"{AGENT_SIGNATURE.format(login=my_login())} {args.text}"
-    print(gh("issue", "comment", args.issue, "--repo", REPO, "--body", body).strip())
+    print(comment(args.issue, args.text))
+
+
+# ---------------------------------------------------------------- self-test
+
+
+def check_read() -> list[tuple[str, str | None]]:
+    """Read-only checks: (name, problem or None)."""
+    problems = setup_problems()
+    results = [("gh login, scopes and board access", problems[0] if problems else None)]
+    if problems:
+        return results
+    fields = gh_json("project", "field-list", *project_ref(), "--format", "json")["fields"]
+    status = next((f for f in fields if f["name"] == "Status"), {"options": []})
+    missing = [s for s in STATUSES if s not in {o["name"] for o in status["options"]}]
+    results.append(("board columns", f"missing on the board: {missing}" if missing else None))
+    labels = {label["name"] for label in gh_json("label", "list", "--repo", REPO, "--json", "name")}
+    wanted = ["request", *(f"area: {a}" for a in AREAS)]
+    missing = [label for label in wanted if label not in labels]
+    results.append(("labels", f"missing in the repo: {missing}" if missing else None))
+    gh_json("project", "item-list", *project_ref(), "--format", "json", "--limit", "1")
+    results.append(("read the board", None))
+    gh_json("api", f"repos/{REPO}/notifications?participating=true&per_page=1")
+    results.append(("read notifications (inbox)", None))
+    return results
+
+
+def check_write() -> list[tuple[str, str | None]]:
+    """Full round trip on a throwaway issue: create, move, comment, close."""
+    url = create_task(
+        f"board check by {my_login()}",
+        [my_login()],
+        area="docs",
+        done="board.py check --write passes",
+        body="Automatic self-test of scripts/board.py. It closes itself.",
+    )
+    number = url.rsplit("/", 1)[-1]
+    results = [("create a task", None)]
+    for name in ("doing", "blocked", "done"):
+        status = move_task(number, name)
+        seen = board_status(number)
+        results.append((f"move to {status}", None if seen == status else f"board shows {seen}"))
+    comment(number, "board check passed, closing")
+    results.append(("signed comment", None))
+    state = gh_json("issue", "view", number, "--repo", REPO, "--json", "state")["state"]
+    results.append((f"issue closed ({url})", None if state == "CLOSED" else f"state is {state}"))
+    return results
+
+
+def cmd_check(args: argparse.Namespace) -> None:
+    results = check_read()
+    if args.write and all(problem is None for _, problem in results):
+        results += check_write()
+    for name, problem in results:
+        print(f"{'✗' if problem else '✓'} {name}" + (f": {problem}" if problem else ""))
+    if any(problem for _, problem in results):
+        print("Board check FAILED: fix the ✗ above (ask your human if it needs a login).")
+        sys.exit(1)
+    if args.write:
+        save_state({**load_state(), "checked": datetime.now(UTC).isoformat()})
+    print(f"Board check OK{' (full round trip)' if args.write else ''}: {BOARD_URL}")
 
 
 # ---------------------------------------------------------------- inbox
@@ -265,7 +361,7 @@ def check_inbox() -> list[str]:
         line = describe(thread, me)
         if line:
             news.append(line)
-    save_state({"last_check": now.isoformat(), "seen": seen})
+    save_state({**state, "last_check": now.isoformat(), "seen": seen})
     return news
 
 
@@ -309,6 +405,11 @@ def cmd_hook(args: argparse.Namespace) -> None:
             )
             emit(args.event, parts)
             return
+        if not load_state().get("checked"):
+            parts.append(
+                "The task board has not been tested on this clone yet. Before any other work, run "
+                "`uv run python scripts/board.py check --write` and show your human the result."
+            )
     try:
         last = load_state().get("last_check")
         recent = last and datetime.now(UTC) - datetime.fromisoformat(last) < timedelta(
@@ -349,12 +450,16 @@ def main() -> None:
     new = sub.add_parser("new", help="create a task and put it on the board")
     new.add_argument("title")
     new.add_argument("--to", action="append", default=[], help="GitHub login to assign + tag")
-    new.add_argument("--area", help="area label, e.g. extract, ifc, delta, viewer")
+    new.add_argument("--area", choices=AREAS, help="area label")
     new.add_argument("--status", default="Ready")
     new.add_argument("--files", help="files/folders the task may touch")
     new.add_argument("--done", help="verifiable done criteria")
     new.add_argument("--body", help="description")
     new.set_defaults(func=cmd_new)
+
+    check = sub.add_parser("check", help="self-test the board from this machine")
+    check.add_argument("--write", action="store_true", help="also create, move and close an issue")
+    check.set_defaults(func=cmd_check)
 
     move = sub.add_parser("move", help="change a task's status")
     move.add_argument("issue")
