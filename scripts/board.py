@@ -38,6 +38,9 @@ STATUS_ALIASES = {"todo": "Ready", "doing": "In progress", "progress": "In progr
 AGENT_SIGNATURE = "🤖 **{login}'s agent:**"
 GH_TIMEOUT_S = 20
 GH_RETRIES = 4
+# Hooks hold the human's session or prompt: one quick try per call, never retries.
+HOOK_GH = {"timeout": 4, "retries": 1}
+gh_limits = {"timeout": GH_TIMEOUT_S, "retries": GH_RETRIES}
 TRANSIENT_ERRORS = ("unknown owner type", "error connecting")
 FIRST_RUN_LOOKBACK = timedelta(hours=24)
 HOOK_MIN_GAP_S = 300  # prompt hook checks the inbox at most every 5 min
@@ -51,10 +54,14 @@ AREAS = (
 
 def run_gh(*args: str) -> subprocess.CompletedProcess:
     # gh fails at random on org projects ("unknown owner type") and on flaky wifi: retry those.
-    for attempt in range(GH_RETRIES):
+    for attempt in range(gh_limits["retries"]):
         try:
             result = subprocess.run(
-                ["gh", *args], capture_output=True, text=True, timeout=GH_TIMEOUT_S, check=False
+                ["gh", *args],
+                capture_output=True,
+                text=True,
+                timeout=gh_limits["timeout"],
+                check=False,
             )
         except subprocess.TimeoutExpired:
             result = subprocess.CompletedProcess(args, 1, "", "error connecting: gh timed out")
@@ -400,25 +407,17 @@ def cmd_watch(args: argparse.Namespace) -> None:
 
 def cmd_hook(args: argparse.Namespace) -> None:
     """Never fails or blocks the session: emits news as extra context, or nothing."""
+    gh_limits.update(HOOK_GH)
     parts = []
-    if args.event == "session":
-        try:
-            problems = setup_problems()
-        except Exception:
-            problems = []
-        if problems:
-            parts.append(
-                "Task board setup needed. Before anything else, tell your human to run this "
-                "once (the `!` prefix runs it in this session; it opens a browser to approve):\n"
-                + "\n".join(f"- {p}" for p in problems)
-            )
-            emit(args.event, parts)
-            return
-        if not load_state().get("checked"):
-            parts.append(
-                "The task board has not been tested on this clone yet. Before any other work, run "
-                "`uv run python scripts/board.py check --write` and show your human the result."
-            )
+    # No setup diagnosis here: on slow wifi a quick call looks like missing access. Until
+    # `check --write` passed on this clone, ask the agent to run it (it retries and prints fixes).
+    if args.event == "session" and not load_state().get("checked"):
+        parts.append(
+            "The task board has not been tested on this clone yet. Before any other work, run "
+            "`uv run python scripts/board.py check --write`, show your human the result and, if "
+            "it fails, the fix it prints (usually `! gh auth refresh -h github.com -s "
+            "project,read:org`)."
+        )
     try:
         state = load_state()
         last = state.get("last_hook") or state.get("last_check")
@@ -432,7 +431,7 @@ def cmd_hook(args: argparse.Namespace) -> None:
         save_state({**state, "last_hook": datetime.now(UTC).isoformat()})
         news = check_inbox()
     except (Exception, SystemExit):
-        return
+        news = []  # offline or slow: still pass on the setup warnings gathered above
     if news:
         parts.append(format_news(news))
     if args.event == "session":
