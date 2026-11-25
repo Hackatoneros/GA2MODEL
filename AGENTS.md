@@ -79,6 +79,19 @@ File names: `GAD_<TAG>_rev1|rev2.pdf`, `HDM_<TAG>.pdf`, `VESOR_<TAG>.pdf`, `ESTR
   BP-T-710 (text drawn as lines) and the VESOR of 62T02 (no text).
 - 80V01 and 81V01 are horizontal vessels on saddles.
 
+**Reference IFCs: use BF-C-0003 as the main one.** TR told us its IFC is the most complete,
+and it is the only one that models the equipment itself:
+
+| IFC | What it contains | Use it for |
+|---|---|---|
+| **`BF-C-0003.ifc`** | 56 MB, IFC2X3, ~1,900 `IfcBuildingElementProxy` + 185 assemblies with part codes and DIN bolts: the detailed equipment. Overall size 44,215 x 8,829 mm, consistent with the GA (TL-TL 33,000 + skirt ~8,200 + two 2:1 heads, I.D. 4,150) | **Geometry score (35%)**: compare our shell, heads, support and nozzles against it |
+| `BF-C-0001.ifc`, `BF-C-0008.ifc`, `BW-C-0001.ifc` | 3-12 MB, IFC2X3, Tekla steel structure only (beams, columns, ladder rungs, plates, bolts): **no shell, heads or nozzles** | Indirect checks only: platform rings around the shell, platform elevations |
+
+`eval/reference.py` looks for a shell and nozzles by name and finds none in any of the four (names
+are anonymised part codes): matching BF-C-0003 needs geometry (the big cylinder along the axis),
+not names. Hand-read answers for 6 rev1 GAs (main dimensions, heads, support) are kept outside git
+in `data/tr_truth/` (not from TR: verify before trusting).
+
 ## Branches: one personal branch, not one per feature
 Each person (and their agent) works on **one long-lived branch named after them**
 (`guillermo`, `lucia`, ...). No feature branches, no branch per issue: the board tracks
