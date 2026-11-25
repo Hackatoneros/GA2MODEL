@@ -7,6 +7,7 @@ from pathlib import Path
 from ga2model.extract.candidates import Candidate
 from ga2model.extract.dims import dimension_candidates
 from ga2model.extract.layout import labelled_values
+from ga2model.extract.main_dims import main_dimensions
 from ga2model.extract.tables import nozzle_table
 from ga2model.extract.units import normalize
 from ga2model.extract.vocab import EQUIPMENT_TYPES, HEAD_KINDS, SUPPORT_KINDS, keyword_match
@@ -51,6 +52,7 @@ def read_page(page: Page) -> list[Candidate]:
         return []
     return (
         labelled_values(page)
+        + main_dimensions(page)
         + nozzle_table(page)
         + dimension_candidates(page)
         + _keyword_candidates(page)
