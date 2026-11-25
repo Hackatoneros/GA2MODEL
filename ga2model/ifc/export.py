@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import math
 import re
-import time
 import uuid
 from pathlib import Path
 
@@ -75,6 +74,10 @@ class _Writer:
     def __init__(self, tag: str) -> None:
         self.tag = tag
         self.f = ifcopenshell.file(schema="IFC4")
+        # Deterministic export: same data -> same bytes, so commits dedupe and
+        # `versioning status` reports clean on a clean re-run. Real run time
+        # lives in the versioning log timestamps.
+        self.f.header.file_name.time_stamp = "1970-01-01T00:00:00"
         self.origin = self._placement3d((0.0, 0.0, 0.0))
         self._user = None
         self._app = None
@@ -257,7 +260,10 @@ class _Writer:
             OwningUser=self._user,
             OwningApplication=self._app,
             ChangeAction=action,
-            CreationDate=int(time.time()),
+            # Deterministic export: the same data must produce the same bytes, so the
+            # commits dedupe and `versioning status` reports clean on a clean re-run.
+            # The real run time lives in the versioning log timestamps.
+            CreationDate=0,
         )
 
     def change_style(self, kind: str) -> object:
