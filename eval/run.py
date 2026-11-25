@@ -95,7 +95,7 @@ def summarize(health_by_tag: dict, truth: list[dict]) -> dict:
             for res in truth
             if split_of(res["tag"]) == split
             for entry in res["revisions"].values()
-            for r in entry["rows"]
+            for r in entry.get("rows", [])
         ]
         if not entries and not rows:
             continue
@@ -130,6 +130,10 @@ def to_markdown(report: dict) -> str:
             )
     for res in report["truth"]:
         for rev, e in res["revisions"].items():
+            if "rows" not in e:  # geometry vs the reference IFC only, no truth
+                geometry = json.dumps(e["geometry"])
+                lines.append(f"- reference IFC **{res['tag']} {rev}**: `{geometry}`")
+                continue
             lines.append(
                 f"- truth **{res['tag']} {rev}** ({e['labelled_by']}): accuracy {e['accuracy']:.0%}"
                 f" over {e['fields']}, coverage {e['coverage']:.0%}, spurious {e['spurious']}"

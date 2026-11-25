@@ -97,7 +97,7 @@ def _truth_rows(report: dict) -> dict[tuple[str, str, str], dict]:
         (res["tag"], rev, row["path"]): row
         for res in report["truth"]
         for rev, entry in res["revisions"].items()
-        for row in entry["rows"]
+        for row in entry.get("rows", [])
     }
 
 
