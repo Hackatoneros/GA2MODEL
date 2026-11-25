@@ -1,0 +1,315 @@
+"""IFC4 export: Project > Site > Building > Storey > IfcTank (pressure vessel) > parts.
+
+Built from plain entities (no ifcopenshell.api) so it does not depend on the api version.
+Every part carries its values and their provenance (source + confidence) as property sets.
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import ifcopenshell
+import ifcopenshell.guid
+
+from ga2model.geometry import Box, Cylinder, HeadSolid, Part
+from ga2model.schema import Equipment, Value, get_value, iter_values
+
+HEAD_PROFILE_SEGMENTS = 16
+PART_CLASS = {"nozzle": "IfcPipeFitting"}
+DEFAULT_PART_CLASS = "IfcBuildingElementProxy"
+DATA_PSET = "Pset_GA2MODEL_Data"
+PROVENANCE_PSET = "Pset_GA2MODEL_Provenance"
+
+
+def _cross(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def _unit(v):
+    n = math.sqrt(sum(c * c for c in v))
+    return tuple(c / n for c in v)
+
+
+def _perpendicular(axis):
+    return _unit(_cross(axis, (0.0, 0.0, 1.0))) if abs(axis[2]) < 0.9 else (1.0, 0.0, 0.0)
+
+
+def describe_source(value: Value) -> str:
+    if not value.sources:
+        return ""
+    s = value.sources[0]
+    where = s.cell or (f"p{s.page} {[round(c) for c in s.bbox]}" if s.bbox else f"p{s.page}")
+    return f"{s.document} {where} '{s.raw_text}' [{s.method}]"
+
+
+class _Writer:
+    def __init__(self) -> None:
+        self.f = ifcopenshell.file(schema="IFC4")
+        self.origin = self._placement3d((0.0, 0.0, 0.0))
+        self.context = self.f.create_entity(
+            "IfcGeometricRepresentationContext",
+            ContextType="Model",
+            CoordinateSpaceDimension=3,
+            Precision=1e-5,
+            WorldCoordinateSystem=self.origin,
+        )
+        self.body = self.f.create_entity(
+            "IfcGeometricRepresentationSubContext",
+            ContextIdentifier="Body",
+            ContextType="Model",
+            ParentContext=self.context,
+            TargetView="MODEL_VIEW",
+        )
+
+    def guid(self) -> str:
+        return ifcopenshell.guid.new()
+
+    def point(self, xyz):
+        return self.f.create_entity("IfcCartesianPoint", Coordinates=tuple(float(c) for c in xyz))
+
+    def direction(self, xyz):
+        return self.f.create_entity("IfcDirection", DirectionRatios=tuple(float(c) for c in xyz))
+
+    def _placement3d(self, location, axis=None, ref=None):
+        return self.f.create_entity(
+            "IfcAxis2Placement3D",
+            Location=self.point(location),
+            Axis=self.direction(axis) if axis else None,
+            RefDirection=self.direction(ref) if ref else None,
+        )
+
+    def local_placement(self, relative_to=None):
+        return self.f.create_entity(
+            "IfcLocalPlacement", PlacementRelTo=relative_to, RelativePlacement=self.origin
+        )
+
+    def units(self):
+        si = [
+            ("LENGTHUNIT", "MILLI", "METRE"),
+            ("AREAUNIT", None, "SQUARE_METRE"),
+            ("VOLUMEUNIT", None, "CUBIC_METRE"),
+            ("PLANEANGLEUNIT", None, "RADIAN"),
+            ("MASSUNIT", "KILO", "GRAM"),
+        ]
+        units = [self.f.create_entity("IfcSIUnit", UnitType=t, Prefix=p, Name=n) for t, p, n in si]
+        return self.f.create_entity("IfcUnitAssignment", Units=units)
+
+    def cylinder(self, solid: Cylinder):
+        if solid.inner_radius:
+            profile = self.f.create_entity(
+                "IfcCircleHollowProfileDef",
+                ProfileType="AREA",
+                Radius=solid.radius,
+                WallThickness=solid.radius - solid.inner_radius,
+            )
+        else:
+            profile = self.f.create_entity(
+                "IfcCircleProfileDef", ProfileType="AREA", Radius=solid.radius
+            )
+        position = self._placement3d(solid.start, solid.axis, _perpendicular(solid.axis))
+        return self.f.create_entity(
+            "IfcExtrudedAreaSolid",
+            SweptArea=profile,
+            Position=position,
+            ExtrudedDirection=self.direction((0, 0, 1)),
+            Depth=solid.length,
+        )
+
+    def box(self, solid: Box):
+        profile = self.f.create_entity(
+            "IfcRectangleProfileDef", ProfileType="AREA", XDim=solid.size[0], YDim=solid.size[1]
+        )
+        base = (solid.centre[0], solid.centre[1], solid.centre[2] - solid.size[2] / 2)
+        return self.f.create_entity(
+            "IfcExtrudedAreaSolid",
+            SweptArea=profile,
+            Position=self._placement3d(base, (0, 0, 1), (1, 0, 0)),
+            ExtrudedDirection=self.direction((0, 0, 1)),
+            Depth=solid.size[2],
+        )
+
+    def head(self, solid: HeadSolid):
+        r, d = solid.radius, solid.depth
+        if solid.kind == "conical":
+            pts = [(0, 0), (r, 0), (0, d)]
+        elif solid.kind == "flat" or d <= 0:
+            pts = [(0, 0), (r, 0), (r, max(d, 1.0)), (0, max(d, 1.0))]
+        else:
+            angles = [
+                math.pi / 2 * i / HEAD_PROFILE_SEGMENTS for i in range(HEAD_PROFILE_SEGMENTS + 1)
+            ]
+            arc = [(r * math.cos(a), d * math.sin(a)) for a in angles]
+            pts = [(0, 0)] + arc[:-1] + [(0, d)]
+        pts.append(pts[0])
+        curve = self.f.create_entity("IfcPolyline", Points=[self.point(p) for p in pts])
+        profile = self.f.create_entity(
+            "IfcArbitraryClosedProfileDef", ProfileType="AREA", OuterCurve=curve
+        )
+        radial = (1.0, 0.0, 0.0)
+        position = self._placement3d(solid.base, _cross(radial, solid.axis), radial)
+        axis = self.f.create_entity(
+            "IfcAxis1Placement", Location=self.point((0, 0, 0)), Axis=self.direction((0, 1, 0))
+        )
+        return self.f.create_entity(
+            "IfcRevolvedAreaSolid",
+            SweptArea=profile,
+            Position=position,
+            Axis=axis,
+            Angle=2 * math.pi,
+        )
+
+    def shape(self, part: Part):
+        items = []
+        for solid in part.solids:
+            if isinstance(solid, Cylinder) and solid.length > 0:
+                items.append(self.cylinder(solid))
+            elif isinstance(solid, Box):
+                items.append(self.box(solid))
+            elif isinstance(solid, HeadSolid):
+                items.append(self.head(solid))
+        rep = self.f.create_entity(
+            "IfcShapeRepresentation",
+            ContextOfItems=self.body,
+            RepresentationIdentifier="Body",
+            RepresentationType="SweptSolid",
+            Items=items,
+        )
+        return self.f.create_entity("IfcProductDefinitionShape", Representations=[rep])
+
+    def _nominal(self, value):
+        if isinstance(value, bool):
+            return self.f.create_entity("IfcBoolean", value)
+        if isinstance(value, int | float):
+            return self.f.create_entity("IfcReal", float(value))
+        return self.f.create_entity("IfcLabel", str(value)[:255])
+
+    def pset(self, owner, name: str, props: dict[str, object]) -> None:
+        values = [
+            self.f.create_entity(
+                "IfcPropertySingleValue", Name=key, NominalValue=self._nominal(val)
+            )
+            for key, val in props.items()
+            if val is not None
+        ]
+        if not values:
+            return
+        pset = self.f.create_entity(
+            "IfcPropertySet", GlobalId=self.guid(), Name=name, HasProperties=values
+        )
+        self.f.create_entity(
+            "IfcRelDefinesByProperties",
+            GlobalId=self.guid(),
+            RelatedObjects=[owner],
+            RelatingPropertyDefinition=pset,
+        )
+
+    def aggregate(self, parent, children) -> None:
+        self.f.create_entity(
+            "IfcRelAggregates", GlobalId=self.guid(), RelatingObject=parent, RelatedObjects=children
+        )
+
+
+def _value_props(eq: Equipment, paths: list[str]) -> tuple[dict, dict]:
+    data, provenance = {}, {}
+    for path in paths:
+        value = get_value(eq, path)
+        if value is None or not value.known:
+            continue
+        key = f"{path} [{value.unit}]" if value.unit else path
+        data[key] = value.value
+        provenance[f"{path}.confidence"] = value.confidence
+        provenance[f"{path}.source"] = describe_source(value)
+        provenance[f"{path}.review"] = value.review
+    return data, provenance
+
+
+def write_ifc(eq: Equipment, parts: list[Part], path: Path) -> None:
+    w = _Writer()
+    tag = str(eq.tag.value)
+    project = w.f.create_entity(
+        "IfcProject",
+        GlobalId=w.guid(),
+        Name=f"GA2MODEL {tag}",
+        RepresentationContexts=[w.context],
+        UnitsInContext=w.units(),
+    )
+    site_place = w.local_placement()
+    site = w.f.create_entity(
+        "IfcSite",
+        GlobalId=w.guid(),
+        Name="Site",
+        ObjectPlacement=site_place,
+        CompositionType="ELEMENT",
+    )
+    building_place = w.local_placement(site_place)
+    building = w.f.create_entity(
+        "IfcBuilding",
+        GlobalId=w.guid(),
+        Name="Plant",
+        ObjectPlacement=building_place,
+        CompositionType="ELEMENT",
+    )
+    storey_place = w.local_placement(building_place)
+    storey = w.f.create_entity(
+        "IfcBuildingStorey",
+        GlobalId=w.guid(),
+        Name="Grade",
+        ObjectPlacement=storey_place,
+        CompositionType="ELEMENT",
+        Elevation=0.0,
+    )
+    w.aggregate(project, [site])
+    w.aggregate(site, [building])
+    w.aggregate(building, [storey])
+
+    tank_place = w.local_placement(storey_place)
+    tank = w.f.create_entity(
+        "IfcTank",
+        GlobalId=w.guid(),
+        Name=tag,
+        Description=f"{eq.status} rev {eq.revision}",
+        ObjectType=str(eq.equipment_type.value),
+        ObjectPlacement=tank_place,
+        PredefinedType="PRESSUREVESSEL",
+    )
+    w.f.create_entity(
+        "IfcRelContainedInSpatialStructure",
+        GlobalId=w.guid(),
+        RelatedElements=[tank],
+        RelatingStructure=storey,
+    )
+    equipment_paths = [p for p, _ in iter_values(eq) if not p.startswith(("nozzles.", "heads."))]
+    data, provenance = _value_props(eq, equipment_paths)
+    w.pset(tank, DATA_PSET, {"Status": eq.status, "Revision": eq.revision, **data})
+    w.pset(tank, PROVENANCE_PSET, provenance)
+
+    elements = []
+    for part in parts:
+        ifc_class = PART_CLASS.get(part.role, DEFAULT_PART_CLASS)
+        element = w.f.create_entity(
+            ifc_class,
+            GlobalId=w.guid(),
+            Name=part.name,
+            ObjectType=part.role.upper(),
+            ObjectPlacement=w.local_placement(tank_place),
+            Representation=w.shape(part),
+            PredefinedType="USERDEFINED",
+        )
+        data, provenance = _value_props(eq, part.paths)
+        w.pset(element, DATA_PSET, {"Role": part.role, **data})
+        notes = {"Notes": "; ".join(part.notes)} if part.notes else {}
+        w.pset(element, PROVENANCE_PSET, {**provenance, **notes})
+        elements.append(element)
+    w.aggregate(tank, elements)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    w.f.write(str(path))
+
+
+def validate_ifc(path: Path) -> list[str]:
+    """Schema validation messages (empty list = valid)."""
+    import ifcopenshell.validate
+
+    logger = ifcopenshell.validate.json_logger()
+    ifcopenshell.validate.validate(ifcopenshell.open(str(path)), logger)
+    return [str(s.get("message", s)) for s in logger.statements]

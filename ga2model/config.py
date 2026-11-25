@@ -1,0 +1,46 @@
+"""Single place for paths, thresholds and tunables."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DATA_DIR = Path(os.environ.get("GA2MODEL_DATA", REPO_ROOT / "data"))
+OUTPUTS_DIR = Path(os.environ.get("GA2MODEL_OUTPUTS", REPO_ROOT / "outputs"))
+CACHE_DIR = OUTPUTS_DIR / "cache"
+
+# Fields below this confidence go to the human review queue.
+REVIEW_THRESHOLD = 0.8
+
+# Two numeric readings agree when they differ by less than max(abs, rel * value).
+AGREE_ABS_MM = 1.0
+AGREE_REL = 0.005
+
+# Delta tolerances: smaller differences are treated as unchanged.
+DELTA_TOL = {"mm": 1.0, "kg": 1.0, "deg": 0.5, "barg": 0.01, "degC": 0.5}
+
+# Base scores per extraction method, before cross-checks (calibrate on set A truth).
+BASE_SCORE = {
+    "table": 0.88,
+    "label": 0.82,
+    "excel": 0.9,
+    "dimension": 0.8,
+    "plan_angle": 0.8,
+    "filename": 0.95,
+    "keyword": 0.6,
+    "model_grounded": 0.7,
+    "model_ungrounded": 0.35,
+    "derived": 0.6,
+    "default": 0.2,
+}
+
+# Optional local vision-language model behind an OpenAI-compatible API:
+# llama.cpp `llama-server` (default port 8080) or Ollama (`http://localhost:11434/v1`).
+VLM_URL = os.environ.get("GA2MODEL_VLM_URL", "http://localhost:8080/v1")
+VLM_MODEL = os.environ.get("GA2MODEL_VLM_MODEL", "")  # empty: whatever the server serves
+VLM_MAX_SIDE_PX = 1600
+VLM_TILES = 2  # pages are read as a VLM_TILES x VLM_TILES grid of overlapping tiles
+VLM_TILE_OVERLAP = 0.12  # fraction of a tile added on each side, so text on a seam is whole
+VLM_SEED = 7
+RENDER_DPI = 150

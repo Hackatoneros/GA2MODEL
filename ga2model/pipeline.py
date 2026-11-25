@@ -1,0 +1,130 @@
+"""Single entry point: documents -> JSON -> IFC -> delta.
+
+    uv run python -m ga2model.pipeline --tag <TAG> [--rev rev1|rev2|all] [--reader rules]
+    uv run python -m ga2model.pipeline --all
+
+Outputs go to `outputs/<TAG>/<rev>/` (equipment.json, model.ifc, review.json) and
+`outputs/<TAG>/delta_<from>_<to>.{json,md}`. Earlier revisions are never overwritten.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+from pathlib import Path
+
+from ga2model.config import DATA_DIR, OUTPUTS_DIR, VLM_URL
+from ga2model.delta import compare, to_markdown
+from ga2model.extract.ga import read_pages, tag_from_filename
+from ga2model.extract.hdm import read_hdm
+from ga2model.extract.readers import local_vlm
+from ga2model.extract.reconcile import assemble
+from ga2model.extract.vesor import read_vesor
+from ga2model.geometry import build_parts
+from ga2model.ifc import validate_ifc, write_ifc
+from ga2model.ingest import TagDocuments, discover, load_pages
+from ga2model.review import apply_review, load_review, review_queue
+from ga2model.schema import DocumentRef, Equipment
+
+READERS = ("rules", "rules+local")
+EQUIPMENT_FILE = "equipment.json"
+IFC_FILE = "model.ifc"
+
+
+def extract_revision(docs: TagDocuments, revision: str, reader: str) -> Equipment:
+    ga_path = docs.ga[revision]
+    ga_pages = load_pages(ga_path)
+    candidates = [tag_from_filename(ga_path, docs.tag), *read_pages(ga_pages)]
+    documents = [DocumentRef(kind="GA", name=ga_path.name, pages=len(ga_pages))]
+    if docs.hdm:
+        candidates += read_hdm(docs.hdm)
+        documents.append(DocumentRef(kind="HDM", name=docs.hdm.name))
+    if docs.vesor:
+        vesor_pages = load_pages(docs.vesor)
+        candidates += read_vesor(vesor_pages)
+        documents.append(DocumentRef(kind="VESOR", name=docs.vesor.name, pages=len(vesor_pages)))
+    eq = assemble(docs.tag, revision, candidates, documents)
+    if reader == "rules+local":
+        model = local_vlm.served_model()
+        if model is None:
+            raise RuntimeError(f"no local model at {VLM_URL}: start llama-server or Ollama")
+        extra = local_vlm.read_gaps(ga_pages, eq, model)
+        if extra:
+            eq = assemble(docs.tag, revision, candidates + extra, documents)
+    return eq
+
+
+def publish(eq: Equipment, out_dir: Path) -> list[str]:
+    """Apply review decisions, write equipment.json + model.ifc; return IFC issues.
+
+    Without the main dimensions there is no model to build: the JSON is still written and the
+    missing values wait in the review queue."""
+    eq = apply_review(eq, load_review(out_dir))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / EQUIPMENT_FILE).write_text(eq.model_dump_json(indent=2), encoding="utf-8")
+    ifc_path = out_dir / IFC_FILE
+    try:
+        parts = build_parts(eq)
+    except ValueError as err:
+        ifc_path.unlink(missing_ok=True)
+        return [f"no IFC: {err}"]
+    write_ifc(eq, parts, ifc_path)
+    return validate_ifc(ifc_path)
+
+
+def load_equipment(out_dir: Path) -> Equipment:
+    return Equipment.model_validate_json((out_dir / EQUIPMENT_FILE).read_text(encoding="utf-8"))
+
+
+def write_delta(tag_dir: Path, old_rev: str, new_rev: str) -> Path:
+    delta = compare(load_equipment(tag_dir / old_rev), load_equipment(tag_dir / new_rev))
+    stem = tag_dir / f"delta_{old_rev}_{new_rev}"
+    stem.with_suffix(".json").write_text(delta.model_dump_json(indent=2), encoding="utf-8")
+    stem.with_suffix(".md").write_text(to_markdown(delta), encoding="utf-8")
+    return stem.with_suffix(".md")
+
+
+def run_tag(docs: TagDocuments, revisions: list[str], reader: str, out_root: Path) -> None:
+    tag_dir = out_root / docs.tag
+    for rev in revisions:
+        start = time.perf_counter()
+        eq = extract_revision(docs, rev, reader)
+        issues = publish(eq, tag_dir / rev)
+        eq = load_equipment(tag_dir / rev)
+        elapsed = time.perf_counter() - start
+        print(
+            f"{docs.tag} {rev}: {len(eq.nozzles)} nozzles, {len(eq.findings)} findings, "
+            f"{len(review_queue(eq))} to review, IFC issues: {len(issues)}, {elapsed:.1f}s"
+        )
+        for issue in issues[:5]:
+            print(f"  IFC: {issue}")
+    done = [r for r in docs.revisions if (tag_dir / r / EQUIPMENT_FILE).exists()]
+    for old_rev, new_rev in zip(done, done[1:], strict=False):
+        print(f"{docs.tag} delta: {write_delta(tag_dir, old_rev, new_rev)}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="GA2MODEL pipeline")
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--tag", help="equipment TAG as in the file names")
+    target.add_argument("--all", action="store_true", help="every TAG found in the data folder")
+    parser.add_argument("--rev", default="all", help="rev1, rev2, ... or all (default)")
+    parser.add_argument("--reader", choices=READERS, default="rules")
+    parser.add_argument("--data", type=Path, default=DATA_DIR)
+    parser.add_argument("--out", type=Path, default=OUTPUTS_DIR)
+    args = parser.parse_args(argv)
+
+    tags = discover(args.data)
+    selected = list(tags.values()) if args.all else [tags.get(args.tag)]
+    if not selected or selected[0] is None:
+        print(f"TAG {args.tag!r} not found in {args.data} (found: {sorted(tags)})")
+        return 1
+    for docs in selected:
+        revisions = docs.revisions if args.rev == "all" else [args.rev]
+        run_tag(docs, revisions, args.reader, args.out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

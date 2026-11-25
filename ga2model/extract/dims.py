@@ -1,0 +1,142 @@
+"""Read dimensions from the vector drawing: tie each dimension text to its dimension line.
+
+The drawing scale is fitted across all dimensions (value / line length). A dimension that agrees
+with the fitted scale gets a confidence bonus; an outlier (misread, "not to scale") a penalty.
+Tangent-line (TL) and base marks then say what each vertical dimension measures.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from statistics import median
+
+from ga2model.extract.candidates import Candidate
+from ga2model.extract.units import normalize, parse_length, to_float
+from ga2model.extract.vocab import BASE_MARKS, DIAMETER_PREFIX, TANGENT_MARKS
+from ga2model.ingest import Page, Segment, Token
+from ga2model.schema import Source
+
+MIN_DIM_LINE_PT = 15.0
+SEARCH_PT = 12.0  # max distance between a dimension text and its line
+MARK_TOL_PT = 8.0  # dimension end to TL/base mark
+SCALE_OK = 0.02  # relative residual accepted as "on scale"
+SCALE_BONUS = 0.08
+SCALE_PENALTY = -0.25
+
+
+@dataclass
+class Dimension:
+    token: Token
+    value_mm: float
+    segment: Segment
+    kind: str  # "plain" or "diameter"
+
+    @property
+    def ends(self) -> tuple[float, float]:
+        s = self.segment
+        if s.vertical:
+            return min(s.y0, s.y1), max(s.y0, s.y1)
+        return min(s.x0, s.x1), max(s.x0, s.x1)
+
+
+def _dimension_value(text: str) -> tuple[float, str] | None:
+    norm = normalize(text)
+    diameter = DIAMETER_PREFIX.match(norm)
+    if diameter:
+        value = to_float(diameter.group(1))
+        return None if value is None else (value, "diameter")
+    if re.fullmatch(r"\d[\d.,]*", norm):
+        value = parse_length(norm)
+        return None if value is None else (value, "plain")
+    return None
+
+
+def _line_for(token: Token, segments: list[Segment]) -> Segment | None:
+    """Nearest segment parallel to the text that spans the text's centre."""
+    best, best_dist = None, SEARCH_PT
+    for seg in segments:
+        if seg.length < MIN_DIM_LINE_PT:
+            continue
+        if token.vertical and seg.vertical:
+            spans = min(seg.y0, seg.y1) <= token.cy <= max(seg.y0, seg.y1)
+            dist = abs(seg.x0 - token.cx)
+        elif not token.vertical and seg.horizontal:
+            spans = min(seg.x0, seg.x1) <= token.cx <= max(seg.x0, seg.x1)
+            dist = abs(seg.y0 - token.cy)
+        else:
+            continue
+        if spans and dist < best_dist:
+            best, best_dist = seg, dist
+    return best
+
+
+def find_dimensions(page: Page) -> list[Dimension]:
+    dims = []
+    for token in page.tokens:
+        parsed = _dimension_value(token.text)
+        # Plain horizontal numbers are mostly table cells; only rotated dimension texts and
+        # diameter callouts are read as dimensions for now (horizontal vessels will need more).
+        if parsed is None or not (token.vertical or parsed[1] == "diameter"):
+            continue
+        segment = _line_for(token, page.segments)
+        if segment is not None:
+            dims.append(Dimension(token, parsed[0], segment, parsed[1]))
+    return dims
+
+
+def _scale_bonus(dims: list[Dimension]) -> dict[int, float]:
+    ratios = {d.token.id: d.value_mm / d.segment.length for d in dims if d.segment.length > 0}
+    if len(ratios) < 2:
+        return {}
+    scale = median(ratios.values())
+    return {
+        tid: SCALE_BONUS if abs(r / scale - 1) <= SCALE_OK else SCALE_PENALTY
+        for tid, r in ratios.items()
+    }
+
+
+def _mark_positions(page: Page, marks: tuple[str, ...]) -> list[float]:
+    return [t.cy for t in page.tokens if not t.vertical and normalize(t.text) in marks]
+
+
+def _near(value: float, positions: list[float]) -> float | None:
+    hits = [p for p in positions if abs(p - value) <= MARK_TOL_PT]
+    return min(hits, key=lambda p: abs(p - value)) if hits else None
+
+
+def _meaning(dim: Dimension, tangents: list[float], bases: list[float]) -> str | None:
+    if dim.kind == "diameter":
+        return "shell.inner_diameter"
+    if not dim.segment.vertical:
+        return None
+    top, bottom = dim.ends  # page y grows downwards: `bottom` is the lower end on paper
+    top_tl, bottom_tl = _near(top, tangents), _near(bottom, tangents)
+    if top_tl is not None and bottom_tl is not None and top_tl != bottom_tl:
+        return "shell.tangent_length"
+    if top_tl is not None and _near(bottom, bases) is not None:
+        return "support.height"
+    return None
+
+
+def dimension_candidates(page: Page) -> list[Candidate]:
+    dims = find_dimensions(page)
+    bonus = _scale_bonus(dims)
+    tangents = _mark_positions(page, TANGENT_MARKS)
+    bases = _mark_positions(page, BASE_MARKS)
+    found = []
+    for dim in dims:
+        path = _meaning(dim, tangents, bases)
+        if path is None:
+            continue
+        source = Source(
+            document=page.document,
+            page=page.number,
+            bbox=dim.token.bbox,
+            raw_text=dim.token.text,
+            method="vector",
+        )
+        found.append(
+            Candidate(path, dim.value_mm, "mm", source, "dimension", bonus.get(dim.token.id, 0.0))
+        )
+    return found

@@ -24,7 +24,13 @@ git checkout -b <your-name> origin/main && git push -u origin <your-name> # your
 uv run python scripts/board.py check --write                              # "Board check OK (full round trip)"
 ```
 
-Put the TR dataset in `data/` (shared outside git, never committed).
+Put the TR dataset in `data/` (shared outside git, never committed). The team's Databricks volume
+`dat_hack_tc06.raw_sch.raw_vol` is the shared copy. With the [Databricks CLI](https://docs.databricks.com/dev-tools/cli/install.html)
+logged in (`databricks auth login --host https://adb-7405608071222425.5.azuredatabricks.net --profile hack`):
+
+```bash
+databricks fs cp -r dbfs:/Volumes/dat_hack_tc06/raw_sch/raw_vol ./data/tr -p hack --overwrite
+```
 
 The hooks run ruff on every commit and reject commit messages that break
 [COMMITS.md](COMMITS.md) (one line, conventional, **no Co-Authored-By**).
@@ -53,6 +59,29 @@ Also in Settings → General → Pull Requests: allow **merge commits**, set the
 commit message to **"Pull request title"**, and leave "Automatically delete head branches" **off**
 (personal branches are reused).
 
+## Run it
+Everything runs locally and offline by default: rules on the PDF text layer and vector lines, no API
+keys. A local vision model (Ollama) is an optional extra reader for what the rules miss.
+
+```bash
+uv run python -m eval.synthetic                               # synthetic sample in data/SYNTH-V101 (until the TR data is in data/)
+uv run python -m ga2model.pipeline --tag SYNTH-V101           # rev1 + rev2 -> outputs/SYNTH-V101/ (JSON, IFC, delta)
+uv run python -m ga2model.pipeline --all                      # every TAG found in data/
+uv run python -m eval.score                                   # outputs/eval/report.md (accuracy, calibration, geometry, delta)
+uv run uvicorn viewer.app:app --port 8000                     # viewer + review queue at http://localhost:8000
+```
+
+Optional local vision model (reads what the rules miss, and image-only GAs): any server with an
+OpenAI-compatible API. Tested with llama.cpp (CUDA build) + Qwen2.5-VL-7B Q4 on an 8 GB laptop GPU:
+
+```bash
+llama-server -m Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf --mmproj mmproj-Qwen2.5-VL-7B-Instruct-Q8_0.gguf -ngl 99 -c 8192 --port 8080
+uv run python -m ga2model.pipeline --all --reader rules+local
+```
+GGUFs: `ggml-org/Qwen2.5-VL-7B-Instruct-GGUF` on Hugging Face. Ollama works too:
+`GA2MODEL_VLM_URL=http://localhost:11434/v1 GA2MODEL_VLM_MODEL=qwen2.5vl:7b`. Answers are cached in
+`outputs/cache/vlm/`, so re-runs (and the demo) are instant.
+
 ## Layout
-No application code yet. Planned layout (folders are created when needed): see
-[AGENTS.md](AGENTS.md#project).
+See [AGENTS.md](AGENTS.md#project). `ga2model/` (schema, ingest, extract, geometry, ifc, delta,
+pipeline), `viewer/`, `eval/`.
