@@ -125,6 +125,7 @@ tr.row:hover td, tr.row.highlight td { background: color-mix(in srgb, var(--acce
 #legend .ghost { opacity: 0.45; outline: 1px dashed var(--muted); }
 #legend div { margin-top: 4px; }
 #empty { left: 50%; top: 40%; transform: translateX(-50%); max-width: 420px; text-align: center; }
+.toggle:has(input:disabled) { opacity: 0.45; cursor: not-allowed; }
 .change-row { cursor: pointer; padding: 3px 0; border-top: 1px solid var(--border); }
 .change-row:hover { color: var(--accent); }
 .hidden { display: none; }

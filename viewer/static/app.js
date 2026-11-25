@@ -231,7 +231,8 @@ function activeDelta() {
   return state.deltas.find((d) => d.to_revision === state.rev) ?? state.deltas.find((d) => d.from_revision === state.rev) ?? null;
 }
 const deltaTabOpen = () => document.querySelector('nav button[data-tab="delta"]').classList.contains("active");
-const showingChanges = () => deltaTabOpen() && !$("colorConf").checked && activeDelta() !== null;
+// On the Delta tab the change colours always win, so a red part never means two things.
+const showingChanges = () => deltaTabOpen() && activeDelta() !== null;
 
 // added / removed when the whole part appears or disappears, modified when any of its values changed.
 function partStatus(part) {
@@ -280,8 +281,11 @@ function setLook(mesh, colour, opacity) {
 }
 
 function recolour() {
-  const byConf = $("colorConf").checked;
   const changes = showingChanges();
+  const toggle = $("colorConf");
+  toggle.disabled = changes;
+  toggle.parentElement.title = changes ? "The Delta tab colours parts by change; open another tab to colour by confidence" : "";
+  const byConf = toggle.checked && !changes;
   const current = new Map(model.children.map((m) => [m.userData.guid, m.userData]));
   for (const mesh of model.children) {
     const part = mesh.userData;
@@ -320,7 +324,16 @@ function renderLegend() {
     $("view").appendChild(box);
   }
   const delta = activeDelta();
-  if (!showingChanges() || !model.children.length) return box.classList.add("hidden");
+  if (!model.children.length) return box.classList.add("hidden");
+  if (!showingChanges()) {
+    if (!$("colorConf").checked) return box.classList.add("hidden");
+    const swatch = (c, text) => `<div><span class="swatch" style="background:${c}"></span>${text}</div>`;
+    box.innerHTML = `<b>Confidence of the values behind each part</b>
+      ${swatch(confColour(1), `≥ ${REVIEW_THRESHOLD}: reliable`)}
+      ${swatch(confColour(0.6), `0.5 – ${REVIEW_THRESHOLD}: to review`)}
+      ${swatch(confColour(0), "< 0.5: weak or a default guess")}`;
+    return box.classList.remove("hidden");
+  }
   const counts = { added: new Set(), modified: new Set(), removed: new Set() };
   for (const mesh of [...model.children, ...ghosts.children]) {
     const status = partStatus(mesh.userData);
