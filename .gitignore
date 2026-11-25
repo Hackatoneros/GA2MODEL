@@ -221,3 +221,18 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# --- Project ---
+# Personal agent settings (shared settings in .claude/settings.json ARE committed)
+.claude/settings.local.json
+
+# TR dataset and generated outputs (shared outside git, never committed)
+data/
+outputs/
+
+# Model weights
+*.pt
+*.pth
+*.onnx
+*.ckpt
+*.safetensors
