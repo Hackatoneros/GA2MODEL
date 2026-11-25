@@ -5,11 +5,15 @@ Every part carries its values and their provenance (source + confidence) as prop
 
 GlobalIds are derived from the TAG and a stable key (the part name for parts), so an element
 keeps its id across revisions and BIM tools keep the links, comments and connections made on it.
+Owner history (who, which tool, when) and references to the source documents of the revision
+let an engineer trace the model back to the drawings it was read from.
 """
 
 from __future__ import annotations
 
 import math
+import re
+import time
 import uuid
 from pathlib import Path
 
@@ -17,7 +21,7 @@ import ifcopenshell
 import ifcopenshell.guid
 
 from ga2model.geometry import Box, Cylinder, HeadSolid, Part
-from ga2model.schema import Equipment, Value, get_value, iter_values
+from ga2model.schema import DocumentRef, Equipment, Value, get_value, iter_values
 
 HEAD_PROFILE_SEGMENTS = 16
 PART_CLASS = {"nozzle": "IfcPipeFitting"}
@@ -25,6 +29,14 @@ DEFAULT_PART_CLASS = "IfcBuildingElementProxy"
 DATA_PSET = "Pset_GA2MODEL_Data"
 PROVENANCE_PSET = "Pset_GA2MODEL_Provenance"
 GUID_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "ga2model/ifc")
+
+# Owner history: the model is a draft made by the tool, until an engineer approves it.
+ORG_NAME = "Hackatoneros"
+APP_NAME = "GA2MODEL"
+APP_VERSION = "0.1.0"
+PERSON_NAME = "GA2MODEL draft"
+# Revision written in a file name: GAD_<TAG>_rev2.pdf, HDM_<TAG>_rev1.pdf, BOMBA-GA1-Rev0.pdf
+FILE_REVISION = re.compile(r"[_-](rev\d+)$", re.IGNORECASE)
 
 
 def _cross(a, b):
@@ -38,6 +50,11 @@ def _unit(v):
 
 def _perpendicular(axis):
     return _unit(_cross(axis, (0.0, 0.0, 1.0))) if abs(axis[2]) < 0.9 else (1.0, 0.0, 0.0)
+
+
+def file_revision(name: str) -> str | None:
+    match = FILE_REVISION.search(Path(name).stem)
+    return match.group(1).lower() if match else None
 
 
 def describe_source(value: Value) -> str:
@@ -212,6 +229,59 @@ class _Writer:
             RelatingPropertyDefinition=pset,
         )
 
+    def owner_history(self):
+        organization = self.f.create_entity("IfcOrganization", Name=ORG_NAME)
+        person = self.f.create_entity("IfcPerson", FamilyName=PERSON_NAME)
+        user = self.f.create_entity(
+            "IfcPersonAndOrganization", ThePerson=person, TheOrganization=organization
+        )
+        application = self.f.create_entity(
+            "IfcApplication",
+            ApplicationDeveloper=organization,
+            Version=APP_VERSION,
+            ApplicationFullName=APP_NAME,
+            ApplicationIdentifier=APP_NAME,
+        )
+        return self.f.create_entity(
+            "IfcOwnerHistory",
+            OwningUser=user,
+            OwningApplication=application,
+            ChangeAction="NOTDEFINED",
+            CreationDate=int(time.time()),
+        )
+
+    def documents(self, owner, documents: list[DocumentRef]) -> None:
+        """Reference each source document from `owner`; the link id is stable per document kind."""
+        for doc in documents:
+            pages = f", {doc.pages} pages" if doc.pages else ""
+            info = self.f.create_entity(
+                "IfcDocumentInformation",
+                Identification=doc.name,
+                Name=doc.name,
+                Description=f"{doc.kind} source document{pages}",
+                Location=doc.name,
+                Purpose=doc.kind,
+                Revision=file_revision(doc.name),
+            )
+            reference = self.f.create_entity(
+                "IfcDocumentReference",
+                Location=doc.name,
+                Identification=doc.kind,
+                Name=doc.name,
+                ReferencedDocument=info,
+            )
+            self.f.create_entity(
+                "IfcRelAssociatesDocument",
+                GlobalId=self.guid(f"{owner.GlobalId}/document/{doc.kind}"),
+                RelatedObjects=[owner],
+                RelatingDocument=reference,
+            )
+
+    def stamp(self, history) -> None:
+        """Give every rooted entity the owner history (one pass, after the model is built)."""
+        for entity in self.f.by_type("IfcRoot"):
+            entity.OwnerHistory = history
+
     def aggregate(self, parent, children) -> None:
         self.f.create_entity(
             "IfcRelAggregates",
@@ -294,6 +364,7 @@ def write_ifc(eq: Equipment, parts: list[Part], path: Path) -> None:
     data, provenance = _value_props(eq, equipment_paths)
     w.pset(tank, DATA_PSET, {"Status": eq.status, "Revision": eq.revision, **data})
     w.pset(tank, PROVENANCE_PSET, provenance)
+    w.documents(tank, eq.documents)
 
     elements = []
     for part in parts:
@@ -313,6 +384,7 @@ def write_ifc(eq: Equipment, parts: list[Part], path: Path) -> None:
         w.pset(element, PROVENANCE_PSET, {**provenance, **notes})
         elements.append(element)
     w.aggregate(tank, elements)
+    w.stamp(w.owner_history())
     path.parent.mkdir(parents=True, exist_ok=True)
     w.f.write(str(path))
 
