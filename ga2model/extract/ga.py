@@ -49,6 +49,13 @@ def tag_from_filename(path: Path, tag: str) -> Candidate:
     return Candidate("tag", tag, None, source, "filename")
 
 
+# "VESSEL", "DRUM"... name a vessel without saying which way it stands: weaker than "VERTICAL".
+GENERIC_TYPE_WORDS = ("VESSEL", "RECIPIENTE", "DEPOSITO", "DRUM", "SEPARATOR")
+GENERIC_TYPE_PENALTY = -0.2
+# A vessel resting on saddles lies down: the support says more than a generic name.
+SADDLES_HORIZONTAL_BONUS = 0.1
+
+
 def _keyword_candidates(page: Page) -> list[Candidate]:
     """Weak evidence: a keyword anywhere on the page (e.g. `SKIRT` drawn as a callout)."""
     found = []
@@ -64,7 +71,22 @@ def _keyword_candidates(page: Page) -> list[Candidate]:
                 raw_text=token.text,
                 method="pdf_text",
             )
-            found.append(Candidate(path, key, None, source, "keyword"))
+            generic = path == "equipment_type" and keyword_match(
+                normalize(token.text), {"generic": GENERIC_TYPE_WORDS}
+            )
+            bonus = GENERIC_TYPE_PENALTY if generic else 0.0
+            found.append(Candidate(path, key, None, source, "keyword", bonus))
+            if path == "support.kind" and key == "saddles":
+                found.append(
+                    Candidate(
+                        "equipment_type",
+                        "horizontal_vessel",
+                        None,
+                        source,
+                        "keyword",
+                        SADDLES_HORIZONTAL_BONUS,
+                    )
+                )
             break
     return found
 
