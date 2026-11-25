@@ -12,7 +12,7 @@ import numpy as np
 import pymupdf
 
 from ga2model.config import RENDER_DPI
-from ga2model.ingest.ocr import WordBounds, keep_digital, recover
+from ga2model.ingest.ocr import WordBounds, keep_digital, preferred_words, recover
 from ga2model.schema import BBox
 
 AXIS_TOL = 0.5  # pt: a segment is horizontal/vertical when its other extent is below this
@@ -114,15 +114,14 @@ def union_bbox(boxes: list[BBox]) -> BBox:
 
 
 def _tokens(page: pymupdf.Page) -> list[Token]:
+    textpage = page.get_textpage(flags=pymupdf.TEXTFLAGS_WORDS)
     directions = {
         (block.get("number", i), j): tuple(line["dir"])
-        for i, block in enumerate(page.get_text("dict")["blocks"])
+        for i, block in enumerate(textpage.extractDICT()["blocks"])
         for j, line in enumerate(block.get("lines", []))
     }
     tokens = []
-    for i, (x0, y0, x1, y1, text, block, line, _word) in enumerate(
-        page.get_text("words", sort=True)
-    ):
+    for i, (x0, y0, x1, y1, text, block, line, _word) in enumerate(textpage.extractWORDS()):
         direction = directions.get((block, line), (1.0, 0.0))
         tokens.append(
             Token(
@@ -345,7 +344,7 @@ def load_pages(path: Path) -> list[Page]:
                 tokens = [t for t in tokens if keep_digital(t.text, t.bbox, recovery.regions)]
                 next_id = max((t.id for t in tokens), default=-1) + 1
                 bounds = WordBounds([t.bbox for t in tokens])
-                for word in recovery.words:
+                for word in preferred_words(recovery.words):
                     if not any(c.isalnum() for c in word.text):
                         continue
                     if "|" in word.text and sum(c.isalnum() for c in word.text) < 3:

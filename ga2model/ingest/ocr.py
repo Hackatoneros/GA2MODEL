@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import tempfile
 import unicodedata
 from collections import defaultdict
 from dataclasses import asdict, dataclass, field
@@ -27,13 +28,39 @@ MIN_TEXT_CHARS = 500
 OUTLINE_DRAWINGS = 1000
 BAD_TEXT_RATIO = 0.06
 OCR_VERSION = "v2"
+ROTATED_TEXT_VERSION = "labels-v1"
 MIN_RULING_PT = 20.0
 WORD_CELL_PT = 32.0
 MIN_IMAGE_AREA_PT2 = 10000.0
 GRID_COVERAGE = 0.65
 TESSDATA_DIR = Path(os.environ.get("GA2MODEL_TESSDATA", CACHE_DIR / "tessdata"))
 MEASUREMENT = re.compile(r"^(?:[Øø]|[A-Z.]{0,5})?[-+]?\d[\d.,]*(?:MM|M|°|\")?$")
-DIMENSION_WORDS = {"Ø", "O", "ID", "I.D.", "I.D", "TL", "T.L.", "EL", "EL.", "THK"}
+DIMENSION_WORDS = {
+    "Ø",
+    "O",
+    "ID",
+    "I.D.",
+    "I.D",
+    "TL",
+    "T.L.",
+    "EL",
+    "EL.",
+    "THK",
+    "BASE",
+    "RING",
+    "B.C.D.",
+    "BCD",
+    "ANCHOR",
+    "BOLTS",
+    "SKIRT",
+    "INSIDE",
+    "OUTSIDE",
+    "TANK",
+    "INT.",
+    "TK",
+    "B.T.L.",
+    "T.T.L.",
+}
 
 
 @dataclass
@@ -48,6 +75,20 @@ class Recovery:
     words: list[OCRWord] = field(default_factory=list)
     regions: list[BBox] = field(default_factory=list)
     warning: str | None = None
+
+
+def preferred_words(words: list[OCRWord]) -> list[OCRWord]:
+    """Read vertical dimensions before overlapping noise from the unrotated OCR pass."""
+    return sorted(
+        words,
+        key=lambda w: (
+            not (
+                abs(w.direction[1]) > 0.5
+                and MEASUREMENT.fullmatch(w.text.upper())
+                and w.bbox[3] - w.bbox[1] > 2 * (w.bbox[2] - w.bbox[0])
+            )
+        ),
+    )
 
 
 class WordBounds:
@@ -229,7 +270,11 @@ def recover(page: pymupdf.Page, path: Path, words: list[tuple], drawing_count: i
     if not model.is_file():
         return Recovery(warning="OCR language data missing: run uv run python scripts/setup_ocr.py")
     fingerprint = hashlib.sha256(path.read_bytes()).hexdigest()
+    bad_text = _bad_characters(" ".join(w[4] for w in words)) / max(1, chars) > BAD_TEXT_RATIO
+    rotated = sparse or bad_text
     version = OCR_VERSION + ("-raster-v1" if page.get_images() else "")
+    if rotated:
+        version += f"-{ROTATED_TEXT_VERSION}"
     key = f"{version}-{fingerprint}-{page.number}-{pymupdf.VersionBind}"
     cache = CACHE_DIR / "ocr" / f"{hashlib.sha256(key.encode()).hexdigest()}.json"
     if cache.exists():
@@ -241,10 +286,12 @@ def recover(page: pymupdf.Page, path: Path, words: list[tuple], drawing_count: i
     recovered = []
     rulings = _rulings(page)
     for box in boxes:
-        for angle in (0, 90) if sparse else (0,):
+        for angle in (0, 90) if rotated else (0,):
             recovered.extend(_ocr_region(page, box, dpi, angle, tessdata, rulings))
     cache.parent.mkdir(parents=True, exist_ok=True)
-    cache.write_text(json.dumps({"words": [asdict(w) for w in recovered], "regions": boxes}))
+    with tempfile.NamedTemporaryFile(mode="w", dir=cache.parent, delete=False) as temporary:
+        json.dump({"words": [asdict(w) for w in recovered], "regions": boxes}, temporary)
+    Path(temporary.name).replace(cache)
     return Recovery(recovered, boxes)
 
 
