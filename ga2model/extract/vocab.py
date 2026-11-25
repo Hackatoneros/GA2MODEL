@@ -136,10 +136,27 @@ def clean_mark(text: str) -> str:
     return re.sub(r"(?<=[A-Z])0+(?=\d)", "", text.replace("-", ""))
 
 
+def _mark_list(text: str) -> list[str]:
+    """`N4A/B` (one base, several letters), `N4A,N4B,N12` or `N1/N2`: one row, several nozzles.
+    Every part must be a mark or a letter continuing the previous mark, or the text is no list."""
+    marks: list[str] = []
+    for part in re.split(r"[,/]", text):
+        if NOZZLE_MARK.match(part):
+            marks.append(clean_mark(part))
+        elif re.fullmatch(r"[A-Z]", part) and marks and marks[-1][-1].isalpha():
+            marks.append(marks[-1][:-1] + part)  # N4A/B -> N4B
+        else:
+            return []
+    return marks if len(marks) > 1 else []
+
+
 def marks_of(text: str) -> list[str]:
-    """The nozzle marks a table cell names: one mark, a `L1-6` range, or none."""
+    """The nozzle marks a table cell names: one mark, a `L1-6` range, a `N4A/B` or `N4A,N4B`
+    list, or none."""
     if NOZZLE_MARK.match(text):
         return [clean_mark(text)]
+    if "," in text or "/" in text:
+        return _mark_list(text)
     found = MARK_RANGE.match(text)
     if not found:
         return []
