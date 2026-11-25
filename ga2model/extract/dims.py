@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from statistics import median
 
 from ga2model.extract.candidates import Candidate
+from ga2model.extract.main_dims import MIN_SHELL_ID_MM
 from ga2model.extract.units import normalize, parse_length, to_float
 from ga2model.extract.vocab import BASE_MARKS, DIAMETER_PREFIX, TANGENT_MARKS
 from ga2model.ingest import Page, Segment, Token
@@ -125,7 +126,8 @@ def _meaning(
     dim: Dimension, tangents: list[float], bases: list[float], tangent_x: list[float]
 ) -> str | None:
     if dim.kind == "diameter":
-        return "shell.inner_diameter"
+        # A small Ø dimension is a pipe or a hole, not the shell.
+        return "shell.inner_diameter" if dim.value_mm >= MIN_SHELL_ID_MM else None
     if _between_marks(dim.segment, tangent_x):
         return "shell.tangent_length"
     if not dim.segment.vertical:

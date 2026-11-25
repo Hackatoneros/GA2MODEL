@@ -43,7 +43,7 @@ ID_PATTERNS = (
 COMBINED_TL = re.compile(rf"{NUM}\s*X\s*{NUM}\s*\(\s*I\.?\s?D\.?\s*X\s*{_TL}\s*-\s*{_TL}\s*\)")
 THICKNESS_AFTER_ID = re.compile(rf"\b{_ID_WORD}\s*Ø?\s*{NUM}\s*X\s*(\d+(?:[.,]\d+)?)\s*MM")
 TL_BEFORE = re.compile(rf"{NUM}\s*\(?\s*(?:{TL_LABEL.pattern})")
-TL_AFTER = re.compile(rf"(?:{TL_LABEL.pattern})\s*\)?\s*[:=]?\s*{NUM}")
+TL_AFTER = re.compile(rf"(?:{TL_LABEL.pattern})\s*\)?\s*[:=]?\s*(?:\(?\d{{1,2}}\)\s*)?{NUM}")
 PLAIN_NUMBER = re.compile(r"\d[\d.,]*")
 OUTSIDE_DIAMETER = re.compile(r"\bO\.?\s?D\.?(?![A-Z])")
 
