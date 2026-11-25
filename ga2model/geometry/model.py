@@ -43,6 +43,8 @@ LEG_OVERLAP = 300.0  # legs run this far up the shell
 SKIRT_THICKNESS_RATIO = 1.0  # skirt plate = shell thickness
 SADDLE_WIDTH = 250.0  # along the vessel axis
 SADDLE_SPAN_RATIO = 0.7  # across the vessel, of the shell outer diameter
+FOUNDATION_DEPTH_MM = 200.0
+FOUNDATION_MARGIN_MM = 200.0
 
 
 @dataclass(frozen=True)
@@ -182,10 +184,15 @@ def _shell(frame: Frame) -> Part:
 
 def _head(frame: Frame, head: Head) -> Part:
     tl, axis = _head_end(frame, head.position == "top")
-    depth = (head.depth.number or 0.0) + frame.thickness
-    solid = HeadSolid(frame.point(tl), axis, frame.outer_radius, depth, str(head.kind.value))
+    thickness = head.thickness.number if head.thickness.known else frame.thickness
+    depth = (head.depth.number or 0.0) + thickness
+    solid = HeadSolid(
+        frame.point(tl), axis, frame.inner_radius + thickness, depth, str(head.kind.value)
+    )
     pos = head.position
     paths = [f"heads.{pos}.kind", f"heads.{pos}.depth", "shell.inner_diameter"]
+    if head.thickness.known:
+        paths.append(f"heads.{pos}.thickness")
     return Part(f"Head {pos}", "head", [solid], paths)
 
 
@@ -209,6 +216,12 @@ def _support(frame: Frame, eq: Equipment) -> Part:
     paths = ["support.kind", "support.height"]
     if frame.horizontal:
         return _saddles(frame, eq)
+    if kind == "foundation":
+        width = 2 * frame.outer_radius + FOUNDATION_MARGIN_MM
+        slab = Box((0.0, 0.0, -FOUNDATION_DEPTH_MM / 2), (width, width, FOUNDATION_DEPTH_MM))
+        return Part(
+            "Foundation", "support", [slab], paths, ["foundation shown as a simplified slab"]
+        )
     if kind == "legs":
         radius = frame.outer_radius - LEG_SIZE / 2
         height = frame.support_height + LEG_OVERLAP
@@ -296,6 +309,8 @@ def build_parts(eq: Equipment) -> list[Part]:
     parts += [
         _nozzle(frame, eq, n)
         for n in eq.nozzles
-        if n.elevation.known or n.location.value != "shell"
+        if n.state.value != "deleted"
+        and n.kind.value != "surface_sensor"
+        and (n.elevation.known or n.location.value != "shell")
     ]
     return parts
