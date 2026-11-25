@@ -97,6 +97,7 @@ class Page:
     segments: list[Segment] = field(default_factory=list)
     circles: list[Circle] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    raster_regions: list[BBox] = field(default_factory=list)
 
     @property
     def has_text(self) -> bool:
@@ -345,6 +346,14 @@ def load_pages(path: Path) -> list[Page]:
                 next_id = max((t.id for t in tokens), default=-1) + 1
                 bounds = WordBounds([t.bbox for t in tokens])
                 for word in recovery.words:
+                    if not any(c.isalnum() for c in word.text):
+                        continue
+                    if "|" in word.text and sum(c.isalnum() for c in word.text) < 3:
+                        continue
+                    if len(word.text) < 5 and (word.bbox[3] - word.bbox[1]) > 12 * (
+                        word.bbox[2] - word.bbox[0]
+                    ):
+                        continue
                     if bounds.overlaps(word.bbox):
                         continue
                     tokens.append(
@@ -370,6 +379,11 @@ def load_pages(path: Path) -> list[Page]:
                     segments=segments,
                     circles=_circles(drawings) + polyline_circles,
                     warnings=[recovery.warning] if recovery.warning else [],
+                    raster_regions=[
+                        tuple(rect)
+                        for image in page.get_images()
+                        for rect in page.get_image_rects(image[0])
+                    ],
                 )
             )
     return pages

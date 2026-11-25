@@ -29,6 +29,8 @@ BAD_TEXT_RATIO = 0.06
 OCR_VERSION = "v2"
 MIN_RULING_PT = 20.0
 WORD_CELL_PT = 32.0
+MIN_IMAGE_AREA_PT2 = 10000.0
+GRID_COVERAGE = 0.65
 TESSDATA_DIR = Path(os.environ.get("GA2MODEL_TESSDATA", CACHE_DIR / "tessdata"))
 MEASUREMENT = re.compile(r"^(?:[Øø]|[A-Z.]{0,5})?[-+]?\d[\d.,]*(?:MM|M|°|\")?$")
 DIMENSION_WORDS = {"Ø", "O", "ID", "I.D.", "I.D", "TL", "T.L.", "EL", "EL.", "THK"}
@@ -105,6 +107,20 @@ def _tiles(page: pymupdf.Page, words: list[tuple], sparse: bool) -> list[BBox]:
             )
             if sparse or _bad_characters(text) / max(1, len(text)) > BAD_TEXT_RATIO:
                 tiles.append(tuple(box))
+    for image in page.get_images():
+        for rect in page.get_image_rects(image[0]):
+            if rect.get_area() < MIN_IMAGE_AREA_PT2:
+                continue
+            for y in range(int(rect.y0), math.ceil(rect.y1), int(TILE_PT)):
+                for x in range(int(rect.x0), math.ceil(rect.x1), int(TILE_PT)):
+                    box = pymupdf.Rect(
+                        max(rect.x0, x - TILE_OVERLAP_PT),
+                        max(rect.y0, y - TILE_OVERLAP_PT),
+                        min(rect.x1, x + TILE_PT + TILE_OVERLAP_PT),
+                        min(rect.y1, y + TILE_PT + TILE_OVERLAP_PT),
+                    )
+                    if not any(pymupdf.Rect(existing).contains(box) for existing in tiles):
+                        tiles.append(tuple(box))
     return tiles
 
 
@@ -135,6 +151,13 @@ def _ocr_region(
             max(0, top - thickness) : min(pixmap.height, bottom + thickness + 1),
             max(0, left - thickness) : min(pixmap.width, right + thickness + 1),
         ] = 255
+    if page.get_images():
+        dark = pixels.min(axis=2) < 180
+        rows = np.flatnonzero(dark.mean(axis=1) >= GRID_COVERAGE)
+        columns = np.flatnonzero(dark.mean(axis=0) >= GRID_COVERAGE)
+        for offset in (-1, 0, 1):
+            pixels[np.clip(rows + offset, 0, pixmap.height - 1)] = 255
+            pixels[:, np.clip(columns + offset, 0, pixmap.width - 1)] = 255
     pixmap = pymupdf.Pixmap(pymupdf.csRGB, pixmap.width, pixmap.height, pixels.tobytes(), False)
     pixmap.set_dpi(dpi, dpi)
     result = []
@@ -206,7 +229,8 @@ def recover(page: pymupdf.Page, path: Path, words: list[tuple], drawing_count: i
     if not model.is_file():
         return Recovery(warning="OCR language data missing: run uv run python scripts/setup_ocr.py")
     fingerprint = hashlib.sha256(path.read_bytes()).hexdigest()
-    key = f"{OCR_VERSION}-{fingerprint}-{page.number}-{pymupdf.VersionBind}"
+    version = OCR_VERSION + ("-raster-v1" if page.get_images() else "")
+    key = f"{version}-{fingerprint}-{page.number}-{pymupdf.VersionBind}"
     cache = CACHE_DIR / "ocr" / f"{hashlib.sha256(key.encode()).hexdigest()}.json"
     if cache.exists():
         data = json.loads(cache.read_text())
