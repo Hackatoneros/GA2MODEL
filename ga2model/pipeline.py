@@ -37,9 +37,9 @@ def extract_revision(docs: TagDocuments, revision: str, reader: str) -> Equipmen
     ga_pages = load_pages(ga_path)
     candidates = [tag_from_filename(ga_path, docs.tag), *read_pages(ga_pages)]
     documents = [DocumentRef(kind="GA", name=ga_path.name, pages=len(ga_pages))]
-    if docs.hdm:
-        candidates += read_hdm(docs.hdm)
-        documents.append(DocumentRef(kind="HDM", name=docs.hdm.name))
+    if hdm := docs.hdm_for(revision):
+        candidates += read_hdm(hdm)
+        documents.append(DocumentRef(kind="HDM", name=hdm.name))
     if docs.vesor:
         vesor_pages = load_pages(docs.vesor)
         candidates += read_vesor(vesor_pages)
