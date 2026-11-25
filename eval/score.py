@@ -25,6 +25,12 @@ REPORT_DIR = OUTPUTS_DIR / "eval"
 
 
 def _matches(found, expected) -> bool:
+    """A list in the truth means the documents state several valid values (e.g. a different
+    thickness per shell course, or weights that differ between the HDM and the GA)."""
+    if isinstance(expected, list):
+        if isinstance(found, list):
+            return len(found) == len(expected) and all(map(_matches, found, expected))
+        return any(_matches(found, option) for option in expected)
     if isinstance(expected, int | float) and isinstance(found, int | float):
         return abs(found - expected) <= max(AGREE_ABS_MM, AGREE_REL * abs(expected))
     return normalize(str(found)) == normalize(str(expected))
