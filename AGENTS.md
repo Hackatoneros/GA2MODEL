@@ -235,6 +235,9 @@ uv add <package>                                   # add a dependency (only when
    confidence, next to front and top views of our IFC drawn to scale). `--random` (or `--zooms N`)
    adds random pieces of the GA, untouched vs annotated, with the numbers it did not use in grey;
    the printed `--seed` brings back the same pieces after a change.
+   To see whether a change (or another vision model) is better or worse on all 10 TR vessels,
+   with the fields that broke: `uv run python -m eval.run --label <name>` then
+   `uv run python -m eval.compare` (guide: [docs/EVAL_HOWTO.md](docs/EVAL_HOWTO.md)).
 6. New dependencies: say so in the commit / PR. Prefer light packages.
 7. No secrets, `.env`, API keys, dataset files, generated outputs or model weights in git.
 8. **Feature freeze: Fri 27 Nov, 08:00.** After that only `fix:` for the demo; `main` must always
