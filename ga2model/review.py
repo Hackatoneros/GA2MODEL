@@ -13,14 +13,18 @@ from ga2model.config import REVIEW_THRESHOLD
 from ga2model.schema import Equipment, Source, Value, get_value, iter_values, set_value
 
 REVIEW_FILE = "review.json"
+# Values the geometry cannot do without: when missing they are queued for the engineer to fill.
+REQUIRED = {"shell.inner_diameter": "mm", "shell.tangent_length": "mm"}
 
 
 def review_queue(eq: Equipment) -> list[str]:
-    return [
+    missing = [p for p in REQUIRED if not (v := get_value(eq, p)) or not v.known]
+    weak = [
         path
         for path, value in iter_values(eq)
         if value.known and value.review == "draft" and value.confidence < REVIEW_THRESHOLD
     ]
+    return missing + weak
 
 
 def load_review(out_dir: Path) -> dict[str, dict]:
@@ -47,6 +51,7 @@ def apply_review(eq: Equipment, decisions: dict[str, dict]) -> Equipment:
         corrected = current.model_copy(
             update={
                 "value": new,
+                "unit": current.unit or REQUIRED.get(path),
                 "confidence": 1.0,
                 "review": "corrected",
                 "sources": [source, *current.sources],

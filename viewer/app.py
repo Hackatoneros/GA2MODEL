@@ -78,6 +78,8 @@ def _meshes(ifc_path: str, mtime: float) -> list[dict]:
 def meshes(tag: str, rev: str) -> list[dict]:
     out = _rev_dir(tag, rev)
     ifc_path = out / IFC_FILE
+    if not ifc_path.exists():
+        return []  # main dimensions still missing: nothing to draw until they are reviewed
     paths_by_part = {p.name: p.paths for p in build_parts(load_equipment(out))}
     return [
         {**mesh, "paths": paths_by_part.get(mesh["name"], [])}
@@ -112,12 +114,17 @@ def evidence(tag: str, doc: str, page: int, bbox: str) -> Response:
 
 
 def _coerce(current, text: str | None):
-    if text is None or current is None or not isinstance(current.value, int | float):
+    """Numbers stay numbers; a value that was missing becomes a number when it reads as one."""
+    if text is None:
         return text
-    try:
-        return float(text)
-    except ValueError as err:
-        raise HTTPException(400, f"{text!r} is not a number") from err
+    missing = current is None or not current.known
+    if missing or isinstance(current.value, int | float):
+        try:
+            return float(text)
+        except ValueError as err:
+            if not missing:
+                raise HTTPException(400, f"{text!r} is not a number") from err
+    return text
 
 
 @app.post("/api/{tag}/{rev}/review")
