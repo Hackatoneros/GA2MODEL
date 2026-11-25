@@ -10,6 +10,15 @@ Conventions (to be checked against the reference IFCs once the TR dataset is ava
   (head nozzles), measured from that origin. `projection` is the distance from the vessel axis to
   the flange face (shell nozzles); `offset` the radial distance of a head nozzle from the axis.
 - Plan angle (`orientation`): 0 deg = plant North = +Y, growing clockwise seen from above.
+
+Horizontal vessels (`equipment_type = horizontal_vessel`, on saddles) reuse the same fields:
+- The vessel axis runs along +X at Z = `support.height` (base of the saddles to the axis).
+  X = 0 is the first tangent line; `heads.bottom` closes X = 0, `heads.top` closes X = TL-TL.
+- Nozzle `elevation` is the X position along the axis (nozzle axis for shell nozzles, flange face
+  for head nozzles). `orientation` is the angle around the vessel axis: 0 deg = up (+Z), growing
+  clockwise looking along +X (90 deg = -Y). `offset` keeps its meaning for head nozzles.
+- `support.spacing` is the centre-to-centre distance between the two saddles, centred on the
+  shell.
 """
 
 from __future__ import annotations
@@ -81,6 +90,7 @@ class Nozzle(BaseModel):
 class Support(BaseModel):
     kind: Value = Field(default_factory=Value)
     height: Value = Field(default_factory=Value)
+    spacing: Value = Field(default_factory=Value)  # saddles: centre-to-centre distance
 
 
 class DesignData(BaseModel):
