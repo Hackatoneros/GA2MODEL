@@ -12,11 +12,11 @@ from ga2model.schema import BBox, Source
 
 TABLE_TITLES = {
     "nozzle_schedule": (
-        r"NOZZLES?\s+(?:LIST|DATA)|LISTA DE TUBULADURAS|STOMPENLIJST|EQUIPMENT FOR TANK"
+        r"NOZZLES?\s+(?:LIST|DATA|SCHEDULE)|LISTA DE TUBULADURAS|STOMPENLIJST|EQUIPMENT FOR TANK"
     ),
     "loads": r"FORCES?.*MOMENTS?|NOZZLE LOADS|FOUNDATION LOADS|CARGAS EN|LOADS IN",
     "materials": r"MATERIALS?\s+LIST|BILL OF MATERIAL|LISTA DE MATERIALES",
-    "accessories": r"ACCESSORIES|TOEBEHOREN",
+    "accessories": r"ACCESSORIES|TOEBEHOREN|OTHER EQUIPMENT",
     "design_data": r"DESIGN DATA|DATOS DE DISENO",
 }
 COMPONENTS = (
@@ -77,6 +77,14 @@ class DrawingContext:
         for kind, run in titles:
             box = union_bbox([t.bbox for t in run])
             height = max(t.text_height for t in run)
+            image = next(
+                (
+                    r
+                    for r in self.page.raster_regions
+                    if r[0] <= run[0].cx <= r[2] and r[1] <= run[0].cy <= r[3]
+                ),
+                None,
+            )
             lines = [
                 s
                 for s in self.page.segments
@@ -85,7 +93,9 @@ class DrawingContext:
                 and max(s.x0, s.x1) >= box[2]
                 and abs(s.y0 - run[0].cy) < 3 * height
             ]
-            if lines:
+            if image:
+                left, right = image[0], image[2]
+            elif lines:
                 line = min(lines, key=lambda s: s.length)
                 left, right = sorted((line.x0, line.x1))
             else:
@@ -95,8 +105,10 @@ class DrawingContext:
                 for _, r in titles
                 if r[0].cy > run[0].cy + 2 * height and left <= r[0].cx <= right
             ]
-            bottom = min(next_titles, default=self.page.height)
-            regions.append(Region(kind, (left, box[1], right, bottom)))
+            bottom = min(next_titles, default=image[3] if image else self.page.height)
+            region = Region(kind, (left, box[1], right, bottom))
+            if region not in regions:
+                regions.append(region)
         return regions
 
     def region(self, tokens: list[Token]) -> Region | None:
