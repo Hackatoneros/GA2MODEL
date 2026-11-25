@@ -1,7 +1,9 @@
 """Optional reader: a local vision-language model fills what the rules missed.
 
 Talks the OpenAI-compatible chat API that local runtimes serve (llama.cpp `llama-server`,
-Ollama, LM Studio), so the runtime can be swapped without code changes. Only asked for gaps
+Ollama, LM Studio) and Databricks model serving does, so the runtime can be swapped without code
+changes. Servers that reject temperature, seed or JSON-schema output (newer Claude models) get the
+schema in the prompt instead: then the disk cache alone keeps re-runs identical. Only asked for gaps
 (missing or low-confidence fields, or an empty nozzle schedule). Every value it returns is
 grounded back to a located token; ungrounded values keep a low score and go to human review.
 Temperature 0 + fixed seed + a disk cache keep runs repeatable.
@@ -18,6 +20,7 @@ import urllib.request
 from ga2model.config import (
     CACHE_DIR,
     REVIEW_THRESHOLD,
+    VLM_KEY,
     VLM_MAX_SIDE_PX,
     VLM_MODEL,
     VLM_SEED,
@@ -34,8 +37,9 @@ from ga2model.ingest import Page, Token, render_png, union_bbox
 from ga2model.schema import BBox, Equipment, Source, get_value
 
 PROMPT_VERSION = "v1"
+HTTP_BAD_REQUEST = 400
 TIMEOUT_S = 900
-MAX_ANSWER_TOKENS = 2048
+MAX_ANSWER_TOKENS = 4096  # reasoning models spend part of it before answering
 MAX_NOZZLES = 40
 MAX_TILE_DPI = 200
 EMPTY_ANSWER: dict = {"fields": [], "nozzles": []}
@@ -61,11 +65,22 @@ FIELD_HINTS = {
 NOZZLE_KEYS = ("size", "rating", "facing", "service", "elevation", "orientation", "projection")
 
 
+def _headers() -> dict[str, str]:
+    headers = {"Content-Type": "application/json"}
+    if VLM_KEY:
+        headers["Authorization"] = f"Bearer {VLM_KEY}"
+    return headers
+
+
 def served_model() -> str | None:
-    """The model to call: VLM_MODEL if the server has it, else the one it serves; None if down."""
+    """The model to call: VLM_MODEL if the server has it, else the one it serves; None if down.
+    Servers without a model list (Databricks serving endpoints) are taken at VLM_MODEL's word."""
+    request = urllib.request.Request(f"{VLM_URL}/models", headers=_headers())
     try:
-        with urllib.request.urlopen(f"{VLM_URL}/models", timeout=3) as resp:
+        with urllib.request.urlopen(request, timeout=10) as resp:
             models = [m["id"] for m in json.load(resp).get("data", [])]
+    except urllib.error.HTTPError:
+        return VLM_MODEL or None
     except (urllib.error.URLError, OSError, ValueError):
         return None
     if VLM_MODEL:
@@ -145,6 +160,35 @@ def tiles(page: Page) -> list[BBox]:
     ]
 
 
+def _post(payload: dict) -> dict:
+    request = urllib.request.Request(
+        f"{VLM_URL}/chat/completions", data=json.dumps(payload).encode(), headers=_headers()
+    )
+    with urllib.request.urlopen(request, timeout=TIMEOUT_S) as resp:
+        return json.load(resp)["choices"][0]
+
+
+def _plain(payload: dict, schema: dict) -> dict:
+    """The same request without the options some servers reject, the schema moved to the text."""
+    plain = {
+        k: v for k, v in payload.items() if k not in ("temperature", "seed", "response_format")
+    }
+    content = payload["messages"][0]["content"]
+    instruction = "Reply with only a JSON object matching this JSON schema:\n" + json.dumps(schema)
+    text = {"type": "text", "text": content[1]["text"] + "\n" + instruction}
+    plain["messages"] = [{"role": "user", "content": [content[0], text]}]
+    return plain
+
+
+def _answer_text(choice: dict) -> str:
+    """The JSON the model wrote: content may be a list of parts (reasoning + text) or fenced."""
+    content = choice["message"]["content"]
+    if isinstance(content, list):
+        content = "".join(part.get("text", "") for part in content if part.get("type") == "text")
+    start, end = content.find("{"), content.rfind("}")
+    return content[start : end + 1] if start >= 0 else content
+
+
 def _ask(page: Page, tile: BBox, prompt: str, schema: dict, model: str) -> dict:
     longest = max(tile[2] - tile[0], tile[3] - tile[1])
     dpi = int(min(MAX_TILE_DPI, 72 * VLM_MAX_SIDE_PX / longest))
@@ -174,15 +218,14 @@ def _ask(page: Page, tile: BBox, prompt: str, schema: dict, model: str) -> dict:
             "json_schema": {"name": "ga_reading", "schema": schema},
         },
     }
-    request = urllib.request.Request(
-        f"{VLM_URL}/chat/completions",
-        data=json.dumps(payload).encode(),
-        headers={"Content-Type": "application/json"},
-    )
-    with urllib.request.urlopen(request, timeout=TIMEOUT_S) as resp:
-        choice = json.load(resp)["choices"][0]
     try:
-        answer = json.loads(choice["message"]["content"])
+        choice = _post(payload)
+    except urllib.error.HTTPError as err:
+        if err.code != HTTP_BAD_REQUEST:
+            raise
+        choice = _post(_plain(payload, schema))
+    try:
+        answer = json.loads(_answer_text(choice))
     except json.JSONDecodeError:
         # Small models sometimes run past the token limit mid-JSON: no reading for this tile,
         # the rules' values stand, and nothing is cached so a better model can retry.
