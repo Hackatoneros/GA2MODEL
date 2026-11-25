@@ -5,8 +5,9 @@
   fitting that line checks every reading (a misread number falls off the line).
 - Callout: `+30700 TO T.L.` or `EL.+ 2879` written next to the nozzle mark.
 
-Values are kept as written, relative to the drawing's reference (usually a tangent line); the
-source text says which. Converting that datum to the schema's is #22's job.
+Values are kept as written. When the drawing says what they are measured from, the source
+records it (`datum`): `+NNNN TO T.L.` is from the bottom tangent line, and so is `EL.+ NNNN` on a
+sheet that puts the T.L. at `EL ±0.00`. reconcile converts those to the schema's base datum.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from statistics import median
 from ga2model.extract.candidates import Candidate
 from ga2model.extract.layout import phrases, rows, text_of
 from ga2model.extract.units import normalize, to_float
-from ga2model.extract.vocab import marks_of
+from ga2model.extract.vocab import TANGENT_MARKS, marks_of
 from ga2model.ingest import Page, Token
 from ga2model.schema import Source
 
@@ -38,6 +39,10 @@ BUBBLE_ROW_TOL = 0.75
 ABOVE_BAND = (0.75, 1.5)  # text heights above the callout
 
 PLAIN_NUMBER = re.compile(r"\d[\d.,]*")
+# `EL.±0.00`, `EL 0.00`, `+0,00`, `0.00` written next to a T.L. mark: elevations are from it.
+ZERO_LEVEL = re.compile(r"^(?:EL\.?)?\s*[±+]?\s*0[.,]00$")
+ZERO_NEAR_HEIGHTS = 3.0
+TL_WORDS = ("B.T.L.", "BTL", *TANGENT_MARKS)
 # `EL.+ 2879` / `EL.- 410`, or `+30700 TO T.L.` / `-1400 A LA T.L.`
 CALLOUT = re.compile(
     r"(?:EL\.?\s*([+-])\s*(\d[\d.,]*))"
@@ -121,15 +126,29 @@ def _chain_candidates(page: Page, marks: list[tuple[str, Token]]) -> list[Candid
     return [cand for _, cand in best.values()]
 
 
-def _callout_value(text: str) -> float | None:
+def _callout_value(text: str) -> tuple[float, bool] | None:
+    """(value, written `TO T.L.`) of a callout, or None."""
     match = CALLOUT.search(text)
     if not match:
         return None
+    to_tl = not match.group(2)
     sign, number = (match.group(1), match.group(2)) if match.group(2) else match.group(3, 4)
     value = to_float(number)
     if value is None:
         return None
-    return -value if sign == "-" else value
+    return (-value if sign == "-" else value), to_tl
+
+
+def _tl_at_zero(page: Page) -> bool:
+    """The sheet puts the bottom tangent line at level 0: `L.T./T.L.` next to `EL.±0.00`."""
+    zeros = [t for t in page.tokens if ZERO_LEVEL.match(normalize(t.text))]
+    marks = [t for t in page.tokens if normalize(t.text) in TL_WORDS]
+    return any(
+        abs(z.cx - m.cx) <= ZERO_NEAR_HEIGHTS * 4 * z.height
+        and abs(z.cy - m.cy) <= ZERO_NEAR_HEIGHTS * z.height
+        for z in zeros
+        for m in marks
+    )
 
 
 def _callout_marks(phrase: list[Token], marks: list[tuple[str, Token]]) -> list[str]:
@@ -160,12 +179,14 @@ def _callout_marks(phrase: list[Token], marks: list[tuple[str, Token]]) -> list[
 
 def _callout_candidates(page: Page, marks: list[tuple[str, Token]]) -> list[Candidate]:
     found = []
+    el_from_tl = _tl_at_zero(page)
     for row in rows(page.tokens):
         for phrase in phrases(row):
             raw = text_of(phrase)
-            value = _callout_value(normalize(raw))
-            if value is None:
+            read = _callout_value(normalize(raw))
+            if read is None:
                 continue
+            value, to_tl = read
             anchor = phrase[0]
             source = Source(
                 document=page.document,
@@ -173,6 +194,7 @@ def _callout_candidates(page: Page, marks: list[tuple[str, Token]]) -> list[Cand
                 bbox=anchor.bbox,
                 raw_text=raw,
                 method="pdf_text",
+                datum="bottom_tl" if to_tl or el_from_tl else None,
             )
             for mark in _callout_marks(phrase, marks):
                 found.append(Candidate(f"nozzles.{mark}.elevation", value, "mm", source, "label"))
