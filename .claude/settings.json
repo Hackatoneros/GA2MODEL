@@ -34,7 +34,7 @@
           {
             "type": "command",
             "command": "uv run --project \"$CLAUDE_PROJECT_DIR\" python \"$CLAUDE_PROJECT_DIR/scripts/board.py\" hook session",
-            "timeout": 30
+            "timeout": 10
           }
         ]
       }
