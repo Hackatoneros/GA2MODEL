@@ -28,12 +28,17 @@ BASE_SCORE = {
     "dimension": 0.8,
     "plan_angle": 0.8,
     "filename": 0.95,
+    "tag_code": 0.75,
     "keyword": 0.6,
     "model_grounded": 0.7,
     "model_ungrounded": 0.35,
     "derived": 0.6,
     "default": 0.2,
 }
+
+# Equipment type from the letter code in the TAG (BF-C-0001, 62T02): a plant naming convention,
+# so a table to change per client, not a rule. V is left out: it can be vertical or horizontal.
+TAG_TYPE_CODES = {"C": "column", "T": "tank"}
 
 # Optional local vision-language model behind an OpenAI-compatible API:
 # llama.cpp `llama-server` (default port 8080) or Ollama (`http://localhost:11434/v1`).
