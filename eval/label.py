@@ -56,7 +56,7 @@ META_KEYS = ("labelled_by", "checked_by", "nozzles_complete", "date")
 
 def label_path(docs: TagDocuments, rev: str, kind: str) -> Path:
     suffix = "xlsx" if kind == "label" else "json"
-    return truth_dir(docs.ga[rev]) / f"{kind}_{rev}.{suffix}"
+    return truth_dir(docs) / f"{kind}_{rev}.{suffix}"
 
 
 def load_truth(docs: TagDocuments, rev: str) -> dict | None:

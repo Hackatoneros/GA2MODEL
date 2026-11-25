@@ -56,7 +56,7 @@ def _config_snapshot() -> dict:
 def _inputs(docs: TagDocuments) -> dict[str, str]:
     files = [*docs.ga.values(), *docs.hdm_revisions.values(), docs.hdm, docs.vesor]
     files += [docs.structure, docs.reference_ifc]
-    files += sorted(truth_dir(next(iter(docs.ga.values()))).glob("truth_*.json"))
+    files += sorted(truth_dir(docs).glob("truth_*.json"))
     return {p.name: _sha256(p) for p in files if p is not None and p.exists()}
 
 

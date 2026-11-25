@@ -15,6 +15,7 @@ import statistics
 from pathlib import Path
 
 from eval.reference import summarize
+from eval.sets import truth_dir
 from ga2model.config import DATA_DIR, OUTPUTS_DIR
 from ga2model.extract.units import normalize
 from ga2model.ingest import discover
@@ -232,11 +233,11 @@ def score_delta(delta: Delta, old: dict, new: dict) -> dict:
 
 
 def evaluate_tag(tag: str, docs, out_root: Path) -> dict:
-    truth_dir = next(iter(docs.ga.values())).parent / "truth"
+    folder = truth_dir(docs)
     result: dict = {"tag": tag, "revisions": {}}
     truths = {}
     for rev in docs.revisions:
-        truth_file, out_dir = truth_dir / f"truth_{rev}.json", out_root / tag / rev
+        truth_file, out_dir = folder / f"truth_{rev}.json", out_root / tag / rev
         if not truth_file.exists() or not (out_dir / EQUIPMENT_FILE).exists():
             continue
         truths[rev] = json.loads(truth_file.read_text(encoding="utf-8"))
