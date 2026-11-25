@@ -1,9 +1,12 @@
-"""Nozzle orientation from the VESOR plan view, read geometrically.
+"""Nozzle orientation from the VESOR view, read geometrically.
 
-The vessel is the largest circle on the page. Each nozzle is a radial stub leaving that circle;
-its plan angle comes from the stub direction, and the nearest nozzle mark names it. The zero
-direction and the sense of rotation are taken from the `0°` / `90°` (or `N`) labels when the
-drawing has them; otherwise 0° is up (North) and angles grow clockwise (plant convention).
+The vessel is the circle the `0°` / `90°` / `180°` / `270°` labels surround (the largest circle
+when there are none): the plan view of a vertical vessel, the end view of a horizontal one. Each
+nozzle is a radial stub leaving that circle and its angle is the stub direction. A mark right at
+a stub's outer end names it. Marks stacked in bubbles away from the view (common on horizontal
+vessels) name the stub nearest to them in angle, with a lower score so they go to review. A mark
+with no stub near its direction gets no angle. The zero direction and the sense of rotation come
+from the `0°` / `90°` (or `N`) labels; otherwise 0° is up and angles grow clockwise.
 """
 
 from __future__ import annotations
@@ -22,6 +25,11 @@ MARK_SEARCH = 0.6  # a mark belongs to a stub whose outer end is within this man
 LABEL_RING = (0.8, 2.5)  # where 0° / 90° / N labels sit, in radii from the centre
 ZERO_LABELS = ("0°", "N")
 QUARTER_LABELS = ("90°", "E")
+ANGLE_LABELS = ("0°", "90°", "180°", "270°")
+MIN_VIEW_RADIUS = 0.25  # the vessel circle is at least this fraction of the label distance
+MARK_RING = (1.0, 6.0)  # bubbles naming nozzles of the view sit this far out, in radii
+BUBBLE_SNAP_DEG = 25.0  # a bubble names the stub nearest in angle within this tolerance
+BUBBLE_PENALTY = -0.25  # named by direction only, not by a leader to the stub
 
 
 def _bearing(circle: Circle, x: float, y: float) -> float:
@@ -69,29 +77,66 @@ def _frame(circle: Circle, tokens: list[Token]) -> tuple[float, int]:
     return zero, 1 if (quarter - zero) % 360 < 180 else -1
 
 
+def _view_circle(page: Page) -> Circle:
+    """The circle the angle labels surround; the largest circle when the page has no labels."""
+    labels = [t for t in page.tokens if normalize(t.text) in ANGLE_LABELS]
+    if len(labels) < 2:
+        return max(page.circles, key=lambda c: c.r)
+    cx = sum(t.cx for t in labels) / len(labels)
+    cy = sum(t.cy for t in labels) / len(labels)
+    reach = sum(math.hypot(t.cx - cx, t.cy - cy) for t in labels) / len(labels)
+    big = [c for c in page.circles if c.r >= MIN_VIEW_RADIUS * reach] or page.circles
+    return min(big, key=lambda c: math.hypot(c.cx - cx, c.cy - cy))
+
+
+def _angle_gap(a: float, b: float) -> float:
+    return abs((a - b + 180) % 360 - 180)
+
+
+def _stub_for(circle: Circle, stubs, token: Token) -> tuple[float, float] | None:
+    """(stub bearing, score bonus) of the stub a mark names, or None."""
+    bearing, ox, oy = min(stubs, key=lambda s: math.hypot(token.cx - s[1], token.cy - s[2]))
+    if math.hypot(token.cx - ox, token.cy - oy) <= MARK_SEARCH * circle.r:
+        return bearing, 0.0
+    dist = _distance(circle, token.cx, token.cy) / circle.r
+    if not MARK_RING[0] <= dist <= MARK_RING[1]:
+        return None
+    direction = _bearing(circle, token.cx, token.cy)
+    bearing = min((s[0] for s in stubs), key=lambda b: _angle_gap(b, direction))
+    if _angle_gap(bearing, direction) > BUBBLE_SNAP_DEG:
+        return None
+    return bearing, BUBBLE_PENALTY
+
+
 def read_page(page: Page) -> list[Candidate]:
     if not page.circles:
         return []
-    circle = max(page.circles, key=lambda c: c.r)
-    zero, sense = _frame(circle, page.tokens)
+    circle = _view_circle(page)
     stubs = _stubs(circle, page.segments)
+    if not stubs:
+        return []
+    zero, sense = _frame(circle, page.tokens)
     found = []
     for token in page.tokens:
         mark = clean_mark(normalize(token.text))
-        if not NOZZLE_MARK.match(mark) or not stubs:
+        if not NOZZLE_MARK.match(mark):
             continue
-        bearing, ox, oy = min(stubs, key=lambda s: math.hypot(token.cx - s[1], token.cy - s[2]))
-        if math.hypot(token.cx - ox, token.cy - oy) > MARK_SEARCH * circle.r:
+        hit = _stub_for(circle, stubs, token)
+        if hit is None:
             continue
-        angle = round(((bearing - zero) * sense) % 360, 1)
+        bearing, bonus = hit
+        angle = round(((bearing - zero) * sense) % 360, 1) % 360  # 359.97 rounds to 0, not 360
+        how = "at its stub" if bonus == 0 else "nearest stub in its direction"
         source = Source(
             document=page.document,
             page=page.number,
             bbox=token.bbox,
-            raw_text=f"{token.text} at {angle}°",
+            raw_text=f"{token.text} at {angle}° ({how})",
             method="vector",
         )
-        found.append(Candidate(f"nozzles.{mark}.orientation", angle, "deg", source, "plan_angle"))
+        found.append(
+            Candidate(f"nozzles.{mark}.orientation", angle, "deg", source, "plan_angle", bonus)
+        )
     return found
 
 

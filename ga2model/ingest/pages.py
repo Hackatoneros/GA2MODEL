@@ -2,15 +2,33 @@
 
 from __future__ import annotations
 
+import math
+from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import numpy as np
 import pymupdf
 
 from ga2model.config import RENDER_DPI
 from ga2model.schema import BBox
 
 AXIS_TOL = 0.5  # pt: a segment is horizontal/vertical when its other extent is below this
+
+# Many CAD exports draw curves as chains of tiny straight pieces, each its own path.
+POLY_PIECE_MAX_PT = 12.0  # only pieces shorter than this can be part of a drawn curve
+JOIN_TOL_PT = 0.05  # piece ends closer than this are the same point
+MAX_TURN_DEG = 30.0  # a sharper bend between two pieces ends the curve (a corner)
+STRAIGHT_TURN_DEG = 1.0  # every bend below this: the chain is one straight line
+MIN_CURVE_PIECES = 8
+CURVE_FIT_TOL = 0.03  # max distance from the fitted circle, as a fraction of its radius
+MIN_CURVE_RADIUS_PT = 3.0  # smaller round chains are lettering, not drawing
+MIN_ARC_SPAN_DEG = 20.0
+FULL_CIRCLE_DEG = 330.0  # chains covering this much of the circle are read as whole circles
+# Arcs of one circle cut apart by the lines that meet it (a shell with its nozzles): same centre
+# and radius within this, and together covering this much, are read as that circle.
+SAME_CIRCLE_TOL_PT = 2.0
+CUT_CIRCLE_DEG = 270.0
 
 
 @dataclass(frozen=True)
@@ -142,6 +160,163 @@ def _segments(drawings: list[dict]) -> list[Segment]:
     return segments
 
 
+def _piece_nodes(pieces: list[Segment]) -> tuple[np.ndarray, np.ndarray]:
+    """(node id of both ends of each piece, node coordinates): ends that coincide share an id,
+    so pieces stored as separate paths still connect."""
+    ends = np.array([(s.x0, s.y0, s.x1, s.y1) for s in pieces], dtype=float).reshape(-1, 2)
+    grid = np.round(ends / JOIN_TOL_PT).astype(np.int64)
+    keys = grid[:, 0] * (1 << 32) + grid[:, 1]  # one number per point: 1-D unique is faster
+    _, first, ids = np.unique(keys, return_index=True, return_inverse=True)
+    return ids.reshape(-1, 2), ends[first]
+
+
+def _chains(ends: np.ndarray) -> list[tuple[list[int], list[int]]]:
+    """(node path, piece path) of every run of pieces joined end to end; a node shared by other
+    than two pieces (a fork or a loose end) stops the run."""
+    end_list = ends.tolist()  # plain lists: indexing numpy one item at a time is slow
+    by_node: dict[int, list[int]] = defaultdict(list)
+    for piece, (a, b) in enumerate(end_list):
+        if a != b:
+            by_node[a].append(piece)
+            by_node[b].append(piece)
+    used = [False] * len(ends)
+
+    def walk(node: int, piece: int) -> tuple[list[int], list[int]]:
+        nodes, pieces = [node], []
+        while True:
+            used[piece] = True
+            pieces.append(piece)
+            a, b = end_list[piece]
+            node = b if a == node else a
+            nodes.append(node)
+            following = [p for p in by_node[node] if not used[p]]
+            if len(by_node[node]) != 2 or not following:
+                return nodes, pieces
+            piece = following[0]
+
+    starts = [n for n, ps in by_node.items() if len(ps) != 2]
+    loops = [n for n, ps in by_node.items() if len(ps) == 2]  # what is left after the runs
+    chains = []
+    for node in [*starts, *loops]:
+        for piece in by_node[node]:
+            if not used[piece]:
+                chains.append(walk(node, piece))
+    return chains
+
+
+def _turns(points: list[list[float]]) -> list[float]:
+    """Signed bend in degrees between consecutive pieces of a polyline (plain Python: chains are
+    short and numpy's per-call cost would dominate)."""
+    heading = [
+        math.degrees(math.atan2(q[1] - p[1], q[0] - p[0]))
+        for p, q in zip(points, points[1:], strict=False)
+    ]
+    return [(b - a + 180.0) % 360.0 - 180.0 for a, b in zip(heading, heading[1:], strict=False)]
+
+
+def _split_at_corners(turns: list[float], n_nodes: int) -> list[slice]:
+    """Node ranges of a chain between sharp bends or changes of bending side."""
+    cuts = [0]
+    side = 0.0
+    for i, turn in enumerate(turns, start=1):
+        if abs(turn) > MAX_TURN_DEG or (abs(turn) > STRAIGHT_TURN_DEG and turn * side < 0):
+            cuts.append(i)
+            side = 0.0
+        if abs(turn) > STRAIGHT_TURN_DEG:
+            side = turn
+    cuts.append(n_nodes - 1)
+    return [slice(a, b + 1) for a, b in zip(cuts, cuts[1:], strict=False) if b > a]
+
+
+def _fit_circle(points: np.ndarray) -> Circle | None:
+    """Least-squares circle through the points, if they all lie close to it."""
+    x, y = points[:, 0], points[:, 1]
+    lhs = np.column_stack([x, y, np.ones_like(x)])
+    (d, e, f), *_ = np.linalg.lstsq(lhs, -(x * x + y * y), rcond=None)
+    cx, cy = -d / 2, -e / 2
+    r_squared = cx * cx + cy * cy - f
+    if r_squared <= 0:
+        return None
+    r = math.sqrt(r_squared)
+    if r < MIN_CURVE_RADIUS_PT or np.max(np.abs(np.hypot(x - cx, y - cy) - r)) > CURVE_FIT_TOL * r:
+        return None
+    return Circle(float(cx), float(cy), r)
+
+
+def _span_deg(circle: Circle, points: np.ndarray) -> float:
+    angles = np.unwrap(np.arctan2(points[:, 1] - circle.cy, points[:, 0] - circle.cx))
+    return float(np.degrees(abs(angles[-1] - angles[0])))
+
+
+def _join_cut_circles(arcs: list[tuple[Circle, float]]) -> list[Circle]:
+    """Circles whose arcs (circle fit, span in degrees) together cover most of the way round."""
+    groups: dict[tuple[int, int, int], list[tuple[Circle, float]]] = defaultdict(list)
+    for arc in arcs:
+        circle = arc[0]
+        key = tuple(round(v / SAME_CIRCLE_TOL_PT) for v in (circle.cx, circle.cy, circle.r))
+        groups[key].append(arc)
+    joined = []
+    for group in groups.values():
+        if sum(span for _, span in group) >= CUT_CIRCLE_DEG:
+            n = len(group)
+            joined.append(
+                Circle(
+                    sum(c.cx for c, _ in group) / n,
+                    sum(c.cy for c, _ in group) / n,
+                    sum(c.r for c, _ in group) / n,
+                )
+            )
+    return joined
+
+
+def _rebuild_polylines(segments: list[Segment]) -> tuple[list[Segment], list[Circle]]:
+    """Turn chains of tiny pieces back into what they draw: one segment for a straight run,
+    a circle for a closed round run or for arcs that together go most of the way round. Other
+    arcs are dropped: no reader uses them and they are most of the noise. Anything else is kept
+    as it was."""
+    kept, short = [], []
+    for s in segments:
+        (short if s.length < POLY_PIECE_MAX_PT else kept).append(s)
+    if not short:
+        return segments, []
+    ends, node_points = _piece_nodes(short)
+    # Most short pieces are lone dashes of dashed or centre lines: keep them without walking.
+    degree = np.bincount(ends.ravel(), minlength=len(node_points))
+    lone = (degree[ends[:, 0]] == 1) & (degree[ends[:, 1]] == 1)
+    kept += [short[i] for i in np.flatnonzero(lone)]
+    ends = np.where(lone[:, None], -1, ends)  # -1: no node, so the walk never reaches them
+    points = node_points.tolist()
+    circles, arcs = [], []
+    for nodes, pieces in _chains(ends):
+        if len(pieces) == 1:
+            kept.append(short[pieces[0]])
+            continue
+        chain_points = [points[n] for n in nodes]
+        chain_turns = _turns(chain_points)
+        for run in _split_at_corners(chain_turns, len(nodes)):
+            run_nodes, run_pieces = nodes[run], pieces[run.start : run.stop - 1]
+            run_points = chain_points[run]
+            turns = chain_turns[run.start : run.stop - 2]  # bends inside this run only
+            if len(run_pieces) > 1 and all(abs(t) < STRAIGHT_TURN_DEG for t in turns):
+                (x0, y0), (x1, y1) = run_points[0], run_points[-1]
+                kept.append(Segment(x0, y0, x1, y1))
+                continue
+            if len(run_pieces) < MIN_CURVE_PIECES:
+                kept += [short[p] for p in run_pieces]
+                continue
+            run_array = np.asarray(run_points)
+            circle = _fit_circle(run_array)
+            span = _span_deg(circle, run_array) if circle else 0.0
+            closed = run_nodes[0] == run_nodes[-1]
+            if circle and (closed or span >= FULL_CIRCLE_DEG):
+                circles.append(circle)
+            elif circle and span >= MIN_ARC_SPAN_DEG:
+                arcs.append((circle, span))
+            else:
+                kept += [short[p] for p in run_pieces]
+    return kept, circles + _join_cut_circles(arcs)
+
+
 def load_pages(path: Path) -> list[Page]:
     """PDF pages with tokens + segments; images become one page without tokens."""
     pages = []
@@ -149,6 +324,7 @@ def load_pages(path: Path) -> list[Page]:
         is_pdf = doc.is_pdf
         for page in doc:
             drawings = page.get_drawings() if is_pdf else []
+            segments, polyline_circles = _rebuild_polylines(_segments(drawings))
             pages.append(
                 Page(
                     document=path.name,
@@ -157,8 +333,8 @@ def load_pages(path: Path) -> list[Page]:
                     width=page.rect.width,
                     height=page.rect.height,
                     tokens=_tokens(page) if is_pdf else [],
-                    segments=_segments(drawings),
-                    circles=_circles(drawings),
+                    segments=segments,
+                    circles=_circles(drawings) + polyline_circles,
                 )
             )
     return pages
