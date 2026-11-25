@@ -5,8 +5,11 @@ Guía práctica. El porqué y las convenciones están en [EVAL_PLAN.md](EVAL_PLA
 ## Antes de empezar
 - `data/tr/`: el dataset de TR (ver AGENTS.md > Data).
 - `data/tr_truth/BF-C-0003/truth_rev1.json` y `truth_rev2.json`: las respuestas leídas de los
-  planos (180 campos por revisión). Están fuera de git: pídelas al equipo como el dataset. Sin
-  ellas solo hay métricas de salud, no de acierto.
+  planos (180 campos por revisión). Están fuera de git y fuera del espacio compartido de
+  Databricks (lo ven otros equipos): pídelas por el canal privado del equipo. Sin ellas solo hay
+  métricas de salud, no de acierto.
+- **La primera vez**, crea tu referencia (las ejecuciones se guardan solo en tu portátil):
+  `uv run python -m eval.run --label baseline --baseline`
 
 ## El ciclo: 4 comandos
 ```bash
