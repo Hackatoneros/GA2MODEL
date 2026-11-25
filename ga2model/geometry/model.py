@@ -1,0 +1,233 @@
+"""Parametric equipment: turn an `Equipment` into solids placed in mm (vertical vessel family).
+
+Each part lists the schema paths it is built from: the link from a 3D element back to the
+values, and from there to the drawing region they were read from.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+from ga2model.schema import Equipment, Head, Nozzle
+
+Vec3 = tuple[float, float, float]
+UP: Vec3 = (0.0, 0.0, 1.0)
+DOWN: Vec3 = (0.0, 0.0, -1.0)
+
+# Simplified catalogue data (ASME B36.10 pipe OD, B16.5 class 150 flange OD), mm by DN.
+PIPE_OD = {
+    15: 21.3, 20: 26.7, 25: 33.4, 32: 42.2, 40: 48.3, 50: 60.3, 65: 73.0, 80: 88.9, 90: 101.6,
+    100: 114.3, 125: 141.3, 150: 168.3, 200: 219.1, 250: 273.1, 300: 323.9, 350: 355.6,
+    400: 406.4, 450: 457.0, 500: 508.0, 600: 610.0, 700: 711.0, 750: 762.0, 800: 813.0,
+    900: 914.0, 1000: 1016.0, 1200: 1219.0,
+}  # fmt: skip
+FLANGE_OD = {
+    15: 89, 20: 98, 25: 108, 32: 117, 40: 127, 50: 152, 65: 178, 80: 190, 90: 216, 100: 229,
+    125: 254, 150: 279, 200: 343, 250: 406, 300: 483, 350: 533, 400: 597, 450: 635, 500: 698,
+    600: 813,
+}  # fmt: skip
+DEFAULT_DN = 100
+NECK_WALL_RATIO = 0.08
+FLANGE_THICKNESS_RATIO = 0.1
+MIN_FLANGE_THICKNESS = 20.0
+MIN_NECK_OUTSIDE = 50.0  # minimum visible neck beyond the shell when projection is too short
+HEAD_NOZZLE_STANDOUT = 200.0  # flange face above the head when the elevation is unknown
+LEG_SIZE = 200.0
+LEG_COUNT = 4
+LEG_OVERLAP = 300.0  # legs run this far up the shell
+SKIRT_THICKNESS_RATIO = 1.0  # skirt plate = shell thickness
+
+
+@dataclass(frozen=True)
+class Cylinder:
+    start: Vec3
+    axis: Vec3
+    length: float
+    radius: float
+    inner_radius: float | None = None
+
+
+@dataclass(frozen=True)
+class HeadSolid:
+    """Revolved head profile: `base` is the centre of the tangent line, `axis` points outwards."""
+
+    base: Vec3
+    axis: Vec3
+    radius: float
+    depth: float
+    kind: str
+
+
+@dataclass(frozen=True)
+class Box:
+    centre: Vec3
+    size: Vec3
+
+
+Solid = Cylinder | HeadSolid | Box
+
+
+@dataclass
+class Part:
+    name: str
+    role: str  # shell | head | nozzle | support
+    solids: list[Solid]
+    paths: list[str]
+    notes: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Frame:
+    """Main dimensions every part needs, resolved once."""
+
+    inner_radius: float
+    thickness: float
+    tangent_length: float
+    bottom_tl: float
+
+    @property
+    def outer_radius(self) -> float:
+        return self.inner_radius + self.thickness
+
+    @property
+    def top_tl(self) -> float:
+        return self.bottom_tl + self.tangent_length
+
+
+def _num(value: float | None, name: str) -> float:
+    if value is None:
+        raise ValueError(f"geometry needs {name}; it was not extracted and has no default")
+    return float(value)
+
+
+def _frame(eq: Equipment) -> Frame:
+    return Frame(
+        inner_radius=_num(eq.shell.inner_diameter.number, "shell.inner_diameter") / 2,
+        thickness=_num(eq.shell.thickness.number, "shell.thickness"),
+        tangent_length=_num(eq.shell.tangent_length.number, "shell.tangent_length"),
+        bottom_tl=_num(eq.support.height.number, "support.height"),
+    )
+
+
+def _add(a: Vec3, b: Vec3, k: float = 1.0) -> Vec3:
+    return (a[0] + k * b[0], a[1] + k * b[1], a[2] + k * b[2])
+
+
+def plan_direction(angle_deg: float) -> Vec3:
+    """Plant convention: 0 deg = North = +Y, clockwise seen from above."""
+    rad = math.radians(angle_deg)
+    return (math.sin(rad), math.cos(rad), 0.0)
+
+
+def _shell(frame: Frame) -> Part:
+    solid = Cylinder(
+        (0, 0, frame.bottom_tl), UP, frame.tangent_length, frame.outer_radius, frame.inner_radius
+    )
+    paths = ["shell.inner_diameter", "shell.thickness", "shell.tangent_length", "support.height"]
+    return Part("Shell", "shell", [solid], paths)
+
+
+def _head(frame: Frame, head: Head) -> Part:
+    top = head.position == "top"
+    depth = (head.depth.number or 0.0) + frame.thickness
+    base = (0.0, 0.0, frame.top_tl if top else frame.bottom_tl)
+    solid = HeadSolid(base, UP if top else DOWN, frame.outer_radius, depth, str(head.kind.value))
+    pos = head.position
+    paths = [f"heads.{pos}.kind", f"heads.{pos}.depth", "shell.inner_diameter"]
+    return Part(f"Head {pos}", "head", [solid], paths)
+
+
+def _support(frame: Frame, eq: Equipment) -> Part:
+    kind = str(eq.support.kind.value)
+    paths = ["support.kind", "support.height"]
+    if kind == "legs":
+        radius = frame.outer_radius - LEG_SIZE / 2
+        height = frame.bottom_tl + LEG_OVERLAP
+        legs = [
+            Box(
+                _add((0, 0, height / 2), plan_direction(45 + 90 * i), radius),
+                (LEG_SIZE,) * 2 + (height,),
+            )
+            for i in range(LEG_COUNT)
+        ]
+        return Part("Support legs", "support", legs, paths)
+    inner = frame.outer_radius - frame.thickness * SKIRT_THICKNESS_RATIO
+    skirt = Cylinder((0, 0, 0), UP, frame.bottom_tl, frame.outer_radius, inner)
+    notes = [] if kind == "skirt" else [f"support '{kind}' modelled as a skirt"]
+    return Part("Support skirt", "support", [skirt], paths, notes)
+
+
+def _flange_size(dn: float) -> tuple[float, float, float]:
+    """(pipe radius, flange radius, flange thickness) for a nominal size."""
+    key = min(PIPE_OD, key=lambda k: abs(k - dn))
+    pipe_od = PIPE_OD[key]
+    flange_od = FLANGE_OD.get(key, pipe_od * 1.6 + 50)
+    return pipe_od / 2, flange_od / 2, max(MIN_FLANGE_THICKNESS, FLANGE_THICKNESS_RATIO * flange_od)
+
+
+def _nozzle_solids(start: Vec3, axis: Vec3, neck: float, dn: float) -> list[Solid]:
+    pipe_r, flange_r, flange_t = _flange_size(dn)
+    neck_solid = Cylinder(start, axis, neck, pipe_r, pipe_r * (1 - NECK_WALL_RATIO))
+    flange = Cylinder(
+        _add(start, axis, neck), axis, flange_t, flange_r, pipe_r * (1 - NECK_WALL_RATIO)
+    )
+    return [neck_solid, flange]
+
+
+def _shell_nozzle(frame: Frame, nozzle: Nozzle, dn: float) -> tuple[list[Solid], list[str]]:
+    direction = plan_direction(nozzle.orientation.number or 0.0)
+    elevation = _num(nozzle.elevation.number, f"nozzles.{nozzle.mark}.elevation")
+    _, _, flange_t = _flange_size(dn)
+    projection = nozzle.projection.number or 0.0
+    notes = []
+    if projection < frame.outer_radius + flange_t + MIN_NECK_OUTSIDE:
+        projection = frame.outer_radius + flange_t + MIN_NECK_OUTSIDE
+        notes.append("projection shorter than the shell radius: drawn at the minimum")
+    start = _add((0, 0, elevation), direction, frame.inner_radius)
+    neck = projection - flange_t - frame.inner_radius
+    return _nozzle_solids(start, direction, neck, dn), notes
+
+
+def _head_nozzle(frame: Frame, eq: Equipment, nozzle: Nozzle, dn: float) -> list[Solid]:
+    top = nozzle.location.value == "top_head"
+    head = next(h for h in eq.heads if h.position == ("top" if top else "bottom"))
+    depth = (head.depth.number or 0.0) + frame.thickness
+    axis = UP if top else DOWN
+    tl = frame.top_tl if top else frame.bottom_tl
+    face = nozzle.elevation.number
+    if face is None:
+        face = tl + (depth + HEAD_NOZZLE_STANDOUT) * axis[2]
+    offset = nozzle.offset.number or 0.0
+    centre = _add((0, 0, tl), plan_direction(nozzle.orientation.number or 0.0), offset)
+    _, _, flange_t = _flange_size(dn)
+    neck = abs(face - tl) - flange_t
+    return _nozzle_solids(centre, axis, neck, dn)
+
+
+def _nozzle(frame: Frame, eq: Equipment, nozzle: Nozzle) -> Part:
+    dn = nozzle.size_dn.number or DEFAULT_DN
+    base = f"nozzles.{nozzle.mark}"
+    paths = [f"{base}.{f}" for f in ("size_dn", "location", "elevation", "orientation")]
+    notes = [] if nozzle.size_dn.number else [f"size unknown: drawn as DN{DEFAULT_DN}"]
+    if nozzle.location.value in ("top_head", "bottom_head"):
+        solids = _head_nozzle(frame, eq, nozzle, dn)
+        paths.append(f"{base}.offset")
+    else:
+        solids, extra = _shell_nozzle(frame, nozzle, dn)
+        notes += extra
+        paths.append(f"{base}.projection")
+    return Part(nozzle.mark, "nozzle", solids, paths, notes)
+
+
+def build_parts(eq: Equipment) -> list[Part]:
+    frame = _frame(eq)
+    parts = [_shell(frame)]
+    parts += [_head(frame, head) for head in eq.heads]
+    parts.append(_support(frame, eq))
+    parts += [
+        _nozzle(frame, eq, n)
+        for n in eq.nozzles
+        if n.elevation.known or n.location.value != "shell"
+    ]
+    return parts
