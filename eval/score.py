@@ -14,13 +14,17 @@ import math
 from pathlib import Path
 
 from eval.reference import summarize
-from ga2model.config import AGREE_ABS_MM, AGREE_REL, DATA_DIR, OUTPUTS_DIR
+from ga2model.config import DATA_DIR, OUTPUTS_DIR
 from ga2model.extract.units import normalize
 from ga2model.ingest import discover
 from ga2model.pipeline import EQUIPMENT_FILE, IFC_FILE, load_equipment
 from ga2model.schema import Delta, Equipment, get_value
 
 CALIBRATION_BINS = 5
+# Numeric match: within 1 unit or 0.2 %, whichever is smaller, never below 0.01.
+SCORE_TOL_ABS = 1.0
+SCORE_TOL_REL = 0.002
+SCORE_TOL_FLOOR = 0.01
 REPORT_DIR = OUTPUTS_DIR / "eval"
 
 
@@ -32,8 +36,14 @@ def _matches(found, expected) -> bool:
             return len(found) == len(expected) and all(map(_matches, found, expected))
         return any(_matches(found, option) for option in expected)
     if isinstance(expected, int | float) and isinstance(found, int | float):
-        return abs(found - expected) <= max(AGREE_ABS_MM, AGREE_REL * abs(expected))
+        return abs(found - expected) <= tolerance(expected)
     return normalize(str(found)) == normalize(str(expected))
+
+
+def tolerance(expected: float) -> float:
+    """Scoring is stricter than the extraction agreement (AGREE_*): a relative tolerance on a
+    13 m elevation would hide a 50 mm nozzle move, and 1 unit would accept 5 for 4.9 barg."""
+    return max(SCORE_TOL_FLOOR, min(SCORE_TOL_ABS, SCORE_TOL_REL * abs(expected)))
 
 
 def score_attributes(eq: Equipment, truth: dict) -> list[dict]:
