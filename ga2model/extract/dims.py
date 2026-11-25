@@ -9,6 +9,7 @@ vertical dimensions (TL-TL, base-TL), on a horizontal one the horizontal TL-TL d
 from __future__ import annotations
 
 import re
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from statistics import median
 
@@ -54,22 +55,48 @@ def _dimension_value(text: str) -> tuple[float, str] | None:
     return None
 
 
-def _line_for(token: Token, segments: list[Segment]) -> Segment | None:
-    """Nearest segment parallel to the text that spans the text's centre."""
-    best, best_dist = None, SEARCH_PT
-    for seg in segments:
+@dataclass
+class _Lines:
+    """Possible dimension lines of one direction, sorted by their offset across the line (x of a
+    vertical line, y of a horizontal one): a number then only looks at the few lines within
+    SEARCH_PT of it instead of every segment of the page (up to ~10^5)."""
+
+    offsets: list[float]
+    lines: list[tuple[int, Segment]]  # (order on the page, segment): ties keep page order
+
+    @classmethod
+    def of(cls, items: list[tuple[float, int, Segment]]) -> _Lines:
+        items.sort(key=lambda item: (item[0], item[1]))
+        return cls([offset for offset, _, _ in items], [(i, seg) for _, i, seg in items])
+
+    def near(self, offset: float) -> list[tuple[int, Segment]]:
+        start = bisect_left(self.offsets, offset - SEARCH_PT)
+        return self.lines[start : bisect_right(self.offsets, offset + SEARCH_PT)]
+
+
+def _dimension_lines(segments: list[Segment]) -> tuple[_Lines, _Lines]:
+    """(vertical, horizontal) segments long enough to carry a dimension."""
+    vertical, horizontal = [], []
+    for i, seg in enumerate(segments):
         if seg.length < MIN_DIM_LINE_PT:
             continue
-        if token.vertical and seg.vertical:
-            spans = min(seg.y0, seg.y1) <= token.cy <= max(seg.y0, seg.y1)
-            dist = abs(seg.x0 - token.cx)
-        elif not token.vertical and seg.horizontal:
-            spans = min(seg.x0, seg.x1) <= token.cx <= max(seg.x0, seg.x1)
-            dist = abs(seg.y0 - token.cy)
-        else:
-            continue
-        if spans and dist < best_dist:
-            best, best_dist = seg, dist
+        if seg.vertical:
+            vertical.append((seg.x0, i, seg))
+        elif seg.horizontal:
+            horizontal.append((seg.y0, i, seg))
+    return _Lines.of(vertical), _Lines.of(horizontal)
+
+
+def _line_for(token: Token, vertical: _Lines, horizontal: _Lines) -> Segment | None:
+    """Nearest segment parallel to the text that spans the text's centre."""
+    offset, along = (token.cx, token.cy) if token.vertical else (token.cy, token.cx)
+    best, best_key = None, (SEARCH_PT, -1)
+    for order, seg in (vertical if token.vertical else horizontal).near(offset):
+        start, end = (seg.y0, seg.y1) if token.vertical else (seg.x0, seg.x1)
+        dist = abs((seg.x0 if token.vertical else seg.y0) - offset)
+        spans = min(start, end) <= along <= max(start, end)
+        if spans and (dist, order) < best_key:  # nearest first, then page order (as before)
+            best, best_key = seg, (dist, order)
     return best
 
 
@@ -84,12 +111,13 @@ def _between_marks(segment: Segment, mark_x: list[float]) -> bool:
 
 def find_dimensions(page: Page) -> list[Dimension]:
     tangent_x = _mark_x(page, TANGENT_MARKS)
+    vertical, horizontal = _dimension_lines(page.segments)
     dims = []
     for token in page.tokens:
         parsed = _dimension_value(token.text)
         if parsed is None:
             continue
-        segment = _line_for(token, page.segments)
+        segment = _line_for(token, vertical, horizontal)
         if segment is None:
             continue
         # Plain horizontal numbers are mostly table cells: keep them only on a TL-to-TL line.
