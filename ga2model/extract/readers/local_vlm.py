@@ -1,8 +1,10 @@
-"""Optional reader: a local vision-language model served by Ollama fills what the rules missed.
+"""Optional reader: a local vision-language model fills what the rules missed.
 
-Only asked for gaps (missing or low-confidence fields, or an empty nozzle schedule). Every value
-it returns is grounded back to a located token; ungrounded values keep a low score and go to
-human review. Temperature 0 + fixed seed + a disk cache keep runs repeatable.
+Talks the OpenAI-compatible chat API that local runtimes serve (llama.cpp `llama-server`,
+Ollama, LM Studio), so the runtime can be swapped without code changes. Only asked for gaps
+(missing or low-confidence fields, or an empty nozzle schedule). Every value it returns is
+grounded back to a located token; ungrounded values keep a low score and go to human review.
+Temperature 0 + fixed seed + a disk cache keep runs repeatable.
 """
 
 from __future__ import annotations
@@ -15,11 +17,11 @@ import urllib.request
 
 from ga2model.config import (
     CACHE_DIR,
-    OLLAMA_MODEL,
-    OLLAMA_URL,
     REVIEW_THRESHOLD,
     VLM_MAX_SIDE_PX,
+    VLM_MODEL,
     VLM_SEED,
+    VLM_URL,
 )
 from ga2model.extract.candidates import Candidate
 from ga2model.extract.layout import parse_field, phrases, rows, text_of
@@ -31,7 +33,7 @@ from ga2model.schema import Equipment, Source, get_value
 
 PROMPT_VERSION = "v1"
 TIMEOUT_S = 900
-CONTEXT_TOKENS = 8192
+MAX_ANSWER_TOKENS = 2048
 NUMBER_MATCH_TOL = 0.5
 SPEC_BY_PATH = {spec.path: spec for spec in reversed(FIELDS)}
 FIELD_HINTS = {
@@ -54,13 +56,16 @@ FIELD_HINTS = {
 NOZZLE_KEYS = ("size", "rating", "facing", "service", "elevation", "orientation", "projection")
 
 
-def available() -> bool:
+def served_model() -> str | None:
+    """The model to call: VLM_MODEL if the server has it, else the one it serves; None if down."""
     try:
-        with urllib.request.urlopen(f"{OLLAMA_URL}/api/tags", timeout=3) as resp:
-            models = {m["name"] for m in json.load(resp).get("models", [])}
-    except (urllib.error.URLError, OSError):
-        return False
-    return OLLAMA_MODEL in models or f"{OLLAMA_MODEL}:latest" in models
+        with urllib.request.urlopen(f"{VLM_URL}/models", timeout=3) as resp:
+            models = [m["id"] for m in json.load(resp).get("data", [])]
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+    if VLM_MODEL:
+        return VLM_MODEL if VLM_MODEL in models else None
+    return models[0] if models else None
 
 
 def gaps(eq: Equipment) -> list[str]:
@@ -117,31 +122,42 @@ def _prompt(paths: list[str], want_nozzles: bool) -> str:
     return "\n".join(lines)
 
 
-def _ask(page: Page, prompt: str, schema: dict) -> dict:
+def _ask(page: Page, prompt: str, schema: dict, model: str) -> dict:
     dpi = int(min(150, 72 * VLM_MAX_SIDE_PX / max(page.width, page.height)))
     image = render_png(page.path, page.number, dpi=dpi)
-    key = hashlib.sha256(
-        image + prompt.encode() + json.dumps(schema).encode() + OLLAMA_MODEL.encode()
-    ).hexdigest()
+    request_id = PROMPT_VERSION + model + prompt + json.dumps(schema)
+    key = hashlib.sha256(image + request_id.encode()).hexdigest()
     cache = CACHE_DIR / "vlm" / f"{key}.json"
     if cache.exists():
         return json.loads(cache.read_text(encoding="utf-8"))
+    image_url = "data:image/png;base64," + base64.b64encode(image).decode()
     payload = {
-        "model": OLLAMA_MODEL,
+        "model": model,
         "messages": [
-            {"role": "user", "content": prompt, "images": [base64.b64encode(image).decode()]}
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image_url", "image_url": {"url": image_url}},
+                    {"type": "text", "text": prompt},
+                ],
+            }
         ],
-        "stream": False,
-        "format": schema,
-        "options": {"temperature": 0, "seed": VLM_SEED, "num_ctx": CONTEXT_TOKENS},
+        "temperature": 0,
+        "seed": VLM_SEED,
+        "max_tokens": MAX_ANSWER_TOKENS,
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {"name": "ga_reading", "schema": schema},
+        },
     }
     request = urllib.request.Request(
-        f"{OLLAMA_URL}/api/chat",
+        f"{VLM_URL}/chat/completions",
         data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json"},
     )
     with urllib.request.urlopen(request, timeout=TIMEOUT_S) as resp:
-        answer = json.loads(json.load(resp)["message"]["content"])
+        content = json.load(resp)["choices"][0]["message"]["content"]
+    answer = json.loads(content)
     cache.parent.mkdir(parents=True, exist_ok=True)
     cache.write_text(json.dumps(answer, indent=2), encoding="utf-8")
     return answer
@@ -179,7 +195,7 @@ def _candidate(path: str, value, unit, source: Source) -> Candidate:
     return Candidate(path, value, unit, source, origin)
 
 
-def read_gaps(pages: list[Page], eq: Equipment) -> list[Candidate]:
+def read_gaps(pages: list[Page], eq: Equipment, model: str) -> list[Candidate]:
     paths = gaps(eq)
     want_nozzles = not eq.nozzles
     if not paths and not want_nozzles:
@@ -187,7 +203,7 @@ def read_gaps(pages: list[Page], eq: Equipment) -> list[Candidate]:
     found: list[Candidate] = []
     prompt, schema = _prompt(paths, want_nozzles), _schema(paths)
     for page in pages:
-        answer = _ask(page, prompt, schema)
+        answer = _ask(page, prompt, schema, model)
         for item in answer.get("fields", []):
             spec = SPEC_BY_PATH.get(item.get("path", ""))
             parsed = parse_field(spec, item["text"]) if spec else None

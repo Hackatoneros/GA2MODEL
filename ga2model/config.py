@@ -34,9 +34,10 @@ BASE_SCORE = {
     "default": 0.2,
 }
 
-# Local vision-language model served by Ollama (optional reader).
-OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
-OLLAMA_MODEL = os.environ.get("GA2MODEL_VLM", "qwen2.5vl:7b")
+# Optional local vision-language model behind an OpenAI-compatible API:
+# llama.cpp `llama-server` (default port 8080) or Ollama (`http://localhost:11434/v1`).
+VLM_URL = os.environ.get("GA2MODEL_VLM_URL", "http://localhost:8080/v1")
+VLM_MODEL = os.environ.get("GA2MODEL_VLM_MODEL", "")  # empty: whatever the server serves
 VLM_MAX_SIDE_PX = 1600
 VLM_SEED = 7
 RENDER_DPI = 150

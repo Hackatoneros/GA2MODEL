@@ -14,7 +14,7 @@ import sys
 import time
 from pathlib import Path
 
-from ga2model.config import DATA_DIR, OUTPUTS_DIR
+from ga2model.config import DATA_DIR, OUTPUTS_DIR, VLM_URL
 from ga2model.delta import compare, to_markdown
 from ga2model.extract.ga import read_pages, tag_from_filename
 from ga2model.extract.hdm import read_hdm
@@ -41,21 +41,30 @@ def extract_revision(docs: TagDocuments, revision: str, reader: str) -> Equipmen
         documents.append(DocumentRef(kind="HDM", name=docs.hdm.name))
     eq = assemble(docs.tag, revision, candidates, documents)
     if reader == "rules+local":
-        if not local_vlm.available():
-            raise RuntimeError("local model not reachable: start `ollama serve` and pull the model")
-        extra = local_vlm.read_gaps(ga_pages, eq)
+        model = local_vlm.served_model()
+        if model is None:
+            raise RuntimeError(f"no local model at {VLM_URL}: start llama-server or Ollama")
+        extra = local_vlm.read_gaps(ga_pages, eq, model)
         if extra:
             eq = assemble(docs.tag, revision, candidates + extra, documents)
     return eq
 
 
 def publish(eq: Equipment, out_dir: Path) -> list[str]:
-    """Apply review decisions, write equipment.json + model.ifc; return IFC validation issues."""
+    """Apply review decisions, write equipment.json + model.ifc; return IFC issues.
+
+    Without the main dimensions there is no model to build: the JSON is still written and the
+    missing values wait in the review queue."""
     eq = apply_review(eq, load_review(out_dir))
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / EQUIPMENT_FILE).write_text(eq.model_dump_json(indent=2), encoding="utf-8")
     ifc_path = out_dir / IFC_FILE
-    write_ifc(eq, build_parts(eq), ifc_path)
+    try:
+        parts = build_parts(eq)
+    except ValueError as err:
+        ifc_path.unlink(missing_ok=True)
+        return [f"no IFC: {err}"]
+    write_ifc(eq, parts, ifc_path)
     return validate_ifc(ifc_path)
 
 
