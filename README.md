@@ -1,1 +1,56 @@
-# IndesiaHack
+# IndesIAHack 2026 · GA2MODEL
+
+Técnicas Reunidas challenge: **from 2D drawings to 3D models with AI**. An agent reads a General
+Arrangement drawing (GA) and the mechanical data sheet (HDM) of a vessel, extracts traceable
+geometry and data (value + unit + source + confidence), generates an **IFC4** model, shows it in
+a viewer with a human checkpoint, and explains what changed between **rev1 and rev2**.
+Python 3.11 monorepo. Details in [AGENTS.md](AGENTS.md#project) and
+[docs/CHALLENGE.md](docs/CHALLENGE.md).
+
+```
+GA + HDM (PDF / Excel) → extraction → JSON with confidence → IFC → viewer → delta rev1 vs rev2
+```
+
+## Quick start
+Needs [uv](https://docs.astral.sh/uv/getting-started/installation/) (`curl -LsSf https://astral.sh/uv/install.sh | sh`)
+and the GitHub CLI logged in (`gh auth login`).
+
+```bash
+git clone https://github.com/Hackatoneros/IndesiaHack.git
+cd IndesiaHack
+uv sync                                                                   # env + deps
+uv run pre-commit install --hook-type pre-commit --hook-type commit-msg   # FIRST STEP: git hooks
+git checkout -b <your-name> origin/main && git push -u origin <your-name> # your branch
+```
+
+Put the TR dataset in `data/` (shared outside git, never committed).
+
+The hooks run ruff on every commit and reject commit messages that break
+[COMMITS.md](COMMITS.md) (one line, conventional, **no Co-Authored-By**).
+
+## How we work
+Read [AGENTS.md](AGENTS.md) (rules for people and agents) and [COMMITS.md](COMMITS.md).
+
+- **One personal branch per person**, not one per feature. Bring main in often
+  (`git fetch origin && git merge origin/main -m "chore: sync with main"`).
+- **Commit small and often**; push at least every 30–60 min.
+- When something works, your agent proposes taking it to main. On your "yes" it opens the PR and
+  merges it itself with a **merge commit** (no squash), keeping your branch alive.
+- Keep everything **integrated**: one pipeline, run end to end after every sync.
+- Tasks and asks between people: GitHub issues with `@mentions`.
+- **Feature freeze Fri 27 Nov 08:00. Code deadline Fri 27 Nov 10:00.**
+
+## Protecting `main` on GitHub (repo admin, once)
+Settings → Rules → Rulesets → **New branch ruleset**:
+- Target: default branch (`main`), Enforcement: **Active**, no bypass list.
+- ✅ **Restrict deletions**, ✅ **Block force pushes**.
+- ✅ **Require a pull request before merging**, required approvals: **0** (each person merges
+  their own PR; this only blocks direct pushes). Allowed merge methods: **Merge**.
+
+Also in Settings → General → Pull Requests: allow **merge commits**, set the default merge
+commit message to **"Pull request title"**, and leave "Automatically delete head branches" **off**
+(personal branches are reused).
+
+## Layout
+No application code yet. Planned layout (folders are created when needed): see
+[AGENTS.md](AGENTS.md#project).
