@@ -28,17 +28,27 @@ BASE_SCORE = {
     "dimension": 0.8,
     "plan_angle": 0.8,
     "filename": 0.95,
+    "tag_code": 0.75,
     "keyword": 0.6,
     "model_grounded": 0.7,
-    "model_ungrounded": 0.35,
+    # Measured (Haiku 5.5, Nov 2026): unanchored readings were right 100% of the time on 241
+    # fields (239 synthetic, 2 real) at 0.35. Raised, but kept below REVIEW_THRESHOLD: an
+    # engineer still checks every value without a PDF word behind it.
+    "model_ungrounded": 0.55,
     "derived": 0.6,
     "default": 0.2,
 }
+
+# Equipment type from the letter code in the TAG (BF-C-0001, 62T02): a plant naming convention,
+# so a table to change per client, not a rule. V is left out: it can be vertical or horizontal.
+TAG_TYPE_CODES = {"C": "column", "T": "tank"}
 
 # Optional local vision-language model behind an OpenAI-compatible API:
 # llama.cpp `llama-server` (default port 8080) or Ollama (`http://localhost:11434/v1`).
 VLM_URL = os.environ.get("GA2MODEL_VLM_URL", "http://localhost:8080/v1")
 VLM_MODEL = os.environ.get("GA2MODEL_VLM_MODEL", "")  # empty: whatever the server serves
+# Bearer token for servers that need one (Databricks model serving); never commit it.
+VLM_KEY = os.environ.get("GA2MODEL_VLM_KEY", "")
 VLM_MAX_SIDE_PX = 1600
 VLM_TILES = 2  # pages are read as a VLM_TILES x VLM_TILES grid of overlapping tiles
 VLM_TILE_OVERLAP = 0.12  # fraction of a tile added on each side, so text on a seam is whole

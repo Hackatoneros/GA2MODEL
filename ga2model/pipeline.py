@@ -16,7 +16,7 @@ from pathlib import Path
 
 from ga2model.config import DATA_DIR, OUTPUTS_DIR, VLM_URL
 from ga2model.delta import compare, page_text_diff, to_markdown
-from ga2model.extract.ga import read_pages, tag_from_filename
+from ga2model.extract.ga import read_pages, tag_from_filename, tag_type_candidates
 from ga2model.extract.hdm import read_hdm
 from ga2model.extract.readers import local_vlm
 from ga2model.extract.reconcile import assemble
@@ -35,7 +35,11 @@ IFC_FILE = "model.ifc"
 def extract_revision(docs: TagDocuments, revision: str, reader: str) -> Equipment:
     ga_path = docs.ga[revision]
     ga_pages = load_pages(ga_path)
-    candidates = [tag_from_filename(ga_path, docs.tag), *read_pages(ga_pages)]
+    candidates = [
+        tag_from_filename(ga_path, docs.tag),
+        *tag_type_candidates(ga_path, docs.tag),
+        *read_pages(ga_pages),
+    ]
     documents = [DocumentRef(kind="GA", name=ga_path.name, pages=len(ga_pages))]
     if hdm := docs.hdm_for(revision):
         candidates += read_hdm(hdm)

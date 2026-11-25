@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from collections import defaultdict
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 
 import numpy as np
@@ -66,9 +67,9 @@ class Segment:
     def horizontal(self) -> bool:
         return abs(self.y1 - self.y0) < AXIS_TOL and abs(self.x1 - self.x0) > AXIS_TOL
 
-    @property
+    @cached_property  # read millions of times by the extractors: compute it once
     def length(self) -> float:
-        return ((self.x1 - self.x0) ** 2 + (self.y1 - self.y0) ** 2) ** 0.5
+        return math.hypot(self.x1 - self.x0, self.y1 - self.y0)
 
 
 @dataclass(frozen=True)

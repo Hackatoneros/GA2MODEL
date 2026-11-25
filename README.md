@@ -71,6 +71,10 @@ uv run python -m eval.synthetic_horizontal                    # horizontal vesse
 uv run python -m ga2model.pipeline --tag SYNTH-V101           # rev1 + rev2 -> outputs/SYNTH-V101/ (JSON, IFC, delta)
 uv run python -m ga2model.pipeline --all                      # every TAG found in data/
 uv run python -m eval.score                                   # outputs/eval/report.md (accuracy, calibration, geometry, delta)
+uv run python -m eval.check                                   # real TR drawings vs data/tr_truth: outputs/check/check.md
+uv run python -m eval.check --save-baseline                   # make this run the reference the next ones compare to
+uv run python -m eval.show --tag BF-C-0003                    # by eye: GA with every value boxed + our model's views
+uv run python -m eval.show --random                           # random TAG + 6 random zooms: drawing vs what was read
 uv run uvicorn viewer.app:app --port 8000                     # viewer + review queue at http://localhost:8000
 ```
 
