@@ -31,7 +31,10 @@ BASE_SCORE = {
     "tag_code": 0.75,
     "keyword": 0.6,
     "model_grounded": 0.7,
-    "model_ungrounded": 0.35,
+    # Measured (Haiku 5.5, Nov 2026): unanchored readings were right 100% of the time on 241
+    # fields (239 synthetic, 2 real) at 0.35. Raised, but kept below REVIEW_THRESHOLD: an
+    # engineer still checks every value without a PDF word behind it.
+    "model_ungrounded": 0.55,
     "derived": 0.6,
     "default": 0.2,
 }
