@@ -148,4 +148,15 @@ def to_markdown(delta: Delta) -> str:
     for c in delta.changes:
         disciplines = ", ".join(c.disciplines)
         lines.append(f"| {c.summary} | {disciplines} | {_evidence(c.old)} | {_evidence(c.new)} |")
+    if delta.text_changes:
+        lines += [
+            "",
+            "## Other drawing changes (page-text diff)",
+            "",
+            "| Kind | Page | Text |",
+            "|---|---|---|",
+        ]
+        for c in delta.text_changes:
+            text = c.text if c.kind != "modified" else f"{c.similar} -> {c.text}"
+            lines.append(f"| {c.kind} | {c.page} | {text} |")
     return "\n".join(lines) + "\n"

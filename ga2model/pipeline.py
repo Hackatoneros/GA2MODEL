@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 from ga2model.config import DATA_DIR, OUTPUTS_DIR, VLM_URL
-from ga2model.delta import compare, to_markdown
+from ga2model.delta import compare, page_text_diff, to_markdown
 from ga2model.extract.ga import read_pages, tag_from_filename
 from ga2model.extract.hdm import read_hdm
 from ga2model.extract.readers import local_vlm
@@ -77,8 +77,12 @@ def load_equipment(out_dir: Path) -> Equipment:
     return Equipment.model_validate_json((out_dir / EQUIPMENT_FILE).read_text(encoding="utf-8"))
 
 
-def write_delta(tag_dir: Path, old_rev: str, new_rev: str) -> Path:
+def write_delta(tag_dir: Path, old_rev: str, new_rev: str, docs: TagDocuments) -> Path:
     delta = compare(load_equipment(tag_dir / old_rev), load_equipment(tag_dir / new_rev))
+    old_ga, new_ga = docs.ga.get(old_rev), docs.ga.get(new_rev)
+    if old_ga and new_ga:
+        delta.text_changes, notes = page_text_diff(load_pages(old_ga), load_pages(new_ga))
+        delta.notes += notes
     stem = tag_dir / f"delta_{old_rev}_{new_rev}"
     stem.with_suffix(".json").write_text(delta.model_dump_json(indent=2), encoding="utf-8")
     stem.with_suffix(".md").write_text(to_markdown(delta), encoding="utf-8")
@@ -101,7 +105,7 @@ def run_tag(docs: TagDocuments, revisions: list[str], reader: str, out_root: Pat
             print(f"  IFC: {issue}")
     done = [r for r in docs.revisions if (tag_dir / r / EQUIPMENT_FILE).exists()]
     for old_rev, new_rev in zip(done, done[1:], strict=False):
-        print(f"{docs.tag} delta: {write_delta(tag_dir, old_rev, new_rev)}")
+        print(f"{docs.tag} delta: {write_delta(tag_dir, old_rev, new_rev, docs)}")
 
 
 def main(argv: list[str] | None = None) -> int:

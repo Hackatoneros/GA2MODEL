@@ -14,6 +14,7 @@ from ga2model.schema.models import (
     Shell,
     Source,
     Support,
+    TextChange,
     Value,
     Weights,
 )
@@ -35,6 +36,7 @@ __all__ = [
     "Shell",
     "Source",
     "Support",
+    "TextChange",
     "Value",
     "Weights",
     "find_head",
