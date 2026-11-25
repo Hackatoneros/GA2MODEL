@@ -16,10 +16,39 @@
       "Bash(git status *)",
       "Bash(git log *)",
       "Bash(git diff *)",
+      "Bash(uv run python scripts/board.py setup)",
+      "Bash(uv run python scripts/board.py list *)",
+      "Bash(uv run python scripts/board.py list)",
+      "Bash(uv run python scripts/board.py inbox)",
+      "Bash(uv run python scripts/board.py watch *)",
+      "Bash(uv run python scripts/board.py watch)",
       "Bash(gh issue view *)",
       "Bash(gh issue list *)",
-      "Bash(gh search issues *)",
       "Bash(gh pr view *)"
+    ]
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --project \"$CLAUDE_PROJECT_DIR\" python \"$CLAUDE_PROJECT_DIR/scripts/board.py\" hook session",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --project \"$CLAUDE_PROJECT_DIR\" python \"$CLAUDE_PROJECT_DIR/scripts/board.py\" hook prompt",
+            "timeout": 30
+          }
+        ]
+      }
     ]
   }
 }
