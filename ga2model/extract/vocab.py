@@ -87,7 +87,7 @@ NOZZLE_COLUMNS: dict[str, tuple[str, ...]] = {
     "mark": ("MARK", "MARCA", "NOZZLE", "TOBERA", "BOQUILLA", "CONEXION", "ITEM", "REF", "POS"),
     "size": ("SIZE", "TAMANO", "DIAMETRO", "DIAM", "DN", "NPS"),
     "rating": ("RATING", "CLASS", "CLASE", "SERIE"),
-    "facing": ("FACING", "FACE", "CARA"),
+    "facing": ("FACING", "FACE", "CARA", "TYPE", "TIPO"),  # TR tables: `WN RF` under TYPE
     "service": ("SERVICE", "SERVICIO", "DESCRIPTION", "DESCRIPCION", "DENOMINACION"),
     "elevation": (
         "ELEVATION",

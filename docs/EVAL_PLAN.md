@@ -14,6 +14,7 @@ regression is visible even when the average goes up. Synthetic data is a smoke t
 All of them read the same answer keys: `data/tr_truth/<TAG>/truth_<rev>.json` (outside git).
 
 ## Daily use
+Step-by-step guide with a worked example: [EVAL_HOWTO.md](EVAL_HOWTO.md).
 ```bash
 uv run python -m eval.run --label <what-changed>   # fresh pipeline run on the 10 TR vessels
 uv run python -m eval.compare                      # baseline vs latest
