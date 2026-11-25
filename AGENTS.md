@@ -230,6 +230,9 @@ uv add <package>                                   # add a dependency (only when
    (real TR drawings vs the hand-read answers in `data/tr_truth/`, ~30 s, no model, no cost)
    and paste its "Changes since the baseline" section in the PR to main. Any **BROKEN** line
    must be explained or fixed. Report with an evidence crop per value: `outputs/check/check.md`.
+   To look at one equipment by eye: `uv run python -m eval.show --tag <TAG>` writes
+   `outputs/show/<TAG>_<rev>/index.html` (GA with every value boxed where it was read, coloured by
+   confidence, next to front and top views of our IFC drawn to scale).
 6. New dependencies: say so in the commit / PR. Prefer light packages.
 7. No secrets, `.env`, API keys, dataset files, generated outputs or model weights in git.
 8. **Feature freeze: Fri 27 Nov, 08:00.** After that only `fix:` for the demo; `main` must always
