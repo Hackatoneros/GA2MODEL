@@ -115,7 +115,8 @@ def _run_waiting() -> None:
                 cwd=REPO_ROOT,
                 stdout=out,
                 stderr=subprocess.STDOUT,
-                env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"},
+                # UTF-8 mode: on Windows the pipeline reads its own text files as cp1252 otherwise.
+                env={**os.environ, "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1"},
                 check=False,
             ).returncode
 
@@ -143,14 +144,15 @@ def start_run(tag: str) -> dict:
     return {"tag": tag, "state": run.state, "revisions": docs.revisions}
 
 
-def _run_state(run: Run) -> dict:
+def _run_state(tag: str, run: Run) -> dict:
     # The log is not there before the run's turn comes, or once someone clears the uploads folder.
     text = run.log.read_text(encoding="utf-8", errors="replace") if run.log.exists() else ""
     lines = text.splitlines()
     return {
         "state": run.state,
         "asked": run.asked.isoformat(),
-        "last": lines[-1] if lines else "",
+        # The pipeline names the TAG on each line of progress: the rest is noise from its tools.
+        "last": next((line for line in reversed(lines) if tag in line), ""),
         "log": lines[-LOG_TAIL_LINES:] if run.state == "failed" else [],
     }
 
@@ -165,5 +167,5 @@ def status() -> dict[str, dict]:
             if times:
                 out[folder.name] = {"updated": datetime.fromtimestamp(max(times), UTC).isoformat()}
     for tag, run in _runs.items():
-        out.setdefault(tag, {})["run"] = _run_state(run)
+        out.setdefault(tag, {})["run"] = _run_state(tag, run)
     return out
