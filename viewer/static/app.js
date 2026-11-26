@@ -38,6 +38,7 @@ const state = {
 };
 // Which Data groups are expanded, so the collapse survives re-renders (like review's openGroups).
 const openDataGroups = new Set();
+const openDeltaGroups = new Set();
 const $ = (id) => document.getElementById(id);
 const css = (name) => getComputedStyle(document.body).getPropertyValue(name).trim();
 
@@ -795,24 +796,68 @@ function renderDelta() {
     recolour();
     return;
   }
+  // One group per object (like Review and Data): what changed in nozzle A1, all together.
   let html = "";
   for (const d of relevant) {
-    html += `<h3>${d.from_revision} → ${d.to_revision}: ${d.changes.length} change(s)</h3>`;
-    html += d.notes.map((n) => `<div class="note">${escapeHtml(n)}</div>`).join("");
+    const di = state.deltas.indexOf(d);
+    const objects = new Map();
     d.changes.forEach((c, i) => {
-      const dot = `<span class="swatch" style="background:${css(STATUS_VAR[c.kind])}"></span>`;
-      html += `<div class="card" data-d="${state.deltas.indexOf(d)}" data-i="${i}"><div>${dot}${escapeHtml(c.summary)}</div>
-        <div>${c.disciplines.map((x) => `<span class="chip">${x}</span>`).join("")}</div></div>`;
+      const key = objectKey(c.path);
+      if (!objects.has(key)) objects.set(key, []);
+      objects.get(key).push({ c, i });
     });
+    const keys = [...objects.keys()].sort((a, b) => objectRank(a) - objectRank(b) || a.localeCompare(b, undefined, { numeric: true }));
+    html += `<p class="obj-summary"><b>${d.from_revision} → ${d.to_revision}</b>: ${d.changes.length} change${d.changes.length === 1 ? "" : "s"} in ${keys.length} object${keys.length === 1 ? "" : "s"}.</p>`;
+    html += d.notes.map((n) => `<div class="note">${escapeHtml(n)}</div>`).join("");
+    html += keys.map((key) => deltaGroup(d, di, key, objects.get(key))).join("");
   }
   $("tab-delta").innerHTML = html;
-  $("tab-delta").querySelectorAll(".card").forEach((card) =>
-    card.addEventListener("click", () => {
-      const change = state.deltas[card.dataset.d].changes[card.dataset.i];
-      openChangeView(changeContext(), state.deltas[card.dataset.d], change.path);
-    }),
+  $("tab-delta").querySelectorAll("details.obj").forEach((group) => {
+    group.addEventListener("toggle", () => {
+      if (group.open) openDeltaGroups.add(group.dataset.key);
+      else openDeltaGroups.delete(group.dataset.key);
+    });
+    // As in Review: one object open at a time, and opening it turns the camera to its part.
+    group.querySelector("summary").addEventListener("click", () => {
+      if (group.open) return;
+      $("tab-delta").querySelectorAll("details.obj[open]").forEach((other) => (other.open = false));
+      const mesh = partForPath(group.dataset.key);
+      if (mesh) focusPart(mesh);
+    });
+  });
+  $("tab-delta").querySelectorAll("[data-open]").forEach((el) =>
+    el.addEventListener("click", () => openChangeView(changeContext(), state.deltas[el.dataset.d], el.dataset.open)),
   );
   recolour();
+}
+
+// The earlier revision only had a default (or nothing): the value is stated for the first time.
+const firstStated = (c) => c.kind === "modified" && (!c.old || c.old.value === null || c.old.sources?.[0]?.method === "default");
+const deltaValue = (v) => (v && v.value !== null && v.value !== undefined ? plainValue(v) : "–");
+function deltaRow(d, di, { c }) {
+  const whole = c.path === objectKey(c.path);
+  const what = whole
+    ? c.kind === "added"
+      ? `New in ${d.to_revision}`
+      : `Removed in ${d.to_revision}`
+    : `<span class="delta-field">${escapeHtml(fieldName(c.path))}</span> ${escapeHtml(deltaValue(c.old))} → <b>${escapeHtml(deltaValue(c.new))}</b>`;
+  const step = typeof c.delta === "number" && c.delta ? ` <span class="muted">(${c.delta > 0 ? "+" : "−"}${Math.abs(c.delta)}${c.unit ? " " + escapeHtml(c.unit) : ""})</span>` : "";
+  const first = firstStated(c) ? ` <span class="chip" title="Not read in ${d.from_revision}: check before treating it as a design change">first stated</span>` : "";
+  return `<div class="delta-row" data-d="${di}" data-open="${escapeHtml(c.path)}" title="${escapeHtml(c.summary)}"><span class="swatch" style="background:${css(STATUS_VAR[c.kind])}"></span>${what}${whole ? "" : step}${first}</div>`;
+}
+function deltaGroup(d, di, key, items) {
+  const kind = items.find(({ c }) => c.path === key && c.kind !== "modified")?.c.kind ?? "modified";
+  const label = { added: "new", removed: "removed", modified: `${items.length} change${items.length === 1 ? "" : "s"}` }[kind];
+  const firsts = items.filter(({ c }) => firstStated(c)).length;
+  const disciplines = [...new Set(items.flatMap(({ c }) => c.disciplines))];
+  return `<details class="obj delta-obj" data-key="${escapeHtml(key)}"${openDeltaGroups.has(key) ? " open" : ""}>
+    <summary><span class="swatch" style="background:${css(STATUS_VAR[kind])}"></span><span class="obj-name">${escapeHtml(objectLabel(key))}</span>
+      <span class="obj-count muted">${label}${firsts && kind === "modified" ? ` · ${firsts} first stated` : ""}</span></summary>
+    <div class="delta-body">
+      ${items.map((it) => deltaRow(d, di, it)).join("")}
+      <div class="delta-foot">${disciplines.length ? `<span class="muted">Affects:</span> ${disciplines.map((x) => `<span class="chip">${escapeHtml(x)}</span>`).join("")}` : ""}
+        <button class="secondary" data-d="${di}" data-open="${escapeHtml(key)}">Compare ${d.from_revision} and ${d.to_revision}</button></div>
+    </div></details>`;
 }
 // What the change view (changes.js) reads from here; it isolates the object in 3D and shows
 // the evidence crops of both revisions on its own.
