@@ -65,9 +65,6 @@ FRAME_MATCHES = 3  # nozzles a page must match another document on to take its e
 MIN_SIDE_GAP_PT = 100.0  # label columns this far apart sit on the two sides of the vessel
 EAST_DEG, WEST_DEG = 90.0, 270.0
 MIN_SIDE_LABELS = 2
-DATUM_NOTE = " (from the bottom T.L.: from the base it would sit in the support)"
-MIN_DATUM_READINGS = 3  # elevations of one sheet needed to tell what they are measured from
-TOP_HEAD_REACH_MM = 3000.0  # above the top tangent line: head nozzles and their flanges
 DEFAULT_CONFIDENCE = 0.2
 # Machine packages: readings of vessel parts on their drawings (a motor's Ø, a "head" note) are
 # noise, and the envelope defaults below only stand until the drawing gives the real size.
@@ -115,8 +112,7 @@ def _clusters(path: str, cands: list[Candidate]) -> list[list[Candidate]]:
     # more than a nozzle moves between revisions. Positions agree to the millimetre.
     relative = not path.endswith(".elevation")
     clusters: list[list[Candidate]] = []
-    # The current documents speak for a cluster: an older one only agrees with them.
-    for cand in sorted(cands, key=lambda c: (c.superseded, -c.score)):
+    for cand in sorted(cands, key=lambda c: -c.score):
         home = next(
             (
                 cl
@@ -184,7 +180,7 @@ def _context_rank(path: str, cluster: list[Candidate]) -> int:
 
 def _sources(cluster: list[Candidate]) -> list[Source]:
     seen, out = set(), []
-    for cand in sorted(cluster, key=lambda c: (c.superseded, -c.score)):  # as _clusters
+    for cand in sorted(cluster, key=lambda c: -c.score):
         key = (cand.source.document, cand.source.page, cand.source.bbox, cand.source.cell)
         if key not in seen:
             seen.add(key)
@@ -814,32 +810,6 @@ def _assemble_mechanical(eq: Equipment, by_path: dict[str, list[Candidate]], tag
     return eq
 
 
-def _infer_tangent_datum(eq: Equipment, readings: list[Candidate]) -> None:
-    """Elevations a sheet writes without saying from where (`A2: EL.+2740`, the `T.L. EL.+0`
-    label unread): if most of them, taken from the base, would put the nozzles inside the
-    support of a vertical vessel, while from the bottom tangent line they all fit on the
-    vessel, the sheet measures from the bottom tangent line, as vessel GAs usually do."""
-    support = eq.support.height.number
-    length = eq.shell.tangent_length.number
-    if eq.horizontal or not support or not length:
-        return
-    by_sheet: dict[tuple[str, int | None], list[Candidate]] = defaultdict(list)
-    for c in readings:
-        if c.source.reference is None and c.source.method in {"pdf_text", "ocr", "vector"}:
-            by_sheet[c.source.document, c.source.page].append(c)
-    for group in by_sheet.values():
-        values = [c.value for c in group if isinstance(c.value, int | float)]
-        if len(values) < MIN_DATUM_READINGS:
-            continue
-        in_support = sum(0 <= v < support for v in values)
-        fits = all(-support <= v <= length + TOP_HEAD_REACH_MM for v in values)
-        if fits and in_support > len(values) / 2:
-            for c in group:
-                if c.source.reference is None:  # one source can back several marks
-                    c.source.reference, c.source.datum = "tangent", "bottom_tl"
-                    c.source.raw_text += DATUM_NOTE
-
-
 def assemble(
     tag: str, revision: str, candidates: list[Candidate], documents: list[DocumentRef]
 ) -> Equipment:
@@ -871,11 +841,6 @@ def assemble(
         return _assemble_mechanical(eq, by_path, tag)
     _derive_type(eq)
     _derive_support(eq)
-    # A sheet whose elevations would sit in the support is framed first; the pages still
-    # unframed after it are matched against the other documents.
-    _infer_tangent_datum(
-        eq, [c for p, cs in by_path.items() if p.endswith(".elevation") for c in cs]
-    )
     elevations = {
         p: [_to_base(eq, c) for c in cands]
         for p, cands in by_path.items()

@@ -22,13 +22,7 @@ from eval.score import score_attributes
 from eval.sets import ANSWERS_DIR
 from ga2model.config import DATA_DIR, OUTPUTS_DIR
 from ga2model.ingest import TagDocuments, discover, load_pages, render_evidence
-from ga2model.pipeline import (
-    extract_revision,
-    load_equipment,
-    publish,
-    resolve_reader,
-    verify_against_drawing,
-)
+from ga2model.pipeline import extract_revision, publish, resolve_reader
 from ga2model.schema import Equipment, get_value
 
 TRUTH_DIR = ANSWERS_DIR
@@ -77,7 +71,7 @@ def _ingest_figures(docs: TagDocuments, revision: str) -> dict:
     }
 
 
-def run(data: Path, truth_dir: Path, reader: str, out: Path, verify: bool = False) -> dict:
+def run(data: Path, truth_dir: Path, reader: str, out: Path) -> dict:
     tags = discover(data)
     results: dict = {"reader": reader, "tags": {}}
     for truth_file in sorted(truth_dir.glob("*/truth_*.json")):
@@ -86,15 +80,8 @@ def run(data: Path, truth_dir: Path, reader: str, out: Path, verify: bool = Fals
         if docs is None or revision not in docs.ga:
             print(f"{tag} {revision}: no GA in {data}, skipped")
             continue
-        readings: list = []
-        eq = extract_revision(docs, revision, reader, readings)
+        eq = extract_revision(docs, revision, reader)
         ifc_issues = publish(eq, out / tag / revision)
-        if verify:  # step 5, the drawing check: measured against the answers like the rest
-            checked = verify_against_drawing(
-                docs, revision, eq, readings, out / tag / revision, None
-            )
-            ifc_issues = ifc_issues if checked is None else checked
-            eq = load_equipment(out / tag / revision)
         files = _documents(docs)
         rows = []
         for row in score_attributes(eq, json.loads(truth_file.read_text())):
@@ -199,13 +186,12 @@ def main(argv: list[str] | None = None) -> int:
     # in the code. `auto` measures what the pipeline produces by default (rules + model).
     parser.add_argument("--reader", choices=("auto", "rules", "rules+local"), default="rules")
     parser.add_argument("--out", type=Path, default=OUT_DIR)
-    parser.add_argument("--verify", action="store_true", help="add the drawing check (model)")
     parser.add_argument("--save-baseline", action="store_true", help="compare future runs to this")
     args = parser.parse_args(argv)
     if not args.truth.exists():
         print(f"No answer key in {args.truth}: see AGENTS.md > Data")
         return 1
-    results = run(args.data, args.truth, resolve_reader(args.reader), args.out, args.verify)
+    results = run(args.data, args.truth, resolve_reader(args.reader), args.out)
     baseline = args.out / BASELINE_FILE
     before = json.loads(baseline.read_text()) if baseline.exists() else None
     (args.out / RESULTS_FILE).write_text(json.dumps(results, indent=1))

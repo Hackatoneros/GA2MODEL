@@ -134,7 +134,7 @@ def _headers() -> dict[str, str]:
     return headers
 
 
-def served_model(refresh: bool = True) -> str | None:
+def served_model() -> str | None:
     """The model to call: VLM_MODEL if the server has it, else the one it serves; None if down
     or not authorised. Servers without a model list (Databricks serving endpoints) are taken at
     VLM_MODEL's word once the token is accepted."""
@@ -145,9 +145,6 @@ def served_model(refresh: bool = True) -> str | None:
         models = [m["id"] for m in _open(request, timeout=10).get("data", [])]
     except urllib.error.HTTPError as err:
         if err.code in HTTP_UNAUTHORIZED:
-            if refresh:  # an expired token: ask once more with a fresh one
-                _key.cache_clear()
-                return served_model(refresh=False)
             return None
         return VLM_MODEL or None
     except (urllib.error.URLError, OSError, ValueError):
@@ -244,18 +241,10 @@ def tiles(page: Page) -> list[BBox]:
 
 
 def _post(payload: dict) -> dict:
-    """One completion; a Databricks token lasts an hour, so a long run gets a fresh one once."""
-    for fresh in (False, True):
-        request = urllib.request.Request(
-            f"{VLM_URL}/chat/completions", data=json.dumps(payload).encode(), headers=_headers()
-        )
-        try:
-            return _open(request, timeout=TIMEOUT_S)["choices"][0]
-        except urllib.error.HTTPError as err:
-            if err.code not in HTTP_UNAUTHORIZED or fresh:
-                raise
-            _key.cache_clear()
-    raise AssertionError("unreachable")
+    request = urllib.request.Request(
+        f"{VLM_URL}/chat/completions", data=json.dumps(payload).encode(), headers=_headers()
+    )
+    return _open(request, timeout=TIMEOUT_S)["choices"][0]
 
 
 def _plain(payload: dict, schema: dict) -> dict:
@@ -327,55 +316,6 @@ def _ask(page: Page, tile: BBox, prompt: str, schema: dict, model: str) -> dict:
         reason = choice.get("finish_reason")
         print(f"  local model: unusable answer for {page.document} p{page.number} ({reason})")
         return EMPTY_ANSWER
-    cache.parent.mkdir(parents=True, exist_ok=True)
-    cache.write_text(json.dumps(answer, indent=2), encoding="utf-8")
-    return answer
-
-
-def ask_images(images: list[bytes], prompt: str, schema: dict, model: str) -> dict:
-    """One question about several PNGs (a drawing and our model of it, say), answered as
-    JSON matching `schema`. Cached like the tile readings."""
-    request_id = PROMPT_VERSION + model + prompt + json.dumps(schema)
-    key = hashlib.sha256(b"".join(images) + request_id.encode()).hexdigest()
-    cache = CACHE_DIR / "vlm" / f"{key}.json"
-    if cache.exists():
-        return json.loads(cache.read_text(encoding="utf-8"))
-    pictures = [
-        {"type": "image_url", "image_url": {"url": "data:image/png;base64," + b64}}
-        for b64 in (base64.b64encode(image).decode() for image in images)
-    ]
-    payload = {
-        "model": model,
-        "messages": [{"role": "user", "content": [*pictures, {"type": "text", "text": prompt}]}],
-        "temperature": 0,
-        "seed": VLM_SEED,
-        "max_tokens": MAX_ANSWER_TOKENS,
-        "response_format": {
-            "type": "json_schema",
-            "json_schema": {"name": "check", "schema": schema},
-        },
-    }
-    try:
-        choice = _post(payload)
-    except urllib.error.HTTPError as err:
-        if err.code != HTTP_BAD_REQUEST:
-            raise
-        plain = {
-            k: v for k, v in payload.items() if k not in ("temperature", "seed", "response_format")
-        }
-        text = (
-            prompt
-            + "\nReply with only a JSON object matching this JSON schema:\n"
-            + json.dumps(schema)
-        )
-        plain["messages"] = [
-            {"role": "user", "content": [*pictures, {"type": "text", "text": text}]}
-        ]
-        choice = _post(plain)
-    try:
-        answer = json.loads(_answer_text(choice))
-    except json.JSONDecodeError:
-        return {}
     cache.parent.mkdir(parents=True, exist_ok=True)
     cache.write_text(json.dumps(answer, indent=2), encoding="utf-8")
     return answer
@@ -464,16 +404,6 @@ def _ground(
         document=page.document, page=page.number, bbox=tile, raw_text=text, method="model"
     )
     return source, False
-
-
-def grounded_candidate(
-    path: str, value, unit, page: Page, tile: BBox, text: str
-) -> Candidate | None:
-    """The model's reading as a candidate only when its text is found on the page, inside the
-    tile it saw and next to its field's marker: a value the document does not write never
-    enters the reconciliation."""
-    source, grounded = _ground(page, tile, text, value, path)
-    return Candidate(path, value, unit, source, "model_grounded") if grounded else None
 
 
 def _candidate(path: str, value, unit, page: Page, tile: BBox, text: str) -> Candidate:
