@@ -891,10 +891,18 @@ function oneOpenAtATime(group, openSet, key, tabSelector) {
     if (other !== group) other.open = false;
   });
 }
+// The panels belong to the open section: the values of its part, and the evidence of a row (which
+// takes the same slot). Closing the section closes both, so nothing outlives what it explains.
+function hidePartPanels() {
+  $("selection").classList.add("hidden");
+  $("evidence").classList.add("hidden");
+  state.evidencePath = null;
+}
+
 // Nothing open in this tab any more: the camera goes back and the label of the part goes with it.
 function maybeRestoreView(tabSelector) {
   if (document.querySelector(`${tabSelector} details.obj[open]`)) return;
-  $("selection").classList.add("hidden");
+  hidePartPanels();
   restoreView();
 }
 
@@ -904,7 +912,7 @@ function closeOpenSection() {
     const open = [...document.querySelectorAll(`#tab-${tab} details.obj[open]`)];
     if (!open.length) continue;
     open.forEach((group) => (group.open = false));
-    $("selection").classList.add("hidden");
+    hidePartPanels();
     restoreView();
     return true;
   }
