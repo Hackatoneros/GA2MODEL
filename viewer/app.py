@@ -97,7 +97,7 @@ def model_ifc(tag: str, rev: str) -> FileResponse:
 def deltas(tag: str) -> list[dict]:
     tag_dir = OUTPUTS_DIR / tag
     files = sorted(tag_dir.glob("delta_*.json")) if tag_dir.exists() else []
-    return [Delta.model_validate_json(f.read_text()).model_dump() for f in files]
+    return [Delta.model_validate_json(f.read_text(encoding="utf-8")).model_dump() for f in files]
 
 
 @app.get("/api/evidence")
