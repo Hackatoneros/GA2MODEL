@@ -816,6 +816,17 @@ header #tag { max-width: 250px; }
 header #tag.as-text { appearance: none; pointer-events: none; border: 0; padding: 0; background: none; max-width: none; font-size: var(--fs-lg); font-weight: var(--fw-semibold); }
 /* A crop of the drawing opens the whole drawing at that place. */
 #tab-review .card[data-path] img, #evidence.can-open img { cursor: zoom-in; }
+/* Language and theme look the same here as on the start screen: a soft grey track, the choice on a
+   white chip, the theme button a round chip beside it. */
+header .seg { border: 0; border-radius: 11px; background: color-mix(in srgb, var(--text) 8%, transparent); }
+header .seg .thumb { border: 0; border-radius: 9px; background: var(--surface); box-shadow: 0 1px 3px rgb(42 42 48 / 0.16); }
+header .seg button { min-height: 26px; padding: 3px 12px; border-radius: 9px; font-size: var(--fs-sm); }
+/* On a narrow screen the name and the switches give a little back, so the header stays one row. */
+@media (max-width: 1320px) {
+  header #tag.as-text { font-size: var(--fs-md); max-width: 215px; overflow: hidden; text-overflow: ellipsis; }
+  header .seg button { padding: 3px 8px; }
+  header h1 { margin-right: var(--space-1); }
+}
 /* One block per object inside a section (each nozzle in Nozzles, each head in Heads): a lighter
    row than the one of the section, indented under it. */
 details.sub { margin: 4px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); }
