@@ -427,7 +427,7 @@ button.validate:disabled { opacity: 0.5; cursor: not-allowed; }
 /* A glyph chip carries one word in a table row: the word is in the title and the aria-label. */
 .chip.glyph { width: 16px; padding: 0; text-align: center; margin-right: 3px; font-family: var(--font-mono); font-weight: var(--fw-regular); }
 /* One key per screen for those glyphs, instead of the words on every row. */
-.glyph-key { margin: 8px 12px 14px; font-size: var(--fs-2xs); line-height: 1.6; }
+.glyph-key { margin: 8px 12px 14px; font-size: var(--fs-xs); line-height: 1.7; color: var(--text); opacity: 0.75; }
 .glyph-key b { color: var(--text); font-family: var(--font-mono); font-weight: var(--fw-regular); }
 .chip.missing { color: var(--warn); border-color: var(--warn); }
 .chip.needed { color: var(--bad); border-color: var(--bad); }
