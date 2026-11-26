@@ -132,6 +132,7 @@ def publish(eq: Equipment, out_dir: Path, previous: Equipment | None = None) -> 
                         sources=value.sources if value else [],
                     )
                 )
+    eq.status = reviewed_status(eq)
     (out_dir / EQUIPMENT_FILE).write_text(eq.model_dump_json(indent=2), encoding="utf-8")
     changes = compare(previous, eq).changes if previous is not None else None
     write_ifc(eq, parts, ifc_path, changes)
