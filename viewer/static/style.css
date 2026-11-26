@@ -829,3 +829,5 @@ details.sub[open] > summary { border-bottom: 1px solid var(--border); background
 details.sub > .card { margin: 8px; }
 details.sub > table { margin: 6px 10px 8px; width: calc(100% - 20px); }
 details.sub.flash { animation: flash 1.2s ease-out; }
+/* The summary of the picked part: a softer card than the square panels around it. */
+#selection { border-radius: 14px; }

@@ -216,7 +216,7 @@ function showEvidence(path, value) {
   wireNotes(box);
   wireWhy(box);
   // The crop opens the whole drawing at that place, like the pictures of the Review cards.
-  if (valueAt(path)) box.querySelector("img")?.addEventListener("click", () => openDrawing(valueName(path), [path]));
+  if (valueAt(path)) box.querySelector("img")?.addEventListener("click", () => openDrawing(valueName(path), [path], value.sources?.[0]));
   box.classList.toggle("can-open", Boolean(valueAt(path)));
   box.classList.remove("hidden");
 }
@@ -350,11 +350,16 @@ document.addEventListener("keydown", (e) => {
   else $("selection").classList.add("hidden");
 });
 
-function openDrawing(name, paths) {
+// `at`: the source whose crop was clicked. The drawing then opens on that page, centred on that box
+// (a value read in several places would otherwise open on all of them at once).
+function openDrawing(name, paths, at = null) {
   closeEvidence();
   $("view").classList.add("with-drawing");
   drawing.pages = drawingPages(paths);
-  drawing.index = 0;
+  const sameBox = (m) => m.bbox.join() === at?.bbox?.join();
+  const page = drawing.pages.findIndex((pg) => pg.doc === at?.document && pg.page === at?.page && pg.marks.some(sameBox));
+  drawing.index = Math.max(page, 0);
+  drawing.focus = page < 0 ? null : drawing.pages[page].marks.findIndex(sameBox);
   drawing.title = name;
   renderDrawing();
 }
@@ -411,7 +416,13 @@ function renderDrawing() {
       });
     });
     staggerMarks(stage, current.marks);
-    fitDrawing(scroll, stage, img, current);
+    // Opened from a crop: that box only, in front and marked. Asked once: the page tabs show it all.
+    const focus = stage.querySelector(`.mark[data-i="${drawing.focus}"]`);
+    drawing.focus = null;
+    if (!focus) return fitDrawing(scroll, stage, img, current);
+    fitDrawing(scroll, stage, img, { marks: [current.marks[focus.dataset.i]] });
+    focus.classList.add("active", "flash");
+    if (!focus.querySelector("span")) focus.insertAdjacentHTML("beforeend", `<span>${escapeHtml(markTag(current.marks[focus.dataset.i].path))}</span>`);
   });
   // One button per value: zoom to where it was read and flash its box; read in several places, each
   // click goes to the next one.
@@ -1261,7 +1272,7 @@ function renderReview() {
     card.addEventListener("click", (e) => {
       // The picture is a tight crop: a click opens the whole drawing beside the 3D, centred on where
       // the value was read with the drawing around it, and the card stays here to confirm it.
-      if (e.target.closest("img")) return openDrawing(valueName(card.dataset.path), [card.dataset.path]);
+      if (e.target.closest("img")) return openDrawing(valueName(card.dataset.path), [card.dataset.path], valueAt(card.dataset.path)?.sources[0]);
       if (!e.target.closest("button, input, summary")) showObject(card.dataset.path);
     });
     card.querySelector(".actions input")?.addEventListener("input", (e) => typedNote(card, numberProblem(card.dataset.path, e.target.value.trim())));
@@ -2275,6 +2286,12 @@ canvas.addEventListener("click", (event) => {
   const targets = [...model.children, ...ghosts.children.filter((g) => g.visible)];
   const hit = raycaster.intersectObjects(targets)[0];
   state.selected = hit ? hit.object.userData : null;
+  // A click on the empty background puts away what is open over the 3D: the card of a value with its
+  // picture, and the drawing beside the model. Turning the model (a drag) closes nothing.
+  if (!hit) {
+    hidePartPanels();
+    if (drawingOpen()) closeDrawing();
+  }
   if (hit && model.children.includes(hit.object)) focusPart(hit.object);
   recolour();
   renderData();
