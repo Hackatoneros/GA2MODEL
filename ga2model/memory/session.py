@@ -6,11 +6,11 @@ engineer confirms the preview:
 
 - `directive`: a deterministic change (memory/episodes.py), previewed by rebuilding the JSON and
   the IFC into `outputs/<TAG>/<rev>/_preview/<session>/` with the proposals applied;
-- `wiki`: knowledge about how drawings are written, for the generalising reader (memory/wiki.py);
-- `rule`: a code change to the rules, left as a task for the patch agent and a person.
+- `wiki`: knowledge about how drawings are written, for the generalising reader (memory/wiki.py).
 
-On confirm: directives become active episodes and the real revision is republished, wiki entries
-go through the admission guards (and still need the evaluation gate), rule tasks are recorded.
+On confirm: directives become active episodes, wiki entries go through the admission guards, the
+decision (the engineer's words, the cards, what became of each) is committed in diffy on top of
+the revision, and the real revision is republished (its next commit has the decision as parent).
 On discard the preview folder is deleted and nothing else changes.
 """
 
@@ -29,6 +29,7 @@ from ga2model.memory.contract import Card
 from ga2model.memory.episodes import Directive, Episode, MemoryStore, Scope
 from ga2model.memory.wiki import Evidence, Rejected, Wiki, WikiEntry
 from ga2model.schema import Equipment, iter_values
+from ga2model.versioning import commit_decision
 
 SESSIONS = "sessions"
 PREVIEW = "_preview"
@@ -36,12 +37,11 @@ EQUIPMENT_FILE = "equipment.json"
 
 
 class Proposal(BaseModel):
-    kind: Literal["directive", "wiki", "rule"]
+    kind: Literal["directive", "wiki"]
     explanation: str
     directive: Directive | None = None
     scope: Scope = Field(default_factory=Scope)
     wiki: WikiEntry | None = None
-    rule_task: str | None = None
     card: Card | None = None  # what the interpreter proposed, with the engineer's quote
 
 
@@ -148,19 +148,17 @@ def confirm(session: Session, rev_dir: Path, page_texts: list[str], publish) -> 
                 result.append(f"wiki {stored.id}: {stored.status} ({stored.type} {stored.key})")
             except Rejected as err:
                 result.append(f"wiki rejected: {err}")
-        elif proposal.kind == "rule":
-            episode = store.save(
-                Episode(
-                    author=session.author,
-                    instruction=session.instruction(),
-                    scope=proposal.scope,
-                    kind="rule",
-                    status="triaged",
-                    code_task=proposal.rule_task,
-                    rationale=proposal.explanation,
-                )
-            )
-            result.append(f"rule task {episode.id}: {proposal.rule_task}")
+    commit_decision(
+        rev_dir.parent,
+        session.revision,
+        {
+            "session": session.id,
+            "said": session.instruction(),
+            "cards": [p.card.model_dump() for p in session.pending if p.card],
+            "result": result,
+            "knowledge_version": wiki.version(),
+        },
+    )
     real = Equipment.model_validate_json((rev_dir / EQUIPMENT_FILE).read_text())
     issues = publish(real, rev_dir)
     shutil.rmtree(rev_dir / PREVIEW / session.id, ignore_errors=True)

@@ -39,7 +39,7 @@ function showState(state) {
   const pending = state.pending || [];
   $("chatPending").innerHTML = pending.length
     ? `<strong>Pendiente de confirmar</strong><ul>${pending
-        .map((p) => `<li><span class="kind">${p.kind}</span> ${escapeHtml(p.directive ? `${p.directive.op} ${p.directive.path}` : p.wiki ? `${p.wiki.type} ${p.wiki.key}` : p.rule_task || "")}<div class="muted">${escapeHtml(p.explanation)}</div></li>`)
+        .map((p) => `<li><span class="kind">${p.kind}</span> ${escapeHtml(p.directive ? `${p.directive.op} ${p.directive.path}` : p.wiki ? `${p.wiki.type} ${p.wiki.key}` : "")}<div class="muted">${escapeHtml(p.explanation)}</div></li>`)
         .join("")}</ul>`
     : "";
   $("chatPending").classList.toggle("hidden", !pending.length);
