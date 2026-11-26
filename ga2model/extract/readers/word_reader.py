@@ -29,7 +29,7 @@ from ga2model.extract.readers.local_vlm import (
 )
 from ga2model.extract.tables import CELL_PARSERS
 from ga2model.extract.units import normalize
-from ga2model.extract.vocab import NOZZLE_MARK, clean_mark
+from ga2model.extract.vocab import marks_of
 from ga2model.ingest import Page, Token, union_bbox
 from ga2model.schema import Source
 
@@ -38,6 +38,7 @@ PROMPT_VERSION = "words-v1"
 MAX_ANSWER_TOKENS = 16000
 EMPTY_ANSWER: dict = {"fields": [], "nozzles": []}
 ID_LIST = {"type": "array", "items": {"type": "integer"}}
+SHARED_CELLS = ("size", "rating", "facing", "service")
 
 PROMPT = """You read one page of a pressure vessel document: a General Arrangement drawing or
 a mechanical data sheet. The page is given as located words, one line per row of text:
@@ -179,14 +180,16 @@ def read_answer(page: Page, answer: dict) -> list[Candidate]:
         if parsed:
             found.append(Candidate(spec.path, *parsed, _source(page, words), "model_grounded"))
     for row in answer.get("nozzles", []):
-        mark = clean_mark(normalize(text_of(_words(tokens, row.get("mark")))))
-        if not NOZZLE_MARK.match(mark):
-            continue
-        for key in NOZZLE_KEYS:
+        # One row can name several nozzles (`L1-8`, `N4A/B`): what it says of all of them is
+        # the connection, never where each one sits.
+        marks = marks_of(normalize(text_of(_words(tokens, row.get("mark")))))
+        for key in NOZZLE_KEYS if len(marks) == 1 else SHARED_CELLS:
             words = _words(tokens, row.get(key))
             parser, unit, field = CELL_PARSERS[key]
             value = parser(text_of(words)) if words else None
-            if value is not None:
+            if value is None:
+                continue
+            for mark in marks:
                 path = f"nozzles.{mark}.{field}"
                 found.append(Candidate(path, value, unit, _source(page, words), "model_grounded"))
     return found
