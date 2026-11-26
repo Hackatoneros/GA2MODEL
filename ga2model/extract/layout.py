@@ -31,6 +31,9 @@ PHRASE_GAP = 1.2  # gap larger than this many token heights starts a new phrase
 VALUE_LOOKAHEAD = 6
 VALUE_SEPARATORS = {":", "=", "-", "–"}
 FOOTNOTE = re.compile(r"^\(?\d{1,2}\)$")  # `2)` after a label points to a note, it is not the value
+# A unit written between a label and its value: `(kg)`, `mm`, `barg`, and `(kg):` when the sheet
+# repeats the separator after the unit (`Empty weight: (kg): 245800`).
+UNIT_TEXT = re.compile(r"[\s°A-Z0-9²³/().%_:-]+")
 
 
 def rows(tokens: list[Token]) -> list[list[Token]]:
@@ -158,7 +161,7 @@ def _value_tokens(
             break
         raw = text_of(meaningful)
         if spec.kind in UNITS and not numbers(normalize(raw)):
-            if re.fullmatch(r"[\s°A-Z0-9²³/().%_-]+", normalize(raw)):
+            if UNIT_TEXT.fullmatch(normalize(raw)):
                 units.extend(meaningful)
                 continue
             break
