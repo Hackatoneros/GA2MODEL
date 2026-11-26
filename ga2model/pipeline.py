@@ -6,6 +6,8 @@
 Reader `auto` (default): rules + the vision model when it is reachable (Databricks Haiku 5.5 by
 default, token from the `databricks` CLI), else rules only, saying so. `rules` forces rules only
 (fast, free, deterministic: what eval.check compares); `rules+local` requires the model.
+`rules+words` (opt-in, docs/HYBRID_READER.md): the model reads every text page as located
+words and answers with word ids, a second reading of every field next to the rules.
 
 Outputs go to `outputs/<TAG>/<rev>/` (equipment.json, model.ifc, review.json, trace.jsonl) and
 `outputs/<TAG>/delta_<from>_<to>.{json,md}`. Earlier revisions are never overwritten.
@@ -24,7 +26,7 @@ from ga2model.delta import compare, page_text_diff, to_markdown
 from ga2model.extract.candidates import Candidate
 from ga2model.extract.ga import read_pages, tag_from_filename, tag_type_candidates
 from ga2model.extract.hdm import read_hdm
-from ga2model.extract.readers import local_vlm
+from ga2model.extract.readers import local_vlm, word_reader
 from ga2model.extract.reconcile import assemble, refresh_derived, trace
 from ga2model.extract.vesor import read_vesor
 from ga2model.geometry import build_parts
@@ -34,7 +36,9 @@ from ga2model.review import apply_review, load_review, review_queue, reviewed_st
 from ga2model.schema import DocumentRef, Equipment, Finding, get_value
 from ga2model.versioning import commit, commit_delta
 
-READERS = ("auto", "rules", "rules+local")
+READERS = ("auto", "rules", "rules+local", "rules+words")
+MODEL_READERS = ("rules+local", "rules+words")
+PDF_SUFFIX = ".pdf"
 EQUIPMENT_FILE = "equipment.json"
 IFC_FILE = "model.ifc"
 TRACE_FILE = "trace.jsonl"
@@ -52,7 +56,8 @@ def extract_revision(
         *read_pages(ga_pages),
     ]
     documents = [DocumentRef(kind="GA", name=ga_path.name, pages=len(ga_pages))]
-    if hdm := docs.hdm_for(revision):
+    hdm = docs.hdm_for(revision)
+    if hdm:
         candidates += read_hdm(hdm)
         documents.append(DocumentRef(kind="HDM", name=hdm.name))
     if docs.vesor:
@@ -60,11 +65,15 @@ def extract_revision(
         candidates += read_vesor(vesor_pages)
         documents.append(DocumentRef(kind="VESOR", name=docs.vesor.name, pages=len(vesor_pages)))
     eq = assemble(docs.tag, revision, candidates, documents)
-    if reader == "rules+local":
+    if reader in MODEL_READERS:
         model = local_vlm.served_model()
         if model is None:
             raise RuntimeError(f"no local model at {VLM_URL}: start llama-server or Ollama")
-        extra = local_vlm.read_gaps(ga_pages, eq, model)
+        if reader == "rules+local":
+            extra = local_vlm.read_gaps(ga_pages, eq, model)
+        else:
+            hdm_pages = load_pages(hdm) if hdm and hdm.suffix.lower() == PDF_SUFFIX else []
+            extra = word_reader.read_pages([*ga_pages, *hdm_pages], model)
         if extra:
             candidates += extra
             eq = assemble(docs.tag, revision, candidates, documents)
