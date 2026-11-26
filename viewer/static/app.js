@@ -178,7 +178,11 @@ document.addEventListener("pointerdown", (e) => {
 });
 const drawingOpen = () => !drawingBox().classList.contains("hidden");
 
+// Opening the drawing or the comparison closes an open value card: one panel at a time.
+const closeEvidence = () => $("evidence").classList.add("hidden");
+
 function openDrawing(name, paths) {
+  closeEvidence();
   drawing.pages = drawingPages(paths);
   drawing.index = 0;
   drawing.title = name;
@@ -734,6 +738,7 @@ function renderFindings() {
 
 // The two places that disagree, side by side, each zoomed to its box.
 function openCompare(f, { a, b, older }) {
+  closeEvidence();
   const box = drawingBox();
   const i = state.eq.findings.indexOf(f);
   const col = (side, key) => {
