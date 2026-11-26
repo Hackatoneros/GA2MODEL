@@ -45,6 +45,7 @@ WRITTEN_ANGLE = re.compile(r"(\d{1,3}(?:[.,]\d+)?)°")
 BESIDE_HEIGHTS = 6.0  # a bubble stack sits this many text heights from its angle at most
 BESIDE_DEG = 15.0  # and in the same direction from the view centre
 BESIDE_ANGLE_BONUS = 0.0
+PAIR_LABEL_DEG = 20.0  # two axis labels alone stand this close to where their angles put them
 FRAME_CHECK_MARKS = 2  # marks whose written angles must agree on a view's turned zero
 WRITTEN_BESIDE = "written beside its bubble"
 # Plan views whose vessel circle is not a drawn curve: labels give the centre, drawing the radius.
@@ -99,13 +100,22 @@ def _stubs(circle: Circle, segments: list[Segment]) -> list[tuple[float, float, 
     return stubs
 
 
+def _axis_label(token: Token) -> str:
+    """A token's text as an axis label: OCR of labels drawn as lines reads `0°` as `o°` and
+    glues the neighbouring stroke (`90°(`)."""
+    text = normalize(token.text)
+    if token.method == "ocr":
+        text = re.sub(r"^O(?=°$)", "0", text.strip("()[],.;:'\""))
+    return text
+
+
 def _label_bearing(circle: Circle, tokens: list[Token], labels: tuple[str, ...]) -> float | None:
     """Bearing of the view's own label: the nearest one, as a sheet often has several views
     whose labels reach into each other's ring."""
     found = [
         (dist, token)
         for token in tokens
-        if normalize(token.text) in labels
+        if _axis_label(token) in labels
         and LABEL_RING[0]
         <= (dist := _distance(circle, token.cx, token.cy) / circle.r)
         <= LABEL_RING[1]
@@ -141,7 +151,7 @@ def _frame(circle: Circle, tokens: list[Token]) -> tuple[float, int]:
 
 def _view_circle(page: Page) -> Circle:
     """The circle the angle labels surround; the largest circle when the page has no labels."""
-    labels = [t for t in page.tokens if normalize(t.text) in ANGLE_LABELS]
+    labels = [t for t in page.tokens if _axis_label(t) in ANGLE_LABELS]
     if len(labels) < 2:
         return max(page.circles, key=lambda c: c.r)
     cx = sum(t.cx for t in labels) / len(labels)
@@ -268,7 +278,7 @@ def _label_crosses(page: Page) -> list[tuple[float, float, float]]:
     different views on one sheet do not line up that way."""
     labels: dict[str, list[Token]] = {}
     for token in page.tokens:
-        text = normalize(token.text)
+        text = _axis_label(token)
         if text in ANGLE_LABELS:
             labels.setdefault(text, []).append(token)
 
@@ -625,6 +635,25 @@ def _side_outlet_candidates(
     return found
 
 
+def _labelled_view(page: Page, circle: Circle) -> bool:
+    """A plan view: three of its axis labels around the circle, or two standing where their
+    angles put them relative to each other (`270°` facing `90°` across the circle)."""
+    found: dict[str, float] = {}
+    for token in page.tokens:
+        text = _axis_label(token)
+        reach = _distance(circle, token.cx, token.cy) / circle.r
+        if text in ANGLE_LABELS and text not in found and LABEL_RING[0] <= reach <= LABEL_RING[1]:
+            found[text] = _bearing(circle, token.cx, token.cy)
+    if len(found) >= 3:
+        return True
+    if len(found) < 2:
+        return False
+    (a, bearing_a), (b, bearing_b) = found.items()
+    turn = (int(a[:-1]) - int(b[:-1])) % 360
+    drawn = (bearing_a - bearing_b) % 360
+    return min(_angle_gap(drawn, turn), _angle_gap(drawn, -turn)) <= PAIR_LABEL_DEG
+
+
 def _nearest_view(views, token: Token):
     def reach(circle: Circle) -> float:
         return _distance(circle, token.cx, token.cy) / circle.r
@@ -673,13 +702,7 @@ def read_plan_views(
             math.hypot(circle.cx - old.cx, circle.cy - old.cy) < RIM_TOL * old.r for old in circles
         ):
             continue
-        labels = {
-            normalize(t.text)
-            for t in page.tokens
-            if normalize(t.text) in ANGLE_LABELS
-            and LABEL_RING[0] <= _distance(circle, t.cx, t.cy) / circle.r <= LABEL_RING[1]
-        }
-        if len(labels) >= 3:
+        if _labelled_view(page, circle):
             circles.append(circle)
     for circle in _labelled_circles(page):
         if not any(math.hypot(circle.cx - c.cx, circle.cy - c.cy) < c.r for c in circles):
