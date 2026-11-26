@@ -65,6 +65,8 @@ HEAD_NOZZLE_OFFSET_RATIO = 0.5  # of the outer radius
 DEFAULT_LEG_ANGLE_DEG = 45.0  # first leg, when the drawing does not show how legs stand
 SAME_DIRECTION_DEG = 1.0  # a head nozzle stands on a side outlet drawn in its direction
 MID_RUN_CONFIDENCE = 0.4  # standing on a run is read; mid-run is only where to put it
+HEAD_FACE_STANDOUT_MM = 200.0  # a head nozzle's face above the head, when not read
+MIN_HEAD_STANDOUT_MM = 50.0  # a face closer to the head than this is inside it
 MIN_STANDOUTS = 3  # read standouts needed to tell what a schedule measures them from
 FRAME_MATCHES = 3  # nozzles a page must match another document on to take its elevation frame
 # A page alone takes the tangent line frame when as written at most half its nozzles are on
@@ -765,6 +767,8 @@ def _derive_nozzles(eq: Equipment) -> None:
             offset = 0.0 if first else round(radius_out or 0.0) * HEAD_NOZZLE_OFFSET_RATIO
             head_nozzles[location] += 1
             _fill(eq, f"{base}.offset", _default(offset, "mm", "head nozzle position not found"))
+            if tls:
+                _clear_of_head(eq, nozzle, tls)
         if (
             location == "bottom_head"
             and tls
@@ -782,6 +786,65 @@ def _derive_nozzles(eq: Equipment) -> None:
     if radius_out is not None:
         _spread_default_orientations(eq, radius_out)
     eq.nozzles.sort(key=lambda n: (len(n.mark), n.mark))
+
+
+def _head_shape(eq: Equipment, top: bool) -> tuple[str, float, float] | None:
+    """(kind, outer radius, outer depth) of a head, as the geometry draws it."""
+    head = find_head(eq, "top" if top else "bottom")
+    ends = _course_diameters(eq)
+    diameter = (ends[1] if top else ends[0]) if ends else eq.shell.inner_diameter
+    if head is None or head.depth.number is None or diameter.number is None:
+        return None
+    wall = (head.thickness.number if head.thickness.known else eq.shell.thickness.number) or 0.0
+    return str(head.kind.value), diameter.number / 2 + wall, head.depth.number + wall
+
+
+def _head_height(kind: str, radius: float, depth: float, offset: float) -> float:
+    """How far a head's outer surface stands out of its tangent line at `offset` from the axis
+    (the outline the geometry revolves: a sphere for a dome, a cone, else an ellipse)."""
+    if offset >= radius or depth <= 0:
+        return 0.0
+    if kind == "dome":
+        sphere = (radius**2 + depth**2) / (2 * depth)
+        return depth - sphere + math.sqrt(sphere**2 - offset**2)
+    if kind == "conical":
+        return depth * (1 - offset / radius)
+    return depth * math.sqrt(1 - (offset / radius) ** 2)
+
+
+def _offset_at_height(kind: str, radius: float, depth: float, height: float) -> float:
+    """Distance from the axis where a head's outer surface stands `height` out of its tangent
+    line (0 < height < depth): the inverse of `_head_height`."""
+    if kind == "dome":
+        sphere = (radius**2 + depth**2) / (2 * depth)
+        return math.sqrt(sphere**2 - (sphere - depth + height) ** 2)
+    if kind == "conical":
+        return radius * (1 - height / depth)
+    return radius * math.sqrt(1 - (height / depth) ** 2)
+
+
+def _clear_of_head(eq: Equipment, nozzle: Nozzle, tls: tuple[float, float]) -> None:
+    """A head nozzle whose read face would lie inside the head at its guessed offset (a roof
+    nozzle written `23135` on a dome rising to 24200 at its centre) stands where the head's
+    surface is a standout below its face."""
+    if not _was_read(nozzle.elevation) or _was_read(nozzle.offset):
+        return
+    top = nozzle.location.value == "top_head"
+    shape = _head_shape(eq, top)
+    if shape is None:
+        return
+    kind, radius, depth = shape
+    face = nozzle.elevation.number - tls[1] if top else tls[0] - nozzle.elevation.number
+    guessed = _head_height(kind, radius, depth, nozzle.offset.number or 0.0)
+    height = face - HEAD_FACE_STANDOUT_MM
+    if face >= guessed + MIN_HEAD_STANDOUT_MM or not 0 < height < depth:
+        return
+    head = find_head(eq, "top" if top else "bottom")
+    note = "its face would be inside the head: where the head stands a standout below the face"
+    at = round(_offset_at_height(kind, radius, depth, height))
+    offset = _derived(at, "mm", [nozzle.elevation, head.depth], note)
+    offset.confidence = min(offset.confidence, MID_RUN_CONFIDENCE)  # how far out: a guess
+    nozzle.offset = offset
 
 
 def _flange_radius(nozzle: Nozzle) -> float:
