@@ -268,10 +268,15 @@ def _answer_text(choice: dict) -> str:
     return content[start : end + 1] if start >= 0 else content
 
 
-def _ask(page: Page, tile: BBox, prompt: str, schema: dict, model: str) -> dict:
+def tile_image(page: Page, tile: BBox) -> bytes:
+    """The PNG the model sees for one tile (also what a fine-tuning dataset must be built from)."""
     longest = max(tile[2] - tile[0], tile[3] - tile[1])
     dpi = int(min(MAX_TILE_DPI, 72 * VLM_MAX_SIDE_PX / longest))
-    image = render_png(page.path, page.number, clip=tile, dpi=dpi)
+    return render_png(page.path, page.number, clip=tile, dpi=dpi)
+
+
+def _ask(page: Page, tile: BBox, prompt: str, schema: dict, model: str) -> dict:
+    image = tile_image(page, tile)
     request_id = PROMPT_VERSION + model + prompt + json.dumps(schema)
     key = hashlib.sha256(image + request_id.encode()).hexdigest()
     cache = CACHE_DIR / "vlm" / f"{key}.json"
