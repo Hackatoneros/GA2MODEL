@@ -44,8 +44,12 @@ WRITTEN_ANGLE_BONUS = 0.05
 WRITTEN_ANGLE = re.compile(r"(\d{1,3}(?:[.,]\d+)?)°")
 BESIDE_HEIGHTS = 6.0  # a bubble stack sits this many text heights from its angle at most
 BESIDE_DEG = 15.0  # and in the same direction from the view centre
+BESIDE_LINE = 0.45  # text heights: an angle on the bubble's own text line
+BESIDE_LINE_DEG = 25.0  # a row of bubbles beside its angle spreads wider round the view
+BESIDE_COLUMN = 2.5  # or in its column, over or under the stack
 BESIDE_ANGLE_BONUS = 0.0
 PAIR_LABEL_DEG = 20.0  # two axis labels alone stand this close to where their angles put them
+QUARTER_TOL = 3  # degrees off a quarter turn a turned frame may show
 FRAME_CHECK_MARKS = 2  # marks whose written angles must agree on a view's turned zero
 WRITTEN_BESIDE = "written beside its bubble"
 # Plan views whose vessel circle is not a drawn curve: labels give the centre, drawing the radius.
@@ -405,14 +409,16 @@ def _head_nozzle_candidates(
     return found
 
 
-def _beside_written_angle(page: Page, circle: Circle, mark: Token) -> tuple[float, Token] | None:
-    """(angle, its label) of the angle written nearest a mark's bubble, in the same direction
-    from the view centre: drawings stack the marks of a direction next to its angle (`A1 L6`
-    over `0°`, `L7 V1 L8 S1` beside `90°`, `260° M1`). It must stand in the bubble's own
-    direction: in a crowded view the nearest label can belong to the next one."""
-    found = []
+def _beside_written_angle(
+    page: Page, circle: Circle, mark: Token
+) -> tuple[float, Token, bool] | None:
+    """(angle, its label) of the angle written beside a mark's bubble, in the same direction
+    from the view centre: on the bubble's own text line (`260° M1 270°`, `180° A2 B4`), else
+    over or under its stack of bubbles (`A1 L6` over `0°`). An angle on another line beside
+    the bubble belongs to the next mark (`350° M6` under `M3`) or a lug (`162° TRUNNION`)."""
     reach = BESIDE_HEIGHTS * mark.height
     mark_bearing = _bearing(circle, mark.cx, mark.cy)
+    line, column = [], []
     for token in page.tokens:
         match = WRITTEN_ANGLE.fullmatch(normalize(token.text))
         if not match:
@@ -423,13 +429,33 @@ def _beside_written_angle(page: Page, circle: Circle, mark: Token) -> tuple[floa
         gap = math.hypot(mark.cx - token.cx, mark.cy - token.cy)
         if gap > reach:
             continue
-        if _angle_gap(_bearing(circle, token.cx, token.cy), mark_bearing) > BESIDE_DEG:
-            continue
-        found.append((gap, float(match.group(1).replace(",", ".")) % 360, token))
+        turn = _angle_gap(_bearing(circle, token.cx, token.cy), mark_bearing)
+        found = (gap, float(match.group(1).replace(",", ".")) % 360, token)
+        if abs(token.cy - mark.cy) <= BESIDE_LINE * mark.height and turn <= BESIDE_LINE_DEG:
+            if not _nearer_across(page, mark, token):
+                line.append(found)
+        elif abs(token.cx - mark.cx) <= BESIDE_COLUMN * mark.height and turn <= BESIDE_DEG:
+            column.append(found)
+    candidates = line or column
     # `260° M1 270°`: a bubble beside its axis label is named by the angle that is not an axis.
-    off_axis = [f for f in found if f[1] % 90]
-    best = min(off_axis or found, default=None, key=lambda f: f[0])
-    return (best[1], best[2]) if best else None
+    off_axis = [f for f in candidates if f[1] % 90]
+    best = min(off_axis or candidates, default=None, key=lambda f: f[0])
+    return (best[1], best[2], bool(line)) if best else None
+
+
+def _nearer_across(page: Page, mark: Token, label: Token) -> bool:
+    """`P1 200° A1`: an angle between two bubbles of a line belongs to the nearer one (the one
+    it follows when both are as near); A1 is named by its own label elsewhere."""
+    side = 1 if label.cx > mark.cx else -1
+    gap = abs(label.cx - mark.cx)
+    for other in page.tokens:
+        if other is mark or not NOZZLE_MARK.match(clean_mark(normalize(other.text))):
+            continue
+        if abs(other.cy - label.cy) > mark.height:  # a bubble of the label's row
+            continue
+        if (other.cx - label.cx) * side > 0 and abs(other.cx - label.cx) <= gap:
+            return True
+    return False
 
 
 def _overrules(
@@ -679,7 +705,11 @@ def _checked_frames(page: Page, views, marks: list[tuple[str, Token]]) -> dict:
             continue
         zero, sense = frames[circle]
         measured = ((hit[0] - zero) * sense) % 360
-        offsets.setdefault(circle, []).append(round((beside[0] - measured) % 360))
+        shift = round((beside[0] - measured) % 360)
+        # A wrong zero is a wrong axis label, a quarter turn off: other offsets are stubs of
+        # something else (a trunnion beside the bubble), not the frame.
+        if shift % 90 <= QUARTER_TOL or shift % 90 >= 90 - QUARTER_TOL:
+            offsets.setdefault(circle, []).append(round(shift / 90) * 90 % 360)
     for circle, found in offsets.items():
         shift = max(set(found), key=found.count)
         agree = found.count(shift)
@@ -734,15 +764,17 @@ def read_plan_views(
         beside = _beside_written_angle(page, circle, token)
         measured = None if hit is None else round(((hit[0] - zero) * sense) % 360, 1) % 360
         if beside is not None and (
-            measured is None or _overrules(beside[0], measured, circle, token, zero, sense)
+            measured is None
+            or beside[2]  # written on the bubble's own line: it names this mark
+            or _overrules(beside[0], measured, circle, token, zero, sense)
         ):
-            found.append(_beside_candidate(page, circle, mark, token, *beside))
+            found.append(_beside_candidate(page, circle, mark, token, *beside[:2]))
             named.append((circle, mark, (zero + beside[0] * sense) % 360))
             continue
         if hit is None:
             continue
         if beside is not None and _angle_gap(beside[0], measured) <= WRITTEN_SNAP_DEG:
-            found.append(_beside_candidate(page, circle, mark, token, *beside))  # it confirms
+            found.append(_beside_candidate(page, circle, mark, token, *beside[:2]))  # confirms
         bearing, bonus = hit
         named.append((circle, mark, bearing))
         angle = round(((bearing - zero) * sense) % 360, 1) % 360

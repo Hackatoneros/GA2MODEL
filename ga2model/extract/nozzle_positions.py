@@ -70,6 +70,10 @@ END_TANGENT_WORDS = ("T.T.L.", "B.T.L.", "L.T.S.", "L.T.I.", "TTL", "BTL")
 TANGENT_LABEL_REACH = 0.5  # text heights between such a word and the level beside it
 ROTATED_COLUMN = 2.0  # text heights: a bubble past a rotated callout's end, in its column
 ROTATED_SIDE = 8.0  # or a bubble stack beside the callout's column, this far at most
+# Load symbols of a nozzle loads table header (`Mc/`, `Vl/`, `Mt`): lower case second letter.
+LOAD_SYMBOL = re.compile(r"[MVF][a-z]{1,2}/?,?")
+LOADS_ROW = 8.0  # text heights along the header row
+MIN_LOAD_SYMBOLS = 2
 MIN_SIGN_FIT = 4  # callouts needed to tell the sign of an unsigned level from its position
 SIGN_SCATTER = 3.0  # and the level must exceed this many times the bubbles' scatter
 
@@ -87,6 +91,20 @@ def _source(page: Page, token: Token, raw: str) -> Source:
     )
 
 
+def _in_loads_header(token: Token, page: Page) -> bool:
+    """`Vc/ Vl/ Mc/ M1 Ml/ M2 Mt`: moments and forces of a nozzle loads table, not bubbles."""
+    reach = LOADS_ROW * token.text_height
+    symbols = [
+        t
+        for t in page.tokens
+        if t is not token
+        and abs(t.cy - token.cy) <= token.text_height / 2
+        and abs(t.cx - token.cx) <= reach
+        and LOAD_SYMBOL.fullmatch(t.text)
+    ]
+    return len(symbols) >= MIN_LOAD_SYMBOLS
+
+
 def nozzle_marks(page: Page, allowed_marks: set[str] | None = None) -> list[tuple[str, Token]]:
     out = []
     context = DrawingContext(page)
@@ -95,6 +113,8 @@ def nozzle_marks(page: Page, allowed_marks: set[str] | None = None) -> list[tupl
             continue
         if token.method == "ocr" and any(c.islower() for c in token.text):
             continue  # marks are capitals: `a3` is OCR noise from linework, not bubble A3
+        if _in_loads_header(token, page):
+            continue
         marks = marks_of(normalize(token.text))
         region = context.region([token])
         if region and region.kind in {"nozzle_schedule", "loads", "materials", "accessories"}:
