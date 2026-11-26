@@ -100,6 +100,15 @@ PACKAGE_HINTS = {
     "of the baseplate, add the baseplate height)",
     "package.driver_end": "where the driver (motor, turbine) stands in the front view: left or "
     "right of the driven machine",
+    "package.machine_axis": "distance along the shaft from the FREE end of the baseplate (the "
+    "end away from the driver) to the centreline of the pump / compressor casing, the axis its "
+    "suction and discharge stand on, in mm (add up the dimension chain when it is split, e.g. "
+    "150 + 450)",
+    "package.machine_length": "distance from that casing centreline to the shaft end of the "
+    "pump / compressor at the coupling, in mm",
+    "package.dbse": "distance between shaft ends (DBSE): the coupling spacer between the driven "
+    "machine and the driver, in mm",
+    "package.driver_length": "length of the driver (motor) along the shaft, in mm",
 }
 NOZZLE_KEYS = (
     "size", "rating", "facing", "service", "elevation", "orientation", "projection", "radius"
