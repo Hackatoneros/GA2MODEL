@@ -32,7 +32,14 @@ def review_queue(eq: Equipment) -> list[str]:
         for path, value in iter_values(eq)
         if value.known and value.review == "draft" and value.confidence < REVIEW_THRESHOLD
     ]
-    return missing + weak
+    geometry = [
+        f.path
+        for f in eq.findings
+        if f.message.startswith("geometry: ")
+        and (value := get_value(eq, f.path)) is not None
+        and value.review == "draft"
+    ]
+    return list(dict.fromkeys([*missing, *weak, *geometry]))
 
 
 def reviewed_status(eq: Equipment) -> Literal["DRAFT", "APPROVED"]:
@@ -61,6 +68,8 @@ def apply_review(eq: Equipment, decisions: dict[str, dict]) -> Equipment:
             set_value(eq, path, current)
             continue
         new = decision["value"]
+        if current.review == "corrected" and current.value == new:
+            continue
         source = Source(document="(engineer)", raw_text=str(new), method="human")
         corrected = Value(
             **{
