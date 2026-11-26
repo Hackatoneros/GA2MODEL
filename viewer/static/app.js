@@ -372,7 +372,9 @@ function renderEmpty(hasModel) {
 }
 
 async function loadMeshes() {
-  const meshes = await api(`/api/${state.tag}/${state.rev}/meshes`);
+  // While the engineer chat shows a preview (chat.js), draw its model instead of the real one.
+  const base = `/api/${state.tag}/${state.rev}`;
+  const meshes = await api(state.preview ? `${base}/chat/${state.preview}/meshes` : `${base}/meshes`);
   const keepView = model.children.length > 0;
   model.clear();
   for (const m of meshes) {
@@ -479,6 +481,16 @@ async function loadRevision() {
   renderDelta();
   await loadMeshes();
 }
+
+// Engineer chat (chat.js): show or leave a preview, reload after a confirmed change.
+window.addEventListener("ga2model:preview", async (e) => {
+  state.preview = e.detail.session;
+  await loadMeshes();
+});
+window.addEventListener("ga2model:reload", async () => {
+  state.preview = null;
+  await loadRevision();
+});
 
 async function init() {
   const tags = await api("/api/tags");
