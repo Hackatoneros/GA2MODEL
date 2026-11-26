@@ -50,6 +50,7 @@ ROW_REACH = 0.7  # of a text height: a value on its mark's row
 MARK_ALIGN_PT = 3.0  # marks of one table column start at the same x
 PRELIMINARY_BONUS = -0.1  # `2280*`: a position the drawing says it will confirm later
 ENVELOPE = ("package.length", "package.width")
+FOUNDATION_LABEL = re.compile(r"\((?:FOUNDATION|CIMENTACION)\)")  # `18000* (FOUNDATION)`
 OUTLET_DOWN = re.compile(r"FOUNDATION PENETRATION|NOZZLES? (?:POINTING )?DOWN(?:WARDS?)?\b")
 
 
@@ -187,6 +188,22 @@ def _datum_x(page: Page, scaled: list[Dimension], length: float) -> list[Candida
     return found
 
 
+def _foundation(page: Page) -> list[Candidate]:
+    """The longest `(FOUNDATION)` dimension: the block under the whole train."""
+    found = []
+    for row in oriented_rows(page.tokens):
+        for phrase in phrases(row):
+            if not FOUNDATION_LABEL.search(normalize(text_of(phrase))):
+                continue
+            value = next((parse_length(t.text) for t in phrase if t.text[:1].isdigit()), None)
+            if value is not None and value >= MIN_PACKAGE_MM:
+                found.append((value, _source(page, phrase)))
+    if not found:
+        return []
+    value, source = max(found, key=lambda f: f[0])
+    return [Candidate("package.foundation_length", value, "mm", source, "label")]
+
+
 def _process_outlet(page: Page) -> list[Candidate]:
     """`FOUNDATION PENETRATION FOR COMPRESSOR NOZZLES`: the process flanges point down."""
     for row in oriented_rows(page.tokens):
@@ -286,7 +303,7 @@ def package_candidates(page: Page) -> list[Candidate]:
         found += _shaft_offset(page, scaled, sizes["package.width"])
     if "package.length" in sizes:
         found += _datum_x(page, scaled, sizes["package.length"])
-    return found + _process_outlet(page)
+    return found + _process_outlet(page) + _foundation(page)
 
 
 def read_package(pages: list[Page]) -> list[Candidate]:
