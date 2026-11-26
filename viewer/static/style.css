@@ -13,6 +13,7 @@
   --added: #2da44e;
   --removed: #d1242f;
   --faded: #b8c0c8;
+  --review-draft: #f2a93b;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -29,6 +30,7 @@
     --added: #3fb950;
     --removed: #f85149;
     --faded: #4a5563;
+    --review-draft: #e3a33a;
   }
 }
 * { box-sizing: border-box; }
@@ -123,6 +125,7 @@ tr.row:hover td, tr.row.highlight td { background: color-mix(in srgb, var(--acce
 #legend { right: 12px; top: 12px; max-width: 300px; font-size: 13px; }
 .swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
 #legend .ghost { opacity: 0.45; outline: 1px dashed var(--muted); }
+#legend .swatch.ring { background: transparent; border: 2px solid; }
 #legend div { margin-top: 4px; }
 #empty { left: 50%; top: 40%; transform: translateX(-50%); max-width: 420px; text-align: center; }
 .toggle:has(input:disabled) { opacity: 0.45; cursor: not-allowed; }

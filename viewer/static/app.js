@@ -385,17 +385,21 @@ scene.add(ghosts);
 // the accent blue of the Review list, and fainter where another part hides it (a nozzle inside the skirt).
 const OUTLINE_STRENGTH = 6;
 const OUTLINE_THICKNESS = 1.5;
-const OUTLINE_HIDDEN = 0.45; // brightness of the hidden part of the outline
+const OUTLINE_HIDDEN = 0.45; // brightness of the hidden part of an outline
+function makeOutline(colour) {
+  const pass = new OutlinePass(new THREE.Vector2(1, 1), scene, camera);
+  pass.edgeStrength = OUTLINE_STRENGTH;
+  pass.edgeThickness = OUTLINE_THICKNESS;
+  pass.edgeGlow = 0;
+  pass.visibleEdgeColor.set(colour);
+  pass.hiddenEdgeColor.set(colour).multiplyScalar(OUTLINE_HIDDEN);
+  // Painted over, not added: added light washes the colour out on the pale background.
+  pass.overlayMaterial.blending = THREE.NormalBlending;
+  return pass;
+}
 const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
-const outline = new OutlinePass(new THREE.Vector2(1, 1), scene, camera);
-outline.edgeStrength = OUTLINE_STRENGTH;
-outline.edgeThickness = OUTLINE_THICKNESS;
-outline.edgeGlow = 0;
-outline.visibleEdgeColor.set(css("--accent"));
-outline.hiddenEdgeColor.set(css("--accent")).multiplyScalar(OUTLINE_HIDDEN);
-// Painted over, not added: added light washes the blue out on the pale background.
-outline.overlayMaterial.blending = THREE.NormalBlending;
+const outline = makeOutline(css("--accent"));
 composer.addPass(outline);
 composer.addPass(new OutputPass());
 
@@ -493,19 +497,35 @@ function setLook(mesh, colour, opacity) {
   }
 }
 
+// Review tab: a part with values still to review is see-through amber; a part with none left keeps
+// its Data colours, as "we have this one". What changed between revisions stays on the Delta tab.
+const REVIEW_DRAFT_OPACITY = 0.5;
+const reviewColours = () => reviewTabOpen() && model.children.length > 0;
+const hasPending = (part) => state.queue.some((p) => objectKey(p) === partKey(part));
+
 function recolour() {
-  const changes = showingChanges();
+  const review = reviewColours();
+  const changes = !review && showingChanges();
   const toggle = $("colorConf");
-  toggle.disabled = changes;
-  toggle.parentElement.title = changes ? "The Delta tab colours parts by change; open another tab to colour by confidence" : "";
-  const byConf = toggle.checked && !changes;
+  toggle.disabled = changes || review;
+  toggle.parentElement.title = review
+    ? "The Review tab colours parts by what is left to review; open Data to colour by confidence"
+    : changes
+      ? "The Delta tab colours parts by change; open another tab to colour by confidence"
+      : "";
+  const byConf = toggle.checked && !changes && !review;
   const current = new Map(model.children.map((m) => [m.userData.guid, m.userData]));
   for (const mesh of model.children) {
     const part = mesh.userData;
     let colour = new THREE.Color(ROLE_COLOURS[part.object_type] ?? 0x999999);
     let opacity = 1;
     if (byConf) colour = new THREE.Color(confColour(partConfidence(part.paths || [])).trim());
-    else if (changes) {
+    else if (review) {
+      if (hasPending(part)) {
+        colour = new THREE.Color(css("--review-draft"));
+        opacity = REVIEW_DRAFT_OPACITY;
+      }
+    } else if (changes) {
       const status = partStatus(part);
       colour = new THREE.Color(css(status ? STATUS_VAR[status] : "--faded"));
       if (!status) opacity = FADED_OPACITY;
@@ -530,6 +550,20 @@ function recolour() {
   renderLegend();
 }
 
+function reviewLegend() {
+  const parts = model.children.map((m) => m.userData);
+  const done = parts.filter((p) => !hasPending(p)).length;
+  const noPart = reviewObjects().filter((o) => !state.meshKeys?.has(o.key)).length;
+  const fill = (colour, opacity, text) =>
+    `<div><span class="swatch" style="background:${colour};opacity:${opacity}"></span>${text}</div>`;
+  const shell = `#${new THREE.Color(ROLE_COLOURS.SHELL).getHexString()}`;
+  return `<b>Review: ${done} of ${parts.length} parts with no pending values</b>
+    ${fill(css("--review-draft"), REVIEW_DRAFT_OPACITY, "draft: values still to review")}
+    ${fill(shell, 1, "no pending: as on the Data tab (read with confidence ≥ 0.8 or reviewed)")}
+    <div><span class="swatch ring" style="border-color:${css("--accent")}"></span>selected</div>
+    ${noPart ? `<div class="muted">${noPart} object(s) with no 3D part: see the list</div>` : ""}`;
+}
+
 function renderLegend() {
   let box = $("legend");
   if (!box) {
@@ -540,6 +574,10 @@ function renderLegend() {
   }
   const delta = activeDelta();
   if (!model.children.length) return box.classList.add("hidden");
+  if (reviewColours()) {
+    box.innerHTML = reviewLegend();
+    return box.classList.remove("hidden");
+  }
   if (!showingChanges()) {
     if (!$("colorConf").checked) return box.classList.add("hidden");
     const swatch = (c, text) => `<div><span class="swatch" style="background:${c}"></span>${text}</div>`;
