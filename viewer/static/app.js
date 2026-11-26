@@ -195,15 +195,16 @@ function evidenceUrl(s) {
   const q = new URLSearchParams({ tag: state.tag, doc: s.document, page: s.page, bbox: s.bbox.join(",") });
   return `/api/evidence?${q}`;
 }
-function evidenceBlock(title, value) {
+function evidenceBlock(title, value, source = null) {
   if (!value) return `<div><b>${title}</b><div class="muted">—</div></div>`;
-  const s = value.sources?.[0];
+  const s = source ?? value.sources?.[0];
   const url = evidenceUrl(s);
   const raw = s ? `“${escapeHtml(s.raw_text)}”` : "";
   const img = url ? `<img src="${url}" alt="evidence">` : `<div class="muted">${s?.cell ? "Excel cell " + s.cell : "no region"}</div>`;
   return `<div><b>${title}</b>: ${escapeHtml(fmt(value))} <span class="src">${escapeHtml(sourceText(s))} ${raw}</span>${img}</div>`;
 }
-function showEvidence(path, value) {
+// `source`: the reading to show when the value was read in several places (default: the first).
+function showEvidence(path, value, source = null) {
   const box = $("evidence");
   state.evidencePath = path;
   const checks = (value.checks || [])
@@ -212,21 +213,26 @@ function showEvidence(path, value) {
     .join("");
   box.innerHTML = `<button class="close" onclick="this.parentElement.classList.add('hidden')">✕</button>
     <b title="${escapeHtml(path)}">${escapeHtml(valueName(path))}</b> ${confChip(value)} ${originChip(value)}
-    <div>${checks}</div>${otherReadingNote(path)}${evidenceBlock("Value", value)}${valueAt(path) ? whyBox(path) + noteBox(path) : ""}`;
+    <div>${checks}</div>${otherReadingNote(path)}${evidenceBlock("Value", value, source)}${valueAt(path) ? whyBox(path) + noteBox(path) : ""}`;
   wireNotes(box);
   wireWhy(box);
   // The crop opens the whole drawing at that place, like the pictures of the Review cards.
-  if (valueAt(path)) box.querySelector("img")?.addEventListener("click", () => openDrawing(valueName(path), [path], value.sources?.[0]));
+  if (valueAt(path)) box.querySelector("img")?.addEventListener("click", () => openDrawing(valueName(path), [path], source ?? value.sources?.[0]));
   box.classList.toggle("can-open", Boolean(valueAt(path)));
   box.classList.remove("hidden");
 }
 function showChangeEvidence(change) {
   const box = $("evidence");
   state.evidencePath = null;
-  box.classList.remove("can-open");
   box.innerHTML = `<button class="close" onclick="this.parentElement.classList.add('hidden')">✕</button>
     <b>${escapeHtml(change.summary)}</b>
     <div class="evidence-pair">${evidenceBlock("Before", change.old)}${evidenceBlock("After", change.new)}</div>`;
+  // Each crop opens its own drawing: the earlier revision's for Before, this one's for After.
+  box.querySelectorAll(".evidence-pair > div").forEach((side, i) => {
+    const value = i ? change.new : change.old;
+    side.querySelector("img")?.addEventListener("click", () => openDrawing(change.summary, [change.path], value.sources[0], value));
+  });
+  box.classList.toggle("can-open", Boolean(box.querySelector("img")));
   box.classList.remove("hidden");
 }
 
@@ -352,12 +358,17 @@ document.addEventListener("keydown", (e) => {
 
 // `at`: the source whose crop was clicked. The drawing then opens on that page, centred on that box
 // (a value read in several places would otherwise open on all of them at once).
-function openDrawing(name, paths, at = null) {
+// `value`: whose reading `at` is, when it is not this revision's (the Before of a change).
+function openDrawing(name, paths, at = null, value = null) {
   closeEvidence();
   $("view").classList.add("with-drawing");
   drawing.pages = drawingPages(paths);
   const sameBox = (m) => m.bbox.join() === at?.bbox?.join();
-  const page = drawing.pages.findIndex((pg) => pg.doc === at?.document && pg.page === at?.page && pg.marks.some(sameBox));
+  let page = drawing.pages.findIndex((pg) => pg.doc === at?.document && pg.page === at?.page && pg.marks.some(sameBox));
+  if (page < 0 && at?.page && at?.bbox) {
+    drawing.pages.unshift({ doc: at.document, page: at.page, marks: [{ path: paths[0], bbox: at.bbox, raw: at.raw_text, value }] });
+    page = 0;
+  }
   drawing.index = Math.max(page, 0);
   drawing.focus = page < 0 ? null : drawing.pages[page].marks.findIndex(sameBox);
   drawing.title = name;
@@ -411,8 +422,10 @@ function renderDrawing() {
       placeMark(el, current.marks[el.dataset.i].bbox, img);
       el.addEventListener("click", (e) => {
         e.stopPropagation();
-        const { path } = current.marks[el.dataset.i];
-        showEvidence(path, valueAt(path));
+        const mark = current.marks[el.dataset.i];
+        const value = mark.value ?? valueAt(mark.path);
+        const source = value.sources?.find((s) => s.document === current.doc && s.page === current.page && s.bbox?.join() === mark.bbox.join());
+        showEvidence(mark.path, value, source);
       });
     });
     staggerMarks(stage, current.marks);
@@ -636,7 +649,7 @@ function wireSubgroups(root) {
     // One block open at a time, like the sections: the one before closes with what it had open.
     block.querySelector("summary").addEventListener("click", () => {
       if (block.open) return;
-      root.querySelectorAll("details.sub[open]").forEach((other) => (other.open = false));
+      block.parentElement.querySelectorAll(":scope > details.sub[open]").forEach((other) => (other.open = false));
       showObject(block.dataset.path);
     });
   });
@@ -645,6 +658,8 @@ function wireSubgroups(root) {
 function openSubgroup(root, scope, key) {
   const block = root.querySelector(`details.sub[data-sub="${CSS.escape(`${scope}:${key}`)}"]`);
   if (!block) return null;
+  for (const other of [...openSubs]) if (other.startsWith(`${scope}:`)) openSubs.delete(other);
+  root.closest(".tab").querySelectorAll("details.sub[open]").forEach((other) => (other.open = other === block));
   openSubs.add(block.dataset.sub);
   block.open = true;
   return block;
@@ -986,7 +1001,10 @@ function revealGroup(objectKeyOrSection) {
   const key = sectionOfKey(objectKeyOrSection);
   state.openGroups.clear();
   state.openGroups.add(key);
-  if (objectKeyOrSection !== key) openSubs.add(`review:${objectKeyOrSection}`);
+  if (objectKeyOrSection !== key) {
+    for (const other of [...openSubs]) if (other.startsWith("review:")) openSubs.delete(other);
+    openSubs.add(`review:${objectKeyOrSection}`);
+  }
   renderReview();
   const group = (objectKeyOrSection !== key && openSubgroup($("tab-review"), "review", objectKeyOrSection)) || reviewGroup(key);
   if (!group) return;
@@ -1525,6 +1543,7 @@ function renderDelta() {
         </div></details>`;
   }
   $("tab-delta").innerHTML = html;
+  wireSubgroups($("tab-delta"));
   $("tab-delta").querySelectorAll("details.obj").forEach((group) => {
     group.addEventListener("toggle", () => {
       oneOpenAtATime(group, openDeltaGroups, group.dataset.key, "#tab-delta");
@@ -1552,7 +1571,7 @@ function deltaRow(d, di, { c }, inFirstGroup = false) {
     ? c.kind === "added"
       ? `New in ${d.to_revision}`
       : `Removed in ${d.to_revision}`
-    : `<span class="delta-field">${escapeHtml(fieldName(c.path))}</span> ${escapeHtml(deltaValue(c.old))} → <b>${escapeHtml(deltaValue(c.new))}</b>`;
+    : `<span class="delta-field">${escapeHtml(rowLabel(c.path))}</span> ${escapeHtml(deltaValue(c.old))} → <b>${escapeHtml(deltaValue(c.new))}</b>`;
   const step = typeof c.delta === "number" && c.delta ? ` <span class="muted">(${c.delta > 0 ? "+" : "−"}${Math.abs(c.delta)}${c.unit ? " " + escapeHtml(c.unit) : ""})</span>` : "";
   const first = !inFirstGroup && firstStated(c) ? ` <span class="chip" title="Not read in ${d.from_revision}: check before treating it as a design change">first stated</span>` : "";
   // Reviewed in the earlier revision and different now: it is back in the Review queue.
@@ -1569,7 +1588,7 @@ function deltaGroup(d, di, key, items) {
     <summary><span class="swatch" style="background:${css(STATUS_VAR[kind])}"></span><span class="obj-name">${escapeHtml(sectionLabel(key))}</span>
       <span class="obj-count muted">${label}${firsts && kind === "modified" ? ` · ${firsts} first stated` : ""}</span></summary>
     <div class="delta-body">
-      ${items.map((it) => deltaRow(d, di, it)).join("")}
+      ${subgroups(`delta ${di}`, items, (it) => it.c.path, (mine) => mine.map((it) => deltaRow(d, di, it)).join(""), (mine) => `${mine.length} change${mine.length === 1 ? "" : "s"}`)}
       <div class="delta-foot">${disciplines.length ? `<span class="muted">Affects:</span> ${disciplines.map((x) => `<span class="chip">${escapeHtml(x)}</span>`).join("")}` : ""}
         <button class="secondary" data-d="${di}" data-open="${escapeHtml(key)}">Compare ${d.from_revision} and ${d.to_revision}</button></div>
     </div></details>`;
@@ -2213,10 +2232,13 @@ function focusPart(mesh) {
   // its bore), so turn part of the way round the vessel axis to see it side-on against the shell.
   // The rise only counts across the nozzle: on top of a lying vessel "up" is the nozzle's own axis.
   out.normalize();
-  const round = axis.clone().cross(out).normalize().multiplyScalar(onAxis ? 0 : FOCUS_TURN);
+  const round = axis.clone().cross(out).normalize().multiplyScalar(FOCUS_TURN);
   const up = new THREE.Vector3(0, 0, 1);
   const rise = up.sub(out.clone().multiplyScalar(up.dot(out))).multiplyScalar(FOCUS_RISE);
-  const direction = out.clone().add(round).add(rise).normalize();
+  // On the axis the camera only comes nearer, along the line it already looks: the turn and the rise
+  // are for nozzles, and added on every click they walked the view round and up without end.
+  const current = camera.position.clone().sub(controls.target);
+  const direction = onAxis && current.lengthSq() > 1e-6 ? current.normalize() : out.clone().add(round).add(rise).normalize();
   // Far enough to see the whole part in this panel, tall or narrow (the 3D shrinks beside the drawing).
   const distance = Math.max(part.getSize(new THREE.Vector3()).length() * FOCUS_SIZES, diameter * FOCUS_DIAMETERS, fitDistance(part, direction));
   rememberView();
@@ -2232,6 +2254,7 @@ function focusPackagePart(part) {
   const whole = home.position.distanceTo(home.target);
   const distance = THREE.MathUtils.clamp(fitDistance(part, direction) * PACKAGE_FOCUS_ROOM, whole * PACKAGE_FOCUS_MIN, whole);
   const aim = part.getCenter(new THREE.Vector3());
+  rememberView();
   flight = {
     from: camera.position.clone(),
     to: aim.clone().addScaledVector(direction, distance),
@@ -2316,6 +2339,17 @@ function flyHome() {
 }
 
 const raycaster = new THREE.Raycaster();
+// The part whose label is under the pointer, shaped like a raycaster hit.
+function labelHit(event) {
+  if (!$("showLabels").checked || !model.visible) return null;
+  const under = labels.find(({ el, part }) => {
+    if (!part) return false;
+    const r = el.getBoundingClientRect();
+    return event.clientX >= r.left && event.clientX <= r.right && event.clientY >= r.top && event.clientY <= r.bottom;
+  });
+  const object = under && model.children.find((m) => m.userData === under.part);
+  return object ? { object } : null;
+}
 // Turning the view ends in a click too: only a press and release on the same spot picks a part.
 const CLICK_SLOP_PX = 5;
 let pressedAt = null;
@@ -2326,7 +2360,8 @@ canvas.addEventListener("click", (event) => {
   const pointer = new THREE.Vector2(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
   raycaster.setFromCamera(pointer, camera);
   const targets = [...model.children, ...ghosts.children.filter((g) => g.visible)];
-  const hit = raycaster.intersectObjects(targets)[0];
+  // A label lets the click through to the canvas: on a nozzle's mark it picks that nozzle.
+  const hit = raycaster.intersectObjects(targets)[0] ?? labelHit(event);
   state.selected = hit ? hit.object.userData : null;
   // A click on the empty background puts away what is open over the 3D: the card of a value with its
   // picture, and the drawing beside the model. Turning the model (a drag) closes nothing.
@@ -2575,6 +2610,8 @@ async function loadRevisionData() {
   $("selection").classList.add("hidden");
   $("evidence").classList.add("hidden");
   state.evidencePath = null;
+  state.picked = null;
+  viewBefore = null; // the camera of the previous model is not a place in this one
   closeDrawing(); // its page belongs to the previous drawing
   await applyEquipment(await api(`/api/${state.tag}/${state.rev}/equipment`));
   state.deltas = await api(`/api/${state.tag}/deltas`);
@@ -2623,7 +2660,8 @@ document.addEventListener("keydown", (e) => {
     next?.scrollIntoView({ block: "nearest" });
     return e.preventDefault();
   }
-  const card = groups[at]?.querySelector(".card[data-path]");
+  // The first card in sight: one inside a closed block is not what the engineer is looking at.
+  const card = [...(groups[at]?.querySelectorAll(".card[data-path]") ?? [])].find((c) => !c.closest("details:not([open])"));
   const key = e.key.toLowerCase();
   if (!card || (key !== "a" && key !== "c")) return;
   e.preventDefault();
@@ -2673,6 +2711,9 @@ async function init() {
     $(`tab-${name}`).classList.add("active");
     renderFilterBar();
     if (state.eq && FILTER_KINDS[name]) (name === "data" ? renderData : renderReview)();
+    closeEvidence();
+    state.evidencePath = null;
+    state.picked = null;
     closeDrawing();
     recolour();
   };
