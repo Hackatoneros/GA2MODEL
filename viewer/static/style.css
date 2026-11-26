@@ -812,3 +812,5 @@ header #tag { max-width: 250px; }
 .theme-toggle { width: 30px; min-height: 26px; padding: 0; border-radius: var(--radius-pill); background: var(--surface); color: var(--text-strong); border: 1px solid var(--border-strong); font-size: 13px; line-height: 1; }
 .theme-toggle:hover { border-color: var(--accent); color: var(--accent); background: var(--surface); }
 
+/* The start screen picks the equipment: here its name is only read, not a list to open. */
+header #tag.as-text { appearance: none; pointer-events: none; border: 0; padding: 0; background: none; max-width: none; }

@@ -38,6 +38,7 @@ from ga2model.review import (
 from ga2model.schema import Delta, Value, get_value, iter_values, set_value
 from ga2model.versioning import commit
 from viewer.chat_api import router as chat_router
+from viewer.home_api import router as home_router
 from viewer.insight_api import router as insight_router
 from viewer.versioning_api import router as versioning_router
 
@@ -47,6 +48,7 @@ app.include_router(chat_router)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 app.include_router(versioning_router)
 app.include_router(insight_router)
+app.include_router(home_router)
 
 
 ACTIONS = ("approve", "correct", "flag", "unflag", "note", "undo")
