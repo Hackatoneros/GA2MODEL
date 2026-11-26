@@ -68,6 +68,16 @@ key fields and what the rules miss. The token comes from the Databricks CLI (`da
 -p hack`, it lasts ~1 h); with no token or no network it says so and runs rules only. Force one with
 `--reader rules` (offline, free, deterministic) or `--reader rules+local`.
 
+Another model on the same workspace is one variable away:
+
+```bash
+GA2MODEL_VLM_MODEL=databricks-claude-opus-5-5 uv run python -m ga2model.pipeline --tag BF-C-0003
+databricks serving-endpoints list -p hack    # every endpoint the workspace serves
+```
+
+Keep Haiku for `--all`: measured on the 6 hand-labelled TR GAs it matched Sonnet / Opus 5.5 at a
+fraction of the cost (Opus 5.5: ~6 s per drawing tile, BF-C-0003 rev1 end to end in 73 s).
+
 For outlined or damaged PDF text, install the English language data once with
 `uv run python scripts/setup_ocr.py` (about 4 MB, cached outside git). PyMuPDF then runs OCR
 locally only on unreadable regions and caches their located words. `GA2MODEL_TESSDATA` can point
