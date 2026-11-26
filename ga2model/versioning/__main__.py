@@ -10,6 +10,7 @@ from ga2model.config import OUTPUTS_DIR
 from ga2model.schema import Equipment, get_value
 from ga2model.versioning.store import (
     EQUIPMENT_FILE,
+    delta_file_hashes,
     file_hashes,
     last_commit,
     last_delta,
@@ -92,7 +93,7 @@ def cmd_diff(args) -> int:
     if delta is None:
         print("delta not committed yet: rerun the pipeline")
         return 1
-    current = file_hashes(tag_dir, f"delta_{args.rev1}_{args.rev2}.*")
+    current = delta_file_hashes(tag_dir, args.rev1, args.rev2)
     state = "clean" if current == delta["files"] else "dirty"
     print(f"delta commit {delta['commit']} ({state}), parents {', '.join(delta['parents'])}")
     for name, digest in delta["files"].items():

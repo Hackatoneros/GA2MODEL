@@ -19,7 +19,8 @@ Two kinds of commit, one history per TAG:
   (`equipment.json`, `model.ifc`, ...), the source documents and the draft/approved status,
   and links to the previous commit as its parent.
 - **Delta commit** — one revision pair (rev1 → rev2): hashes `delta_<rev1>_<rev2>.json/.md/.ifc`
-  and takes **both revision commits as parents**.
+  and the readable change report `report_<rev1>_<rev2>.md/.pdf` (#87), and takes **both revision
+  commits as parents**.
 
 Commit identity follows the data, not the derived files: `model.ifc` is regenerated on every run
 (its timestamps change), while the same extraction produces the same `equipment.json`. Re-running
@@ -56,8 +57,5 @@ outputs/<TAG>/tags.json   # tag name -> commit id
 outputs/<TAG>/<rev>/      # the artefacts of one revision, stored once, never overwritten
 ```
 
-## Roadmap
-
-The readable change report of [#87](https://github.com/Hackatoneros/IndesiaHack/issues/87)
-(`report_<rev1>_<rev2>.md` and `.pdf`) joins the delta commit next to the other delta artefacts:
-diffy will hash and list it like any other delta file.
+The readable change report (#87) is part of the delta commit: `report_<rev1>_<rev2>.md` (for
+the agent) and `.pdf` (for the engineer) are hashed and listed like any other delta file.
