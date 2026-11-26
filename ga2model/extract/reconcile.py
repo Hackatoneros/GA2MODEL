@@ -77,6 +77,7 @@ DEFAULT_PACKAGE_MM = {
     "compressor": {"length": 6000.0, "width": 3000.0, "height": 3500.0, "base_height": 500.0},
 }
 PACKAGE_WIDTH_RATIO = 0.4  # of the length, when only the length is read
+SHAFT_HEIGHT_RATIO = 0.4  # of the machines' height over the base: where the shaft line runs
 
 
 def _agree(a: float | str, b: float | str, relative: bool = True) -> bool:
@@ -819,6 +820,11 @@ def _derive_package(eq: Equipment) -> None:
     defaults = DEFAULT_PACKAGE_MM.get(str(eq.equipment_type.value), DEFAULT_PACKAGE_MM["pump"])
     for field, value in defaults.items():
         _fill(eq, f"package.{field}", _default(value, "mm", f"typical {eq.equipment_type.value}"))
+    base, height = eq.package.base_height, eq.package.height
+    if not eq.package.shaft_height.known and base.number is not None and height.number:
+        shaft = round(base.number + SHAFT_HEIGHT_RATIO * (height.number - base.number), 1)
+        note = f"{SHAFT_HEIGHT_RATIO} of the height over the base"
+        _fill(eq, "package.shaft_height", _derived(shaft, "mm", [base, height], note))
 
 
 def _to_base(eq: Equipment, cand: Candidate) -> Candidate:
