@@ -68,6 +68,9 @@ FOCUS = {
 # Connection X is measured from it: the critic that reads the one sets the other.
 DATUM_PATH = "package.datum_x"
 CONNECTION_X = re.compile(r"^nozzles\.[^.]+\.x$")
+CONNECTION_Z = re.compile(r"^nozzles\.[^.]+\.z$")
+# A package connection's z beyond the package by more than this was given from another point.
+Z_SLACK_MM = 100.0
 
 
 def _in_focus(focus: str, path: str) -> bool:
@@ -97,6 +100,32 @@ def position_gaps(eq: Equipment, proposed: set[str], marks: set[str] | None = No
         if missing:
             gaps.append(f"{mark} ({', '.join(missing)})")
     return gaps
+
+
+def _package_z(eq: Equipment, item: dict) -> tuple[float | None, str]:
+    """A package connection's z, from the datum point on the shaft centreline. A height read
+    from the bottom of the base (datum base) is converted here with the model's shaft height;
+    a z that puts the flange outside the package was such a height given as is: refused."""
+    shaft, height = eq.package.shaft_height.number, eq.package.height.number
+    if item.get("datum") == "base":
+        printed = item.get("original_value", item.get("value"))
+        if shaft is None or not isinstance(printed, int | float):
+            return None, "package.shaft_height unknown: give z from the shaft centreline"
+        z = round(float(printed) - shaft, 1)
+        return z, f"{printed:g} from the base - shaft height {shaft:g} = z {z:g}"
+    try:
+        z = float(item["value"])
+    except (TypeError, ValueError):
+        return None, "z must be a number of mm"
+    if shaft is None or height is None:
+        return z, ""
+    if -shaft - Z_SLACK_MM <= z <= height - shaft + Z_SLACK_MM:
+        return z, ""
+    return None, (
+        f"z {z:g} puts the flange {shaft + z:g} over the bottom of the base, outside the package "
+        f"(0 to {height:g}): z is from the shaft centreline; a height read from the bottom of "
+        "the base goes as original_value with datum base"
+    )
 
 
 def _datum_missing(eq: Equipment, proposals: list[Proposal], fixes: list[dict]) -> bool:
@@ -266,7 +295,7 @@ def _propose_tool(
             return _propose(args)
 
     def _propose(args: dict) -> Result:
-        taken, problems = [], []
+        taken, problems, converted = [], [], []
         fixes = args.get("fixes", [])
         first = len(proposals)
         for item in fixes:
@@ -281,6 +310,15 @@ def _propose_tool(
                     "of the base of the point you measured from), else the 3D guesses it"
                 )
                 continue
+            if action == "set" and eq.mechanical and CONNECTION_Z.match(path):
+                z, note = _package_z(eq, item)
+                if z is None:
+                    problems.append(f"{path}: {note}")
+                    continue
+                if note:  # keep the printed height: the value follows the final shaft height
+                    printed = item.get("original_value", item.get("value"))
+                    item = {**item, "value": z, "original_value": printed, "original_unit": "mm"}
+                    converted.append(f"{path}: {note}")
             whole = action == "clear" and WHOLE_NOZZLE.match(path)
             if action not in ACTIONS:
                 problems.append(f"{path}: action must be one of {ACTIONS}")
@@ -339,6 +377,8 @@ def _propose_tool(
             proposals.append(proposal)
             taken.append(f"{proposal.id}={path}")
         text = f"taken {len(taken)}: {', '.join(taken)}" if taken else "taken none"
+        if converted:
+            text += "\nconverted:\n" + "\n".join(converted)
         if problems:
             text += "\nproblems:\n" + "\n".join(problems)
         touched = {
@@ -365,7 +405,12 @@ def _propose_tool(
             "region": GRID_BOX,
             "original_value": {"type": ["number", "string"]},
             "original_unit": {"type": "string"},
-            "datum": {"type": "string", "enum": ["bottom_tl", "base", "other"]},
+            "datum": {
+                "type": "string",
+                "enum": ["bottom_tl", "base", "other"],
+                "description": "where original_value is measured from; for a machine package "
+                "connection z, base = height over the bottom of the base (converted for you)",
+            },
             "reason": {"type": "string"},
             "confidence": {"type": "number", "minimum": 0, "maximum": 1},
         },
@@ -781,28 +826,41 @@ def _agent_cluster(p: dict, kept: bool) -> dict:
 
 
 def reanchor_elevations(eq: Equipment) -> None:
-    """Elevations the agents read from the bottom tangent line follow the model's current
-    support height (a placeholder until an engineer enters the real one)."""
+    """Heights the agents read from another datum follow the model's current reference: a
+    vessel's elevations from the bottom tangent line its support height (a placeholder until an
+    engineer enters the real one), a package's connection heights from the bottom of the base
+    its shaft height."""
+    if eq.mechanical:
+        shaft = eq.package.shaft_height.number
+        if shaft is not None:
+            note = f"from the bottom of the base - shaft {shaft:g}"
+            for nozzle in eq.nozzles:
+                _reanchor(nozzle.z, "base", -shaft, note)
+        return
     support = eq.support.height.number
-    if eq.horizontal or eq.mechanical or support is None:
+    if eq.horizontal or support is None:
         return
     for nozzle in eq.nozzles:
-        value = nozzle.elevation
-        source = value.sources[0] if value.known and value.sources else None
-        printed = source.original_value if source else None
-        if (
-            source is None
-            or source.method != "model"
-            or source.datum != "bottom_tl"
-            or not isinstance(printed, int | float)
-            or (source.original_unit or "mm") != "mm"
-        ):
-            continue
-        anchored = round(float(printed) + support, 1)
-        if anchored != value.number:
-            note = f"re-anchored: printed {printed:g} from the bottom tangent line"
-            note += f" + support {support:g}"
-            value.value, value.checks = anchored, [*value.checks, note]
+        note = f"from the bottom tangent line + support {support:g}"
+        _reanchor(nozzle.elevation, "bottom_tl", support, note)
+
+
+def _reanchor(value: Value, datum: str, shift: float, note: str) -> None:
+    """A value the agents read from `datum`: its printed number plus `shift`."""
+    source = value.sources[0] if value.known and value.sources else None
+    printed = source.original_value if source else None
+    if (
+        source is None
+        or source.method != "model"
+        or source.datum != datum
+        or not isinstance(printed, int | float)
+        or (source.original_unit or "mm") != "mm"
+    ):
+        return
+    anchored = round(float(printed) + shift, 1)
+    if anchored != value.number:
+        value.value = anchored
+        value.checks = [*value.checks, f"re-anchored: printed {printed:g} {note}"]
 
 
 def trace_with_decisions(

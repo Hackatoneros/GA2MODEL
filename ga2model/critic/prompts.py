@@ -62,14 +62,19 @@ have no shell, heads or support; they use package.* and connection coordinates:
 - package.driver_end: start | end (where the driver sits along X); package.process_outlet:
   up | down (the side the process flanges face)
 - nozzles.<MARK>.x / .y / .z [mm]: the connection's flange face measured from the datum point,
-  a point on the shaft centreline at package.datum_x. The 3D places a connection where the
-  drawing puts it only when all three are set; with one or two it stays on a typical template,
-  as if none were read. Complete them from the other views: a front view gives x and z, a plan
-  or end view gives y; a flange drawn on the shaft centreline in a view is 0 across it there.
+  a point on the shaft centreline at package.datum_x. So z is from the shaft centreline, not
+  from the base: a flange on the shaft line is 0, one 650 over it is 650, a drain 150 over the
+  bottom of the base under a 900 shaft is -750. A height you read from the bottom of the base:
+  give it as original_value with datum base, the tool converts it.
+  The 3D places a connection where the drawing puts it only when all three are set; with one or
+  two it stays on a typical template, as if none were read. Complete them from the other views:
+  a front view gives x and z, a plan or end view gives y; a flange drawn on the shaft centreline
+  in a view is 0 across it there.
 FRAME OF A PACKAGE: X along the shaft from the end of the base drawn on the left of the front
 view; Y across it, centred on the base, +Y the side the plan view draws on top; Z up from the
-bottom of the base. Coordinates a drawing gives from another point, in other units or along
-other axis directions must be converted into this frame.
+bottom of the base (the package.* sizes and heights). Connection x, y, z are offsets from the
+datum point in these directions. Coordinates a drawing gives from another point, in other units
+or along other axis directions must be converted.
 """
 
 CONVENTIONS = """\
