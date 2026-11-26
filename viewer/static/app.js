@@ -613,6 +613,7 @@ function send(paths, url, body) {
       state.deltas = deltas;
       renderDelta();
       refreshPanels();
+      showSaved();
     } catch (err) {
       if (!stillHere()) return;
       paths.forEach((path) => {
@@ -709,6 +710,93 @@ function validateBar(key, pending, missing) {
     ${error ? `<div class="error-note">${escapeHtml(error)}</div>` : ""}</div>`;
 }
 
+const dateTime = (at) => new Date(at).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+// What the engineer has decided in this revision, counted: for the sign-off and the saved points.
+function reviewCounts(since = "") {
+  const mine = Object.values(state.decisions).filter((d) => !d.signing && d.at > since);
+  const count = (action) => mine.filter((d) => d.action === action).length;
+  return { approved: count("approve"), corrected: count("correct"), flagged: count("flag"), notes: Object.values(state.decisions).filter((d) => d.note).length };
+}
+// A small window that asks before something goes on the record: who, an optional comment and, for a
+// sign-off, a statement to tick. Resolves to { by, comment }, or null when cancelled.
+function askRecord({ title, rows, statement, confirm }) {
+  let box = $("recordDialog");
+  if (!box) {
+    box = document.createElement("dialog");
+    box.id = "recordDialog";
+    document.body.appendChild(box);
+  }
+  box.innerHTML = `<h3>${escapeHtml(title)}</h3>
+    <table>${rows.map(([name, value]) => `<tr><td>${escapeHtml(name)}</td><td><b>${escapeHtml(value)}</b></td></tr>`).join("")}</table>
+    <label>Name <input type="text" class="by" value="${escapeHtml(reviewer())}" placeholder="your name"></label>
+    <label>Comment (optional) <textarea class="comment" rows="2" placeholder="e.g. support still to check with the vendor"></textarea></label>
+    ${statement ? `<label class="tick"><input type="checkbox" class="agree"> ${escapeHtml(statement)}</label>` : ""}
+    <div class="actions"><button class="secondary" data-go="cancel">Cancel</button><button data-go="ok">${escapeHtml(confirm)}</button></div>`;
+  const ok = box.querySelector('[data-go="ok"]');
+  const ready = () => (ok.disabled = !box.querySelector(".by").value.trim() || (statement && !box.querySelector(".agree").checked));
+  box.querySelectorAll("input").forEach((el) => el.addEventListener("input", ready));
+  ready();
+  box.showModal();
+  return new Promise((resolve) => {
+    const close = (result) => {
+      box.close();
+      resolve(result);
+    };
+    box.addEventListener("cancel", () => resolve(null), { once: true });
+    box.querySelector('[data-go="cancel"]').addEventListener("click", () => close(null));
+    ok.addEventListener("click", () => {
+      const by = box.querySelector(".by").value.trim();
+      $("reviewer").value = by;
+      localStorage.setItem("ga2model.reviewer", by);
+      close({ by, comment: box.querySelector(".comment").value.trim() });
+    });
+  });
+}
+async function signOff() {
+  const { approved, corrected, notes } = reviewCounts();
+  const rest = valuesOf(state.eq).filter(({ v }) => v && v.value !== null && v.value !== undefined && v.review === "draft").length;
+  const answer = await askRecord({
+    title: `Sign off ${state.tag} ${state.rev}`,
+    rows: [
+      ["Approved by you, one by one", approved],
+      ["Corrected or filled in by the engineer", corrected],
+      ["Read with high confidence: approved by this sign-off, not checked one by one", rest],
+      ["Notes left on values or parts", notes],
+    ],
+    statement: "I have checked this model against the drawing and the data sheet.",
+    confirm: "Sign off",
+  });
+  if (answer) send([SIGN], "review/sign", { comment: answer.comment });
+}
+// Every decision is saved when it is taken; this marks on the record where the reviewer stopped.
+async function saveProgress() {
+  const last = state.record.at(-1)?.at ?? "";
+  const { approved, corrected, flagged } = reviewCounts(last);
+  const answer = await askRecord({
+    title: `Save progress on ${state.tag} ${state.rev}`,
+    rows: [
+      [last ? "Approved since the last save" : "Approved so far", approved],
+      [last ? "Corrected since the last save" : "Corrected so far", corrected],
+      [last ? "Flagged as wrong since the last save" : "Flagged as wrong so far", flagged],
+      ["Still to check", state.queue.length],
+    ],
+    confirm: "Save progress",
+  });
+  if (!answer) return;
+  const { tag, rev } = state;
+  const res = await api(`/api/${tag}/${rev}/review/checkpoint`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(answer) });
+  if (state.tag !== tag || state.rev !== rev) return;
+  await applyEquipment(res);
+  showSaved("✓ Progress saved on the record");
+}
+let savedTimer = null;
+function showSaved(text = "✓ Saved") {
+  $("savedNote").textContent = text;
+  $("savedNote").classList.remove("hidden");
+  clearTimeout(savedTimer);
+  savedTimer = setTimeout(() => $("savedNote").classList.add("hidden"), 2500);
+}
+
 // Sign-off: with the queue empty, one button approves the values that never needed a check and
 // closes the review in the name of who signs.
 const SIGN = "sign"; // key of the signing request in state.saving / state.reviewErrors
@@ -716,7 +804,8 @@ function reviewSummary(objects) {
   const when = (at) => new Date(at).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   if (state.eq.status === "APPROVED") {
     const who = state.signed?.by ? ` by <b>${escapeHtml(state.signed.by)}</b>` : "";
-    return `<div class="sign-box done"><b>✓ Reviewed and signed</b>${who}${state.signed ? ` · ${when(state.signed.at)}` : ""}<div class="muted">Every value of this revision is approved or corrected by the engineer.</div></div>`;
+    const comment = state.signed?.comment ? `<div class="kept-note">“${escapeHtml(state.signed.comment)}”</div>` : "";
+    return `<div class="sign-box done"><b>✓ Checked and signed off</b>${who}${state.signed ? ` · ${when(state.signed.at)}` : ""}${comment}<div class="muted">Every value of this revision is approved or corrected by the engineer. A correction from now on reopens it.</div></div>`;
   }
   if (state.queue.length) {
     const open = objects.filter((o) => o.pending.length).length;
@@ -725,13 +814,12 @@ function reviewSummary(objects) {
   const rest = valuesOf(state.eq).filter(({ v }) => v && v.value !== null && v.value !== undefined && v.review === "draft").length;
   const marked = Object.entries(state.decisions).filter(([, d]) => d.action === "flag").map(([path]) => objectLabel(objectKey(path)));
   const blocked = marked.length ? `<div class="error-note">Marked as wrong: ${escapeHtml([...new Set(marked)].join(", "))}. Solve it or remove the mark before signing.</div>` : "";
-  const name = reviewer();
   const busy = state.saving.has(SIGN);
+  const again = state.reopened ? `<div class="warn-note">Signed off by ${escapeHtml(state.reopened.by)} on ${escapeHtml(dateTime(state.reopened.at))}, and changed since: it has to be signed again.</div>` : "";
   const error = state.reviewErrors.has(SIGN) ? `<div class="error-note">Not signed: ${escapeHtml(state.reviewErrors.get(SIGN))}</div>` : "";
   return `<div class="sign-box"><b>Nothing left to check.</b>
-    <div class="muted">${rest} more value${rest === 1 ? " was" : "s were"} read with high confidence and never needed a check. Signing approves ${rest === 1 ? "it" : "them"} too and marks this revision as APPROVED.</div>
-    ${blocked}<button class="sign"${busy || marked.length || !name ? " disabled" : ""}>${busy ? "Signing…" : `Approve the rest and sign${name ? ` as ${escapeHtml(name)}` : ""}`}</button>
-    ${name ? "" : `<span class="muted">Type your name in “Reviewer” (top right) to sign.</span>`}${error}</div>`;
+    <div class="muted">${rest ? `${rest} more value${rest === 1 ? " was" : "s were"} read with high confidence and never needed a check. Signing off approves ${rest === 1 ? "it" : "them"} too and marks this revision as APPROVED.` : "Signing off marks this revision as APPROVED."}</div>
+    ${again}${blocked}<button class="sign"${busy || marked.length ? " disabled" : ""}>${busy ? "Signing…" : "Sign off…"}</button>${error}</div>`;
 }
 
 function renderReview() {
@@ -780,7 +868,7 @@ function renderReview() {
   markSelectedGroup();
   wireNotes($("tab-review"));
   wireWhy($("tab-review"));
-  $("tab-review").querySelector("button.sign")?.addEventListener("click", () => send([SIGN], "review/sign", {}));
+  $("tab-review").querySelector("button.sign")?.addEventListener("click", signOff);
   $("tab-review").querySelectorAll("button.validate").forEach((btn) =>
     btn.addEventListener("click", () => {
       const key = btn.dataset.key;
@@ -1731,6 +1819,8 @@ async function applyEquipment(res) {
   state.queue = res.queue;
   state.decisions = res.decisions ?? {};
   state.signed = res.signed ?? null;
+  state.reopened = res.reopened ?? null; // the sign-off this revision had before it was changed
+  state.record = res.record ?? [];
   $("status").textContent = state.eq.status === "APPROVED" && state.signed?.by ? `APPROVED · ${state.signed.by}` : state.eq.status;
   $("status").className = `badge ${state.eq.status}`;
   $("status").title = state.eq.status === "APPROVED" ? "Every value was approved or corrected by the engineer" : "Draft made by the program: an engineer still has to check it in Review";
@@ -1752,8 +1842,11 @@ function renderProgress() {
   const left = state.queue.length;
   const approved = state.eq.status === "APPROVED";
   $("introText").innerHTML = approved
-    ? `Reviewed and signed${state.signed?.by ? ` by <b>${escapeHtml(state.signed.by)}</b>` : ""}: every value is approved or corrected by the engineer.`
-    : "Draft made by the program from the GA drawing and the data sheet. Check the amber parts in <b>Review</b>, then sign.";
+    ? `Checked and signed off${state.signed?.by ? ` by <b>${escapeHtml(state.signed.by)}</b> · ${escapeHtml(dateTime(state.signed.at))}` : ""} · ${escapeHtml(state.rev)}: every value is approved or corrected by the engineer.`
+    : state.reopened
+      ? `<b>Changed after the sign-off</b> of ${escapeHtml(state.reopened.by)} (${escapeHtml(dateTime(state.reopened.at))}): it is a draft again until it is signed.`
+      : "Draft made by the program from the GA drawing and the data sheet. Check the amber parts in <b>Review</b>, then sign off.";
+  $("saveProgress").classList.toggle("hidden", approved);
   $("progressBar").style.width = `${approved ? 100 : Math.round((checked / Math.max(checked + left, 1)) * 100)}%`;
   $("progressText").textContent = approved
     ? `Signed: all ${known.length} values approved`
@@ -1828,6 +1921,7 @@ async function init() {
   });
   $("colorConf").addEventListener("change", recolour);
   $("reviewer").value = localStorage.getItem("ga2model.reviewer") ?? "";
+  $("saveProgress").addEventListener("click", saveProgress);
   $("reviewer").addEventListener("input", () => {
     localStorage.setItem("ga2model.reviewer", reviewer());
     if (state.eq) renderReview();

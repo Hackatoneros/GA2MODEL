@@ -34,6 +34,8 @@
     <span id="introText">Draft made by the program from the GA drawing and the data sheet. Check the amber parts in <b>Review</b>, then sign.</span>
     <span id="linkNote" class="link-note hidden"></span>
     <span class="spacer"></span>
+    <span id="savedNote" class="saved-note hidden">✓ Saved</span>
+    <button id="saveProgress" class="secondary" title="Every decision is saved as you take it. This adds a line to the record saying where you stopped, with a comment.">Save progress</button>
     <span class="progress" title="Values you have approved, corrected or filled in, against the values still waiting in Review"><span class="progress-track"><i id="progressBar"></i></span><span id="progressText"></span></span>
   </div>
   <main>
@@ -43,7 +45,7 @@
         <button data-tab="review">Review <span id="queueCount" class="pill" title="Values still to check"></span></button>
         <button data-tab="findings">Findings <span id="findingCount" class="pill" title="Places where two readings disagree, and notes on how the 3D was drawn"></span></button>
         <button data-tab="delta">Delta</button>
-        <button data-tab="history">History</button>
+        <button data-tab="history" title="Review record: who extracted, checked and signed what, and when">Record</button>
       </nav>
       <div id="tab-data" class="tab active"></div>
       <div id="tab-review" class="tab"></div>

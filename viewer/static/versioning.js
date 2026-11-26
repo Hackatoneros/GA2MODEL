@@ -15,54 +15,74 @@ const objectOf = (path) => window.ga2modelNames?.objectName(path) ?? path;
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const clock = (iso) => new Date(iso).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 const DOC_WORDS = { GAD: "GA drawing", HDM: "data sheet", VESOR: "vendor drawing", ESTRUCTURA: "structure drawing" };
-const DECISION_WORDS = {
-  approve: ["confirmed", "✓", "ok"],
-  correct: ["corrected", "✎", "edit"],
-  flag: ["marked as wrong", "⚑", "bad"],
-  unflag: ["removed the “wrong” mark from", "↺", "ok"],
-  note: ["left a note on", "✎", "note"],
-};
+const ACTION_WORDS = { approve: "Approved", correct: "Corrected", flag: "Flagged as wrong", unflag: "Flag removed", note: "Note added" };
+const TONES = { approve: "ok", correct: "edit", flag: "bad", unflag: "ok", note: "note" };
 
-function diaryEntry(event, i) {
-  const who = `<b>${esc(event.by || "The engineer")}</b>`;
+// One line of the record: who did what to which item, with the value and the note when there is one.
+function recordRow(event) {
+  const row = { at: event.end, by: event.by || "—", rev: event.rev ?? "", value: "", note: event.comment ?? "", tone: "note", values: [] };
   if (event.kind === "run") {
     const docs = [...new Set(event.documents.map((d) => DOC_WORDS[d.split("_")[0]] ?? d))].join(", ");
-    const revs = event.revisions.join(" and ");
-    const text = event.revisions.length
-      ? `<b>The program</b> read ${esc(revs)}${docs ? ` from the ${esc(docs)}` : ""}${event.compared ? " and compared the revisions" : ""}.`
-      : `<b>The program</b> compared the revisions again.`;
-    return `<div class="diary-row run"><span class="diary-icon">⚙</span><div>${text}<div class="muted">${esc(clock(event.end))}</div></div></div>`;
+    return { ...row, by: "System", action: event.revisions.length ? "Extracted" : "Compared", item: event.revisions.join(", ") || "revisions", value: docs, tone: "run" };
   }
-  const [verb, icon, tone] = DECISION_WORDS[event.action] ?? [event.action, "•", "note"];
+  if (event.kind === "progress")
+    return { ...row, action: "Progress saved", item: event.rev, value: `${event.approved} approved, ${event.corrected} corrected, ${event.flagged} flagged · ${event.left} left to check`, tone: "save" };
+  if (event.kind === "signoff")
+    return { ...row, action: "Signed off", item: event.rev, value: `${event.approved + event.rest} values approved${event.rest ? ` (${event.rest} read with high confidence, not checked one by one)` : ""}, ${event.corrected} corrected`, tone: "signed" };
   const n = event.values.length;
-  const signed = event.signing;
   const one = event.values[0];
-  const several = new Set(event.values.map((v) => objectOf(v.path))).size > 1;
-  let text;
   const objects = new Set(event.values.map((v) => objectOf(v.path))).size;
-  if (signed) text = `${who} <b>signed ${esc(event.rev)}</b>: the ${plural(n, "value")} read with high confidence approved, the model is APPROVED.`;
-  else if (n > 1) text = `${who} ${verb} ${plural(n, "value")} ${several ? `in ${plural(objects, "object")}` : `of <b>${esc(objectOf(one.path))}</b>`}.`;
-  else if (event.action === "correct") text = `${who} corrected <b>${esc(nameOf(one.path))}</b> to <b>${esc(String(one.value))}</b>.`;
-  else text = `${who} ${verb} <b>${esc(nameOf(one.path))}</b>.`;
-  const note = n === 1 && one.note ? `<div class="diary-note">“${esc(one.note)}”</div>` : "";
-  const list =
-    n > 1
-      ? `<details><summary>See the ${n} values</summary>${event.values.map((v) => `<div class="diary-value" data-path="${esc(v.path)}">${esc(nameOf(v.path))}${v.note ? ` · “${esc(v.note)}”` : ""}</div>`).join("")}</details>`
-      : "";
-  return `<div class="diary-row ${signed ? "signed" : tone}" data-i="${i}" title="Click to see it in the 3D"><span class="diary-icon">${signed ? "★" : icon}</span>
-    <div>${text}${note}${list}<div class="muted">${esc(clock(event.end))} · ${esc(event.rev)}</div></div></div>`;
+  const item = n === 1 ? nameOf(one.path) : objects === 1 ? `${plural(n, "value")} of ${objectOf(one.path)}` : `${plural(n, "value")} in ${plural(objects, "object")}`;
+  return {
+    ...row,
+    action: event.signing ? "Approved at sign-off" : (ACTION_WORDS[event.action] ?? event.action),
+    item,
+    value: n === 1 && event.action === "correct" ? String(one.value) : "",
+    note: n === 1 ? (one.note ?? "") : "",
+    tone: TONES[event.action] ?? "note",
+    values: event.values,
+  };
 }
 
 function renderDiary() {
-  const rows = diary.map(diaryEntry).join("");
-  return `<div class="diary"><p class="muted">Everything that happened to this equipment, newest first: what the program read and what each person decided.</p>
-    ${rows || `<p class="muted">Nothing yet: run the pipeline first.</p>`}</div>`;
+  const rows = diary
+    .map((event, i) => {
+      const r = recordRow(event);
+      const list =
+        r.values.length > 1
+          ? `<details><summary>List them</summary>${r.values.map((v) => `<div class="diary-value" data-path="${esc(v.path)}">${esc(nameOf(v.path))}${v.note ? ` · ${esc(v.note)}` : ""}</div>`).join("")}</details>`
+          : "";
+      return `<tr class="record-row ${r.tone}"${r.values.length ? ` data-i="${i}" title="Click to see it in the 3D"` : ""}>
+        <td class="num">${esc(clock(r.at))}</td><td>${esc(r.by)}</td><td><b>${esc(r.action)}</b></td>
+        <td>${esc(r.item)}${r.rev && r.item !== r.rev ? ` <span class="muted">${esc(r.rev)}</span>` : ""}${r.value ? `<div>${esc(r.value)}</div>` : ""}${r.note ? `<div class="record-note">${esc(r.note)}</div>` : ""}${list}</td></tr>`;
+    })
+    .join("");
+  return `<div class="diary"><div class="record-head"><b>Review record</b><span class="muted">every extraction, decision and sign-off of this equipment, newest first</span>
+      <button class="secondary" id="recordCsv" title="Download the record as a CSV file">Download CSV</button></div>
+    ${rows ? `<table class="record"><tr><th>Date</th><th>By</th><th>Action</th><th>Item</th></tr>${rows}</table>` : `<p class="muted">Nothing yet: run the pipeline first.</p>`}</div>`;
+}
+
+// The record as a file to attach to the document: one line per value, so nothing is folded away.
+function downloadCsv() {
+  const cell = (t) => `"${String(t ?? "").replaceAll('"', '""')}"`;
+  const lines = [["date", "by", "action", "revision", "item", "value", "note"]];
+  for (const event of diary) {
+    const r = recordRow(event);
+    if (r.values.length > 1) for (const v of r.values) lines.push([r.at, r.by, r.action, r.rev, nameOf(v.path), v.value ?? "", v.note ?? ""]);
+    else lines.push([r.at, r.by, r.action, r.rev, r.item, r.value, r.note]);
+  }
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob(["\ufeff" + lines.map((l) => l.map(cell).join(",")).join("\r\n")], { type: "text/csv" }));
+  link.download = `${history.tag}_review_record.csv`;
+  link.click();
+  URL.revokeObjectURL(link.href);
 }
 
 // A click on a decision shows its object in the 3D (app.js listens), in the revision it was taken in.
 function wireDiary() {
   const show = (path, rev) => window.dispatchEvent(new CustomEvent("ga2model:show", { detail: { path, rev } }));
-  panel().querySelectorAll(".diary-row[data-i]").forEach((row) =>
+  panel().querySelector("#recordCsv")?.addEventListener("click", downloadCsv);
+  panel().querySelectorAll(".record-row[data-i]").forEach((row) =>
     row.addEventListener("click", (e) => {
       if (e.target.closest("summary")) return;
       const event = diary[row.dataset.i];
@@ -167,7 +187,7 @@ function renderList(pick) {
   // one click away, and take the whole width when opened.
   const techOpen = panel().querySelector(".techlog")?.open ? " open" : "";
   panel().innerHTML = `${renderDiary()}
-    <details class="techlog"${techOpen}><summary>Technical log: saved versions, files to download and line-by-line comparison</summary>
+    <details class="techlog"${techOpen}><summary>Version files: saved versions, files to download and line-by-line comparison</summary>
     <div id="techlog"><div class="commits">${list || `<p class="muted">No commits yet: the pipeline commits each run.</p>`}
       <p class="muted">${esc(states)}</p></div>
     <div class="diffpanel" id="diffbody"></div></div></details>`;

@@ -23,7 +23,15 @@ from ga2model.geometry import build_parts
 from ga2model.ifc.mesh import tessellate
 from ga2model.ingest import discover, render_evidence
 from ga2model.pipeline import EQUIPMENT_FILE, IFC_FILE, load_equipment, publish, write_delta
-from ga2model.review import load_review, record_decision, review_queue
+from ga2model.review import (
+    add_record,
+    changed_after_signoff,
+    last_signoff,
+    load_record,
+    load_review,
+    record_decision,
+    review_queue,
+)
 from ga2model.schema import Delta, get_value, iter_values
 from ga2model.versioning import commit
 from viewer.chat_api import router as chat_router
@@ -86,14 +94,15 @@ def equipment(tag: str, rev: str) -> dict:
     out = _rev_dir(tag, rev)
     eq = load_equipment(out)
     decisions = load_review(out)
-    signing = [d for d in decisions.values() if d.get("signing")]
-    last = max(signing or decisions.values(), key=lambda d: d["at"], default=None)
+    signoff = last_signoff(out.parent, rev)
     return {
         "equipment": eq.model_dump(),
         "queue": review_queue(eq),
         "decisions": decisions,
-        # Who closed the review and when: the sign-off (or, without one, the last decision).
-        "signed": last if eq.status == "APPROVED" else None,
+        # Who closed the review and when; `reopened` when it was changed after that.
+        "signed": signoff if eq.status == "APPROVED" else None,
+        "reopened": signoff if changed_after_signoff(out, decisions) else None,
+        "record": [e for e in load_record(out.parent) if e["rev"] == rev],
     }
 
 
@@ -264,6 +273,32 @@ def validate(tag: str, rev: str, validation: Validation) -> dict:
 
 class Signature(BaseModel):
     by: str
+    comment: str | None = None
+
+
+def _counts(eq, decisions: dict[str, dict]) -> dict:
+    """Where the review stands, for the record: decisions by kind and what is left."""
+    kinds = [d["action"] for d in decisions.values() if not d.get("signing")]
+    return {
+        "approved": kinds.count("approve"),
+        "corrected": kinds.count("correct"),
+        "flagged": kinds.count("flag"),
+        "left": len(review_queue(eq)),
+    }
+
+
+@app.post("/api/{tag}/{rev}/review/checkpoint")
+def checkpoint(tag: str, rev: str, signature: Signature) -> dict:
+    """Save the progress so far as a point of the record, with who and a comment. Every decision
+    is already saved when it is taken: this only marks where the reviewer stopped."""
+    out = _rev_dir(tag, rev)
+    by = signature.by.strip()
+    if not by:
+        raise HTTPException(400, "type your name to save your progress")
+    eq = load_equipment(out)
+    counts = _counts(eq, load_review(out))
+    add_record(out.parent, "progress", rev, by, comment=signature.comment or None, **counts)
+    return equipment(tag, rev)
 
 
 @app.post("/api/{tag}/{rev}/review/sign")
@@ -281,7 +316,11 @@ def sign(tag: str, rev: str, signature: Signature) -> dict:
     if marked:
         raise HTTPException(400, f"marked as wrong: {', '.join(marked)}")
     docs = _docs(tag)
-    for path, value in iter_values(eq):
-        if value.known and value.review == "draft":
-            record_decision(out, path, "approve", None, by, signing=True)
+    rest = [path for path, value in iter_values(eq) if value.known and value.review == "draft"]
+    for path in rest:
+        record_decision(out, path, "approve", None, by, signing=True)
+    counts = _counts(eq, load_review(out))
+    add_record(
+        out.parent, "signoff", rev, by, comment=signature.comment or None, rest=len(rest), **counts
+    )
     return _regenerate(tag, rev, out, eq, docs)

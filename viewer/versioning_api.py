@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from ga2model.config import OUTPUTS_DIR
-from ga2model.review import load_review
+from ga2model.review import load_record, load_review
 from ga2model.versioning import store
 
 router = APIRouter(prefix="/api")
@@ -132,21 +132,22 @@ def activity(tag: str) -> list[dict]:
     """What happened to this equipment, newest first, for people: who decided what and when,
     and when the program read the documents. Built from review.json and the commit log."""
     folder = tag_dir(tag)
-    events = _decision_events(folder)
+    record = load_record(folder)
+    signed = {e["rev"] for e in record if e["kind"] == "signoff"}
+    decided = _decision_events(folder)
     commits = [
         {**entry, "when": datetime.fromisoformat(entry["timestamp"])}
         for entry in store.read_log(folder)
     ]
     runs: list[dict] = []
-    for index, event in enumerate(events):
-        until = events[index + 1]["start"] if index + 1 < len(events) else None
-        for entry in commits:
-            after = event["start"] - GROUP_GAP <= entry["when"] <= event["end"] + REBUILD_GAP
-            if entry.get("used") or not after or (until and entry["when"] >= until):
-                continue
-            entry["used"] = True
-            if entry.get("revision") == event["rev"]:
-                event["status"] = entry.get("status")
+    # A commit made while or shortly after someone was deciding is the viewer rebuilding the
+    # outputs, not the program reading the documents again.
+    for entry in commits:
+        entry["used"] = any(
+            e["start"] - GROUP_GAP <= entry["when"] <= e["end"] + REBUILD_GAP for e in decided
+        )
+    # The approvals a sign-off wrote are told by its own line of the record.
+    events = [e for e in decided if not (e["signing"] and e["rev"] in signed)]
     for entry in commits:
         if entry.get("used"):
             continue
@@ -161,7 +162,11 @@ def activity(tag: str) -> list[dict]:
             run["documents"] += [d["name"] for d in entry.get("documents", [])]
     for run in runs:
         run["documents"] = sorted(set(run["documents"]))
-    ordered = sorted([*events, *runs], key=lambda e: e["end"], reverse=True)
+    points = [
+        {**e, "start": datetime.fromisoformat(e["at"]), "end": datetime.fromisoformat(e["at"])}
+        for e in record
+    ]
+    ordered = sorted([*events, *runs, *points], key=lambda e: e["end"], reverse=True)
     return [{**e, "start": e["start"].isoformat(), "end": e["end"].isoformat()} for e in ordered]
 
 

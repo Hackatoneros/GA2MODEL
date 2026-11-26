@@ -53,10 +53,51 @@ def review_queue(eq: Equipment) -> list[str]:
     return list(dict.fromkeys([*missing, *weak, *geometry, *asked]))
 
 
-def reviewed_status(eq: Equipment) -> Literal["DRAFT", "APPROVED"]:
-    if review_queue(eq) or any(v.known and v.review == "draft" for _, v in iter_values(eq)):
+def reviewed_status(eq: Equipment, reopened: bool = False) -> Literal["DRAFT", "APPROVED"]:
+    """APPROVED when no value is left as a draft. `reopened`: it was changed after its sign-off,
+    so it is a draft again until someone signs the changed model."""
+    if (
+        reopened
+        or review_queue(eq)
+        or any(v.known and v.review == "draft" for _, v in iter_values(eq))
+    ):
         return "DRAFT"
     return "APPROVED"
+
+
+# The review record of a tag: the points where someone saved their progress with a comment and
+# the sign-offs. Kept beside the revisions (one file per tag), so it never changes a revision.
+RECORD_FILE = "review_record.json"
+# A decision of these kinds after a sign-off means the signed model is no longer what was signed.
+REOPENING = ("correct", "flag")
+
+
+def load_record(tag_dir: Path) -> list[dict]:
+    path = tag_dir / RECORD_FILE
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+
+
+def add_record(
+    tag_dir: Path, kind: Literal["progress", "signoff"], rev: str, by: str, **more
+) -> dict:
+    """Append a saved-progress point or a sign-off of one revision to the tag's record."""
+    entry = {"kind": kind, "rev": rev, "by": by, "at": datetime.now(UTC).isoformat(), **more}
+    record = [*load_record(tag_dir), entry]
+    (tag_dir / RECORD_FILE).write_text(json.dumps(record, indent=2), encoding="utf-8")
+    return entry
+
+
+def last_signoff(tag_dir: Path, rev: str) -> dict | None:
+    signoffs = [e for e in load_record(tag_dir) if e["kind"] == "signoff" and e["rev"] == rev]
+    return signoffs[-1] if signoffs else None
+
+
+def changed_after_signoff(rev_dir: Path, decisions: dict[str, dict]) -> bool:
+    """Someone corrected a value or marked something as wrong after the revision was signed."""
+    signoff = last_signoff(rev_dir.parent, rev_dir.name)
+    return signoff is not None and any(
+        d["action"] in REOPENING and d["at"] > signoff["at"] for d in decisions.values()
+    )
 
 
 def load_review(out_dir: Path) -> dict[str, dict]:

@@ -2,20 +2,26 @@
 #techlog { display: grid; grid-template-columns: 240px 1fr; gap: 10px; margin-top: 10px; }
 .techlog > summary { cursor: pointer; color: var(--muted); margin-top: 14px; font-size: var(--fs-sm); }
 .techlog > summary:hover { color: var(--accent); }
-/* Diary: one line per thing that happened, in words. */
-.diary-row { display: flex; gap: 10px; padding: 8px 10px; margin-bottom: 6px; background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--border-strong); border-radius: var(--radius-sm); }
-.diary-row[data-i] { cursor: pointer; }
-.diary-row[data-i]:hover { border-color: var(--accent); }
-.diary-row.ok { border-left-color: var(--ok); }
-.diary-row.edit { border-left-color: var(--accent); }
-.diary-row.bad { border-left-color: var(--bad); }
-.diary-row.signed { border-left-color: var(--ok); background: color-mix(in srgb, var(--ok) 8%, var(--surface)); }
-.diary-row.run { background: var(--surface-2); }
-.diary-icon { width: 18px; text-align: center; color: var(--muted); }
-.diary-row .muted { font-size: var(--fs-xs); margin-top: 2px; }
-.diary-note { font-style: italic; color: var(--text); margin-top: 2px; }
-.diary-row details { margin-top: 4px; font-size: var(--fs-sm); }
-.diary-row summary { cursor: pointer; color: var(--muted); font-family: var(--font-body); }
+/* Review record: a table like the revision block of a drawing. */
+.record-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.record-head b { font-family: var(--font-display); font-size: var(--fs-md); color: var(--text-strong); }
+.record-head .muted { font-size: var(--fs-xs); flex: 1; }
+.record-head button { padding: 2px 10px; font-size: var(--fs-xs); }
+table.record { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
+table.record th { text-align: left; font-size: var(--fs-xs); font-weight: var(--fw-semibold); letter-spacing: var(--tracking-caps); text-transform: uppercase; color: var(--muted); padding: 4px 6px; border-bottom: 2px solid var(--border-strong); }
+table.record td { padding: 6px; border-bottom: 1px solid var(--border); vertical-align: top; }
+table.record td.num { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--muted); }
+.record-row td:first-child { box-shadow: inset 3px 0 var(--border-strong); }
+.record-row.ok td:first-child { box-shadow: inset 3px 0 var(--ok); }
+.record-row.edit td:first-child, .record-row.save td:first-child { box-shadow: inset 3px 0 var(--accent); }
+.record-row.bad td:first-child { box-shadow: inset 3px 0 var(--bad); }
+.record-row.signed td { background: color-mix(in srgb, var(--ok) 8%, var(--surface)); }
+.record-row.signed td:first-child { box-shadow: inset 3px 0 var(--ok); }
+.record-row.run td { color: var(--muted); }
+.record-row[data-i] { cursor: pointer; }
+.record-row[data-i]:hover td { background: var(--accent-tint); }
+.record-note { font-style: italic; }
+.record-row summary { cursor: pointer; color: var(--muted); font-family: var(--font-body); font-size: var(--fs-xs); }
 .diary-value { padding: 2px 0 2px 10px; }
 .diary-value:hover { color: var(--accent); }
 #tab-history .commits { display: flex; flex-direction: column; gap: 6px; overflow: auto; max-height: 70vh; }

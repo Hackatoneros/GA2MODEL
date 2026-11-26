@@ -562,3 +562,17 @@ details.why > summary { cursor: pointer; color: var(--accent); font-family: var(
 .why-body ul { margin: 2px 0 6px; padding-left: 18px; }
 .why-reading { padding: 4px 8px; margin: 4px 0; border-left: 3px solid var(--border-strong); background: var(--surface-2); border-radius: var(--radius-xs); }
 .why-reading.kept { border-left-color: var(--ok); }
+
+/* ---------- Record window (save progress, sign off) and the saved note ---------- */
+#recordDialog { border: 1px solid var(--border-strong); border-top: var(--header-band) solid var(--band); border-radius: var(--radius-sm); padding: 16px 20px; width: min(460px, 90vw); background: var(--surface); color: var(--text); box-shadow: var(--shadow-overlay); }
+#recordDialog::backdrop { background: rgb(0 0 0 / 0.35); }
+#recordDialog h3 { margin: 0 0 10px; font-weight: var(--fw-regular); color: var(--text-strong); }
+#recordDialog table { width: 100%; margin-bottom: 12px; font-size: var(--fs-sm); }
+#recordDialog td { padding: 4px 0; border-bottom: 1px solid var(--border); }
+#recordDialog td:last-child { text-align: right; padding-left: 12px; }
+#recordDialog label { display: block; font-size: var(--fs-sm); color: var(--muted); margin-bottom: 8px; }
+#recordDialog label input[type="text"], #recordDialog textarea { display: block; width: 100%; box-sizing: border-box; margin-top: 3px; font: inherit; }
+#recordDialog label.tick { color: var(--text-strong); display: flex; gap: 8px; align-items: flex-start; }
+#recordDialog .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.saved-note { color: var(--ok); font-weight: var(--fw-semibold); }
+#intro #saveProgress { padding: 1px 10px; min-height: 22px; font-size: var(--fs-xs); }
