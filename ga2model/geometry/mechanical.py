@@ -86,6 +86,7 @@ TEMPLATE_NOTE = "proportions typical of the machine, not read from the drawing"
 UNPLACED = "position not read from the drawing: placed by service on the template"
 PLACED = "faces out of the package from where the terminal point table puts it"
 RISER = "pipe from the base up to the terminal point: route not read"
+DATUM_GUESS = "connection X datum not read: measured from the middle of the base, a guess"
 
 POSITION_FIELDS = ("x", "y", "z")
 
@@ -183,6 +184,8 @@ def _layout(eq: Equipment, connections: list[Nozzle]) -> Layout:
     sources = eq.package.height.sources
     height_read = bool(sources) and sources[0].method != "default"
     shares = TRAIN.get(kind, TRAIN["pump"])
+    if centre is not None and kind == "pump":
+        centre = _pump_centre(datum, process, shares["machine"] * length, at_start)
     foundation = eq.package.foundation_length.number or 0.0
     extra = foundation - length
     off = extra if centre is None and extra >= shares["driver"] * length else 0.0
@@ -190,6 +193,15 @@ def _layout(eq: Equipment, connections: list[Nozzle]) -> Layout:
         length, width, height, base, shaft_z, shaft_y, at_start, height_read, shares, centre, cap,
         off,
     )  # fmt: skip
+
+
+def _pump_centre(datum: float, process: list[Nozzle], length: float, at_start: bool) -> float:
+    """X of the middle of a pump that puts its casing under the discharge: an end suction
+    stands off the casing, so the middle of all the process flanges would not."""
+    outlets = [n for n in process if not INLET.search(str(n.service.value).upper())] or process
+    casing = datum + sum(n.x.number for n in outlets) / len(outlets)
+    shift = length * (1 - CASING_SHARE) / 2  # the casing is at the free end of the pump
+    return casing - shift if at_start else casing + shift
 
 
 def _datum_x(eq: Equipment) -> float:
@@ -426,7 +438,10 @@ def _placed_part(eq: Equipment, lay: Layout, nozzle: Nozzle, casing: tuple[float
     part = _connection(nozzle, point, axis, placement, PLACED)
     start = _plus(point, axis, -STANDOUT_MM)
     rise = start[2] - lay.base
-    if rise >= RISER_MIN_MM:
+    from_casing = casing[0] <= start[0] <= casing[1] and (
+        math.hypot(start[1] - lay.shaft_y, start[2] - lay.shaft_z) < lay.radius
+    )  # an end suction's neck leaves the casing: no pipe from the base
+    if rise >= RISER_MIN_MM and not from_casing:
         _, pipe, _, _ = nozzle_hardware(nozzle)
         foot = (start[0], start[1], lay.base)
         riser = Cylinder(foot, UP, rise, pipe.outside_diameter / 2)
@@ -541,6 +556,9 @@ def build_mechanical_parts(eq: Equipment) -> list[Part]:
     base = Box((lay.length / 2, 0.0, lay.base / 2), (lay.length, lay.width, lay.base))
     base_paths = ["package.length", "package.width", "package.base_height"]
     parts = [Part("Base frame", "support", [base], base_paths)]
+    if eq.package.datum_x.number is None and any(_placed(n) for n in connections):
+        parts[0].paths.append("package.datum_x")  # the review finding points at what to read
+        parts[0].notes.append(DATUM_GUESS)
     if lay.driver_off:
         parts.append(_driver_foundation(lay))
     read = _read_spans(eq, lay) if lay.machine_centre is None else None
