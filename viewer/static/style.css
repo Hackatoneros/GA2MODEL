@@ -582,3 +582,5 @@ details.why > summary { cursor: pointer; color: var(--accent); font-family: var(
 #labels { z-index: 0; }
 #selection { max-width: min(380px, 52%); }
 #legend { max-width: min(300px, 42%); }
+.decided-note { color: var(--ok); margin-bottom: 4px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.decided-note .undo { padding: 0 8px; min-height: 20px; font-size: var(--fs-xs); }

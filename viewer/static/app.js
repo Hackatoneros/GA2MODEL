@@ -678,9 +678,15 @@ function noteBox(path, what = "value", quiet = false) {
       ? `<div class="${flagged ? "flag-note" : "kept-note"}">${flagged ? "⚑ Marked as wrong" : "✎ Note"}${who}${d.note ? `: ${escapeHtml(d.note)}` : ""}</div>`
       : "";
   // `quiet`: inside a Review card, which already says it is saving or why it failed.
+  // A decision of this revision can be taken back: the value returns to how it was before it.
+  const decided = d.action === "approve" || d.action === "correct";
+  const decision = decided
+    ? `<div class="decided-note">${d.action === "approve" ? "✓ Approved" : "✎ Corrected"}${d.signing ? " at sign-off" : ""}${who}${d.at ? ` · ${escapeHtml(dateTime(d.at))}` : ""}
+        <button class="secondary undo" data-note-act="undo" title="Take this decision back: the value returns to how it was before">Undo</button></div>`
+    : "";
   const busy = !quiet && state.saving.has(path) ? `<div class="saving-note">Saving…</div>` : "";
   const error = !quiet && state.reviewErrors.has(path) ? `<div class="error-note">Not saved: ${escapeHtml(state.reviewErrors.get(path))}</div>` : "";
-  return `<div class="note-box" data-note-path="${escapeHtml(path)}">${line}
+  return `<div class="note-box" data-note-path="${escapeHtml(path)}">${decision}${line}
     <details><summary>${flagged ? "Change the note or remove the mark" : `Is this ${what} wrong, or not sure? Mark it or leave a note`}</summary>
       <div class="actions"><input type="text" class="note-input" placeholder="e.g. check with the vendor" value="${escapeHtml(d.note ?? "")}">
         ${flagged ? `<button class="secondary" data-note-act="unflag">Remove the mark</button>` : `<button class="secondary flag" data-note-act="flag">Mark as wrong</button>`}
@@ -695,7 +701,7 @@ function wireNotes(root) {
       const path = box.dataset.notePath;
       const action = btn.dataset.noteAct;
       const note = box.querySelector(".note-input").value.trim();
-      send([path], "review", { path, action, ...(action === "unflag" ? {} : { note }) });
+      send([path], "review", { path, action, ...(action === "unflag" || action === "undo" ? {} : { note }) });
     }),
   );
   // The 3D and the lists behind must not react to a click or a key inside the box.

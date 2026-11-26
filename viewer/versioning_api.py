@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from ga2model.config import OUTPUTS_DIR
-from ga2model.review import load_record, load_review
+from ga2model.review import load_record, load_review, load_review_log
 from ga2model.versioning import store
 
 router = APIRouter(prefix="/api")
@@ -91,12 +91,25 @@ REBUILD_GAP = timedelta(seconds=90)
 RUN_GAP = timedelta(minutes=2)
 
 
+def _decisions(rev: Path) -> list[dict]:
+    """Every decision taken in a revision: the log, plus what review.json holds from before the
+    log existed (those only keep the last decision of each value)."""
+    log = load_review_log(rev)
+    first = log[0]["at"] if log else None
+    older = [
+        {**decision, "path": path}
+        for path, decision in load_review(rev).items()
+        if first is None or decision["at"] < first
+    ]
+    return [*older, *log]
+
+
 def _decision_events(folder: Path) -> list[dict]:
     decisions = [
-        {**decision, "path": path, "rev": rev.name, "when": datetime.fromisoformat(decision["at"])}
+        {**decision, "rev": rev.name, "when": datetime.fromisoformat(decision["at"])}
         for rev in sorted(folder.iterdir())
         if rev.is_dir()
-        for path, decision in load_review(rev).items()
+        for decision in _decisions(rev)
     ]
     events: list[dict] = []
     for d in sorted(decisions, key=lambda d: d["when"]):
@@ -123,7 +136,16 @@ def _decision_events(folder: Path) -> list[dict]:
                 "values": [],
             }
             events.append(last)
-        last["values"].append({"path": d["path"], "value": d.get("value"), "note": d.get("note")})
+        was = d.get("before") or {}
+        last["values"].append(
+            {
+                "path": d["path"],
+                "value": d.get("value"),
+                "note": d.get("note"),
+                "was": was.get("value"),
+                "undid": d.get("undid"),
+            }
+        )
     return events
 
 

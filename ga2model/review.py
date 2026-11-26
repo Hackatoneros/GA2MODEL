@@ -14,6 +14,7 @@ from ga2model.config import REVIEW_THRESHOLD
 from ga2model.schema import Equipment, Source, Value, get_value, iter_values, set_value
 
 REVIEW_FILE = "review.json"
+REVIEW_LOG_FILE = "review_log.jsonl"  # every decision in order, with the value as it stood before
 # Values the geometry cannot do without: when missing they are queued for the engineer to fill.
 REQUIRED = {"shell.inner_diameter": "mm", "shell.tangent_length": "mm"}
 # Checks that send a value back to the engineer whatever its confidence: one they marked as
@@ -105,6 +106,23 @@ def load_review(out_dir: Path) -> dict[str, dict]:
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
+def load_review_log(out_dir: Path) -> list[dict]:
+    path = out_dir / REVIEW_LOG_FILE
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+
+
+def _log(out_dir: Path, entry: dict) -> None:
+    with (out_dir / REVIEW_LOG_FILE).open("a", encoding="utf-8") as log:
+        log.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+def _write_review(out_dir: Path, decisions: dict[str, dict]) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / REVIEW_FILE).write_text(json.dumps(decisions, indent=2), encoding="utf-8")
+
+
 def record_decision(
     out_dir: Path,
     path: str,
@@ -113,20 +131,25 @@ def record_decision(
     by: str | None = None,
     note: str | None = None,
     signing: bool = False,
+    before: dict | None = None,
 ) -> None:
-    """Keep one decision per path. A note is kept beside the decision, never instead of it:
-    `note` alone (action "note") leaves an earlier approval or correction as it was."""
+    """Keep one decision per path in review.json, and every decision in the log. A note is kept
+    beside the decision, never instead of it: `note` alone (action "note") leaves an earlier
+    approval or correction as it was. `before` is the value as it stood (a `Value` dump): the log
+    keeps it, and the decision that was in review.json, so the decision can be undone."""
     decisions = load_review(out_dir)
     previous = decisions.get(path, {})
     now = datetime.now(UTC).isoformat()
     if action == "note":
-        entry = previous or {"action": "note", "value": None, "at": now}
+        entry = dict(previous) or {"action": "note", "value": None, "at": now}
+        if by and entry["action"] == "note":
+            entry["by"] = by
     else:
         entry = {"action": action, "value": value, "at": now}
         if "note" in previous:
             entry["note"] = previous["note"]
-    if by:
-        entry["by"] = by
+        if by:
+            entry["by"] = by
     if signing:
         entry["signing"] = True  # approved by the sign-off, not one by one
     if note is not None:
@@ -134,8 +157,36 @@ def record_decision(
     if not entry.get("note"):
         entry.pop("note", None)
     decisions[path] = entry
-    out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / REVIEW_FILE).write_text(json.dumps(decisions, indent=2), encoding="utf-8")
+    _write_review(out_dir, decisions)
+    logged = {"path": path, "action": action, "value": value, "at": now, "by": by, "note": note}
+    _log(out_dir, {**logged, "signing": signing, "before": before, "replaced": previous or None})
+
+
+def undo_decision(out_dir: Path, path: str, by: str | None = None) -> dict | None:
+    """Take back the last decision on a path that is still standing. review.json returns to what
+    it held before it; the log entry is returned so the caller can put its `before` value back.
+    None when there is nothing in the log to undo (a decision older than the log)."""
+    standing: list[dict] = []
+    for entry in load_review_log(out_dir):
+        if entry["path"] != path or entry["action"] == "note":
+            continue
+        if entry["action"] == "undo":
+            if standing:
+                standing.pop()
+        else:
+            standing.append(entry)
+    if not standing:
+        return None
+    last = standing[-1]
+    decisions = load_review(out_dir)
+    if last["replaced"]:
+        decisions[path] = last["replaced"]
+    else:
+        decisions.pop(path, None)
+    _write_review(out_dir, decisions)
+    now = datetime.now(UTC).isoformat()
+    _log(out_dir, {"path": path, "action": "undo", "undid": last["action"], "at": now, "by": by})
+    return last
 
 
 def _flag(current: Value, decision: dict) -> Value:
