@@ -5,6 +5,7 @@ description = "IndesIAHack 2026 - GA2MODEL: from 2D GA drawings to traceable IFC
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "anthropic>=2.14.0",
     "fastapi>=0.165.0",
     "ifcopenshell>=0.9.0.post1",
     "numpy>=2.4.6",
