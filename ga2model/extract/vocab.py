@@ -121,6 +121,18 @@ def column_for(header_word: str, *, ocr: bool = False) -> str | None:
     for column, words in NOZZLE_COLUMNS.items():
         if word in words:
             return column
+    if word in {
+        "WEIGHT",
+        "LENGTH",
+        "THICKNESS",
+        "QUANTITY",
+        "SCHEDULE",
+        "STANDARD",
+        "FLANGE",
+        "REMARKS",
+        "PIECE",
+    }:
+        return None
     if ocr and len(word) >= 4:
         matches = sorted(
             (

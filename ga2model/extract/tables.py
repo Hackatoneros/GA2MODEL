@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass, field, replace
 
 from ga2model.extract.candidates import Candidate
-from ga2model.extract.context import DrawingContext
+from ga2model.extract.context import TABLE_TITLES, DrawingContext
 from ga2model.extract.layout import phrases, rows, text_of
 from ga2model.extract.units import (
     normalize,
@@ -36,6 +36,7 @@ TABLE_MARGIN = 2.0  # header spacings the table may extend beyond its outer name
 ROW_GAP_LIMIT = 4.0  # stop when the next mark row is further than this many row heights
 MIN_RULING_PT = 8.0  # shorter vertical lines are hatching or text, not column rulings
 SAME_RULING_PT = 2.0  # double-drawn rulings closer than this are one
+SECTION_HEADING = re.compile(r"SKIRT (?:VENTS?|OPENINGS?)|ACCESSORIES|NOTES?")
 
 
 @dataclass
@@ -97,13 +98,19 @@ def _first_mark(row: list[Token]) -> tuple[list[str], Token] | None:
     return None
 
 
-def _header_band(page_rows: list[list[Token]], at: int, span) -> tuple[list[Token], int]:
+def _header_band(
+    page_rows: list[list[Token]], at: int, span, top_bound: float | None = None
+) -> tuple[list[Token], int]:
     """Header tokens around the anchor line, and the index of the first row after the header."""
     height = max(t.height for t in page_rows[at])
     band = list(_inside(page_rows[at], span))
     top_y = page_rows[at][0].cy
     for row in reversed(page_rows[:at]):
+        if top_bound is not None and row[0].cy < top_bound:
+            break
         if top_y - row[0].cy > HEADER_ROW_GAP * height:
+            break
+        if _schedule_caption(row):
             break
         band += _inside(row, span)
         top_y = row[0].cy
@@ -112,9 +119,18 @@ def _header_band(page_rows: list[list[Token]], at: int, span) -> tuple[list[Toke
         row = _inside(page_rows[end], span)
         if row and _first_mark(row):
             break
-        band += row
+        if not _schedule_caption(row):
+            band += row
         end += 1
     return band, end
+
+
+def _schedule_caption(row: list[Token]) -> bool:
+    text = normalize(text_of(row))
+    return not _is_anchor(row) and bool(
+        re.search(TABLE_TITLES["nozzle_schedule"], text)
+        or re.fullmatch(r"TANK (?:SHELL|ROOF)\s*-?\s*NOZZLES", text)
+    )
 
 
 def _column_name(tokens: list[Token]) -> str:
@@ -221,11 +237,18 @@ def _row_candidates(
     page: Page, mark: str, cells: dict[str, list[Token]], row: list[Token], columns: list[Column]
 ) -> list[Candidate]:
     found = []
+    service = cells.get("service", [])
+    for at in range(1, len(service)):
+        if SECTION_HEADING.fullmatch(normalize(text_of(service[at:]))):
+            row = [t for t in row if t not in service[at:]]
+            cells["service"] = service[:at]
+            break
     raw_row = normalize(text_of(row))
     state = "deleted" if "DELETED" in raw_row else "hold" if "HOLD" in raw_row else "active"
     kind = "surface_sensor" if "SKIN TEMPERATURE" in raw_row else "nozzle"
     if re.search(
-        r"NAME\s*PLATE|LIFTING|EARTHING|GROUNDING|STIFFENING|SADDLE|SKIRT SUPPORT|SKIRT ACCESS",
+        r"NAME\s*PLATE|LIFTING|EARTHING|GROUNDING|STIFFENING|SADDLE"
+        r"|SKIRT (?:SUPPORT|ACCESS|VENT|OPENING)",
         raw_row,
     ):
         return []
@@ -372,11 +395,38 @@ def _read_schedule(page: Page, explicit: bool) -> list[Candidate]:
             i += 1
             continue
         span = _table_span(page_rows[i])
-        band, end = _header_band(page_rows, i, span)
+        anchor = page_rows[i]
+        left = min(t.bbox[0] for _, t in _known(anchor))
+        right = max(t.bbox[2] for _, t in _known(anchor))
+        top_bound = max(
+            (
+                s.y0
+                for s in page.segments
+                if s.horizontal
+                and min(s.x0, s.x1) <= left
+                and max(s.x0, s.x1) >= right
+                and s.y0 < min(t.cy for t in anchor)
+            ),
+            default=None,
+        )
+        band, end = _header_band(page_rows, i, span, top_bound)
         if end >= len(page_rows):
             break
         columns, ruled = _columns(page, band, span, page_rows[end][0].cy)
-        body = _cell_rows(page, page_rows[end:], columns) if ruled else page_rows[end:]
+        body = page_rows[end:]
+        section = next(
+            (
+                at
+                for at, row in enumerate(body)
+                if SECTION_HEADING.fullmatch(normalize(text_of(_inside(row, span))))
+            ),
+            len(body),
+        )
+        body = body[:section]
+        if not body:
+            i = end
+            continue
+        body = _cell_rows(page, body, columns) if ruled else body
         found += _table_body(page, body, columns, span, ruled)
         i = end
     return found
