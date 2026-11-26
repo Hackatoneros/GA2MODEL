@@ -383,7 +383,10 @@ def _row_candidates(
             break
     raw_row = normalize(text_of(row))
     state = "deleted" if "DELETED" in raw_row else "hold" if "HOLD" in raw_row else "active"
-    kind = "surface_sensor" if "SKIN TEMPERATURE" in raw_row else "nozzle"
+    # A skin thermocouple has no flange (`SKIN TEMPERATURE`, or over two lines `Skin`
+    # `Transmitter` `Temperature`).
+    skin = re.search(r"\bSKIN\b", raw_row) and re.search(r"\bTEMPERATURE\b", raw_row)
+    kind = "surface_sensor" if skin else "nozzle"
     row_source = Source(
         document=page.document,
         page=page.number,
