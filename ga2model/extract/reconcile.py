@@ -72,9 +72,10 @@ DEFAULT_PACKAGE_MM = {
 PACKAGE_WIDTH_RATIO = 0.4  # of the length, when only the length is read
 
 
-def _agree(a: float | str, b: float | str) -> bool:
+def _agree(a: float | str, b: float | str, relative: bool = True) -> bool:
     if isinstance(a, int | float) and isinstance(b, int | float):
-        return abs(a - b) <= max(AGREE_ABS_MM, AGREE_REL * max(abs(a), abs(b)))
+        share = AGREE_REL * max(abs(a), abs(b)) if relative else 0.0
+        return abs(a - b) <= max(AGREE_ABS_MM, share)
     return normalize(str(a)) == normalize(str(b))
 
 
@@ -103,13 +104,16 @@ def _same_service(a: str, b: str) -> bool:
 
 def _clusters(path: str, cands: list[Candidate]) -> list[list[Candidate]]:
     service = path.endswith(".service")
+    # A share of an elevation depends on where it is measured from: 0.5% of 40 m is 200 mm,
+    # more than a nozzle moves between revisions. Positions agree to the millimetre.
+    relative = not path.endswith(".elevation")
     clusters: list[list[Candidate]] = []
     for cand in sorted(cands, key=lambda c: -c.score):
         home = next(
             (
                 cl
                 for cl in clusters
-                if _agree(cl[0].value, cand.value)
+                if _agree(cl[0].value, cand.value, relative)
                 or (service and _same_service(str(cl[0].value), str(cand.value)))
             ),
             None,
