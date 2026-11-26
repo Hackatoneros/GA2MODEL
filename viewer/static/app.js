@@ -1047,7 +1047,7 @@ function deltaGroup(d, di, key, items) {
 // What the change view (changes.js) reads from here; it isolates the object in 3D and shows
 // the evidence crops of both revisions on its own.
 const changeContext = () => ({
-  state, api, valuesOf, objectKey, objectLabel, objectRank, fmt, escapeHtml, partKey,
+  state, api, valuesOf, objectKey, objectLabel, objectRank, fmt, escapeHtml, partKey, fieldLabel, plainValue, valueName,
   evidenceUrl, sourceText, noPartReason,
   scene, camera, controls, model, ghosts, canvas,
   container: $("tab-delta"),
@@ -1635,6 +1635,9 @@ function renderProgress() {
   const checked = known.filter(({ v }) => v.review !== "draft").length;
   const left = state.queue.length;
   const approved = state.eq.status === "APPROVED";
+  $("introText").innerHTML = approved
+    ? `Reviewed and signed${state.signed?.by ? ` by <b>${escapeHtml(state.signed.by)}</b>` : ""}: every value is approved or corrected by the engineer.`
+    : "Draft made by the program from the GA drawing and the data sheet. Check the amber parts in <b>Review</b>, then sign.";
   $("progressBar").style.width = `${approved ? 100 : Math.round((checked / Math.max(checked + left, 1)) * 100)}%`;
   $("progressText").textContent = approved
     ? `Signed: all ${known.length} values approved`

@@ -10,19 +10,19 @@ const chat = { session: null, busy: false };
 
 document.body.insertAdjacentHTML(
   "beforeend",
-  `<button id="chatOpen" class="chat-open" title="Chat con el agente">Chat</button>
+  `<button id="chatOpen" class="chat-open" title="Tell the assistant what is wrong: it shows a preview before saving">Fix by chat</button>
   <aside id="chatPanel" class="chat-panel hidden" aria-label="Chat con el agente">
-    <header><strong>Corregir el modelo</strong><button id="chatClose" title="Cerrar">×</button></header>
-    <div id="chatLog" class="chat-log"><p class="muted">Explica qué está mal en el modelo o en los datos. Verás una vista previa antes de guardar nada.</p></div>
+    <header><strong>Fix the model by chat</strong><button id="chatClose" title="Close">×</button></header>
+    <div id="chatLog" class="chat-log"><p class="muted">Say what is wrong in the model or the data, in your own words. You get a preview first: nothing is saved until you press Confirm.</p></div>
     <div id="chatPending" class="chat-pending hidden"></div>
     <div class="chat-actions">
-      <button id="chatConfirm" class="ok" disabled title="Confirmar los cambios">✓ Confirmar</button>
-      <button id="chatDiscard" disabled title="Descartar la vista previa">✗ Descartar</button>
+      <button id="chatConfirm" class="ok" disabled title="Save the previewed changes">✓ Confirm</button>
+      <button id="chatDiscard" disabled title="Drop the preview: nothing is saved">✗ Discard</button>
     </div>
     <form id="chatForm" class="chat-form">
-      <textarea id="chatInput" rows="2" placeholder="Ej.: las orientaciones de esta revisión son las de rev2"></textarea>
-      <button type="button" id="chatMic" title="Hablar">🎤</button>
-      <button type="submit" id="chatSend">Enviar</button>
+      <textarea id="chatInput" rows="2" placeholder="e.g. nozzle N1 is at 203°, not 0°"></textarea>
+      <button type="button" id="chatMic" title="Speak (Spanish)">🎤</button>
+      <button type="submit" id="chatSend">Send</button>
     </form>
   </aside>`,
 );
@@ -70,7 +70,7 @@ async function send(text) {
   if (CONFIRM_WORDS.includes(text.toLowerCase().replace(/[.!]/g, ""))) return confirmChanges();
   chat.busy = true;
   $("chatSend").disabled = true;
-  say("agent pending", "Pensando…");
+  say("agent pending", "Thinking…");
   try {
     const state = await post(`${where()}/chat`, { text, session: chat.session });
     $("chatLog").querySelector(".chat-msg.pending")?.remove();

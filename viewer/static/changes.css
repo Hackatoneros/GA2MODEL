@@ -5,7 +5,9 @@
 .cv-title { display: flex; align-items: center; gap: 8px; margin: 4px 0 8px; }
 .cv-title h3 { margin: 0; font-size: var(--fs-xl); font-weight: var(--fw-regular); color: var(--text-strong); }
 .cv-kind { font-size: var(--fs-xs); font-weight: var(--fw-semibold); border-radius: var(--radius-pill); padding: 1px 9px; color: var(--on-status); }
-#change-view td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* Long texts (a service name) wrap, so the Change column never ends up outside the panel. */
+#change-view td.num { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+#change-view td.cv-diff { white-space: nowrap; }
 #change-view tr.changed td { background: color-mix(in srgb, var(--changed) 12%, var(--surface)); }
 #change-view tr.changed td:first-child { box-shadow: inset 3px 0 var(--changed); }
 .cv-diff { font-weight: 600; }
