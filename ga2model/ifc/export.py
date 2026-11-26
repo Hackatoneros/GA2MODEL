@@ -565,7 +565,8 @@ def write_ifc(
             Name=part.name,
             ObjectType=part.role.upper(),
             ObjectPlacement=w.local_placement(tank_place),
-            Representation=w.shape(part),
+            # No solids: a nozzle whose position was not read, listed without geometry.
+            Representation=w.shape(part) if part.solids else None,
             PredefinedType="USERDEFINED",
         )
         data, provenance = _value_props(eq, part.paths)
@@ -584,9 +585,10 @@ def write_ifc(
                     "Fields": "; ".join(change["fields"]),
                 },
             )
-            w.mark_change(element.Representation, change["kind"])
+            if element.Representation:
+                w.mark_change(element.Representation, change["kind"])
         elements.append(element)
-        if part.role == "nozzle":
+        if part.role == "nozzle" and part.solids:
             nozzle = find_nozzle(eq, part.name)
             blind = nozzle is not None and nozzle.cover.value == BLIND_COVER
             port = w.nozzle_port(element, part, tank_place, blind)
@@ -704,7 +706,7 @@ def write_delta_ifc(eq: Equipment, parts: list[Part], delta: Delta, path: Path) 
             Name=part.name,
             ObjectType=part.role.upper(),
             ObjectPlacement=w.local_placement(tank_place),
-            Representation=w.shape(part),
+            Representation=w.shape(part) if part.solids else None,
             PredefinedType="USERDEFINED",
         )
         w.pset(element, CHANGE_PSET, props)

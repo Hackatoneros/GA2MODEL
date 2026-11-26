@@ -14,7 +14,7 @@ import math
 from dataclasses import dataclass, field
 
 from ga2model.geometry import standards
-from ga2model.schema import Course, Equipment, Head, Nozzle
+from ga2model.schema import Course, Equipment, Head, Nozzle, Value
 
 Vec3 = tuple[float, float, float]
 UP: Vec3 = (0.0, 0.0, 1.0)
@@ -47,6 +47,9 @@ SADDLE_WIDTH = 250.0  # along the vessel axis
 SADDLE_SPAN_RATIO = 0.7  # across the vessel, of the shell outer diameter
 FOUNDATION_DEPTH_MM = 200.0
 FOUNDATION_MARGIN_MM = 200.0
+HEAD_LOCATIONS = ("top_head", "bottom_head")
+UNPLACED_FIELDS = ("location", "orientation", "projection", "offset", "elevation")
+UNPLACED_NOTE = "position not read from the drawing: no geometry until an engineer places it"
 
 
 @dataclass(frozen=True)
@@ -498,7 +501,7 @@ def nozzle_paths(nozzle: Nozzle, placement: tuple[str, ...]) -> list[str]:
 
 
 def _nozzle(frame: Frame, eq: Equipment, nozzle: Nozzle) -> Part:
-    if nozzle.location.value in ("top_head", "bottom_head"):
+    if nozzle.location.value in HEAD_LOCATIONS:
         solids, notes = _head_nozzle(frame, eq, nozzle)
         placement = ("location", "elevation", "orientation", "offset", "outlet")
         if nozzle.outlet.value == "side":
@@ -520,10 +523,33 @@ def build_parts(eq: Equipment) -> list[Part]:
     parts += [_head(frame, head) for head in eq.heads]
     parts.append(_support(frame, eq))
     parts += [
-        _nozzle(frame, eq, n)
+        _nozzle(frame, eq, n) if drawable(n) else _unplaced(n)
         for n in eq.nozzles
-        if n.state.value != "deleted"
-        and n.kind.value != "surface_sensor"
-        and (n.elevation.known or n.location.value != "shell")
+        if n.state.value != "deleted" and n.kind.value != "surface_sensor"
     ]
     return parts
+
+
+def _unplaced(nozzle: Nozzle) -> Part:
+    """A nozzle whose position was not read: an element without geometry, its elevation path
+    last so the review finding points at what is missing."""
+    base = f"nozzles.{nozzle.mark}"
+    paths = [f"{base}.{f}" for f in (*NOZZLE_SPEC_FIELDS, *UNPLACED_FIELDS)]
+    return Part(nozzle.mark, "nozzle", [], paths, [UNPLACED_NOTE])
+
+
+def placed(value: Value) -> bool:
+    """A value the model may stand on: read from a document, or accepted by the engineer. A
+    placeholder default (half the shell for an elevation not read) is not a position."""
+    if not value.known:
+        return False
+    return value.review != "draft" or any(s.method != "default" for s in value.sources)
+
+
+def drawable(nozzle: Nozzle) -> bool:
+    """Drawn in the model: a shell nozzle needs its elevation read, a head nozzle its head (its
+    elevation may then default to a standout above the head). The others stay in the IFC as
+    elements without geometry, listed for review, never drawn at an invented spot."""
+    if placed(nozzle.elevation):
+        return True
+    return nozzle.location.value in HEAD_LOCATIONS and placed(nozzle.location)
