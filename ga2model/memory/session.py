@@ -25,6 +25,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from ga2model.config import MEMORY_DIR
+from ga2model.memory.contract import Card
 from ga2model.memory.episodes import Directive, Episode, MemoryStore, Scope
 from ga2model.memory.wiki import Evidence, Rejected, Wiki, WikiEntry
 from ga2model.schema import Equipment, iter_values
@@ -41,6 +42,7 @@ class Proposal(BaseModel):
     scope: Scope = Field(default_factory=Scope)
     wiki: WikiEntry | None = None
     rule_task: str | None = None
+    card: Card | None = None  # what the interpreter proposed, with the engineer's quote
 
 
 class ChatTurn(BaseModel):
