@@ -17,7 +17,19 @@ const REQUIRED = ["shell.inner_diameter", "shell.tangent_length"];
 
 // `other`: meshes of the revision the active delta compares against, drawn as ghosts.
 // `openGroups`: objects unfolded on the Review tab, kept open across the redraw after a decision.
-const state = { tag: null, rev: null, eq: null, queue: [], deltas: [], selected: null, other: null, openGroups: new Set() };
+// `saving`: path -> "queued" | "saving" while a decision is on its way; `reviewErrors`: path -> why it failed.
+const state = {
+  tag: null,
+  rev: null,
+  eq: null,
+  queue: [],
+  deltas: [],
+  selected: null,
+  other: null,
+  openGroups: new Set(),
+  saving: new Map(),
+  reviewErrors: new Map(),
+};
 const $ = (id) => document.getElementById(id);
 const css = (name) => getComputedStyle(document.body).getPropertyValue(name).trim();
 
@@ -139,15 +151,54 @@ function reviewCard(path) {
   const v = valueAt(path);
   const s = v.sources[0];
   const url = evidenceUrl(s);
-  return `<div class="card" data-path="${path}">
+  const busy = state.saving.get(path);
+  const off = busy ? " disabled" : "";
+  const note = busy
+    ? `<div class="saving-note">${busy === "queued" ? "Queued: waiting for the previous decision…" : "Saving: rewriting the JSON, the IFC and the delta…"}</div>`
+    : state.reviewErrors.has(path)
+      ? `<div class="error-note">Not saved: ${escapeHtml(state.reviewErrors.get(path))}</div>`
+      : "";
+  return `<div class="card${busy ? " saving" : ""}" data-path="${path}">
       <h3>${escapeHtml(path)} <span class="conf" style="background:${confColour(v.confidence)}">${v.confidence.toFixed(2)}</span></h3>
       <div>${escapeHtml(fmt(v))} <span class="src">${escapeHtml(sourceText(s))} “${escapeHtml(s?.raw_text ?? "")}”</span></div>
       ${url ? `<img src="${url}" alt="evidence" loading="lazy">` : ""}
       <div class="actions">
-        <button data-act="approve">Approve</button>
-        <input type="text" placeholder="corrected value" value="${escapeHtml(v.value ?? "")}">
-        <button class="secondary" data-act="correct">Correct</button>
-      </div></div>`;
+        <button data-act="approve"${off}>Approve</button>
+        <input type="text" placeholder="corrected value" value="${escapeHtml(v.value ?? "")}"${off}>
+        <button class="secondary" data-act="correct"${off}>Correct</button>
+      </div>${note}</div>`;
+}
+
+// Decisions go to the server one at a time: each one rewrites review.json and the outputs, so two
+// at once could lose one. The card shows it is queued or saving; the rest of the list stays usable.
+let decisions = Promise.resolve();
+function decide(path, action, value) {
+  const { tag, rev } = state;
+  state.reviewErrors.delete(path);
+  state.saving.set(path, "queued");
+  renderReview();
+  decisions = decisions.then(async () => {
+    if (state.tag !== tag || state.rev !== rev) return state.saving.delete(path);
+    state.saving.set(path, "saving");
+    renderReview();
+    try {
+      const res = await api(`/api/${tag}/${rev}/review`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path, action, value }),
+      });
+      state.saving.delete(path);
+      if (state.tag !== tag || state.rev !== rev) return;
+      await applyEquipment(res);
+      const [deltas] = await Promise.all([api(`/api/${tag}/deltas`), loadMeshes()]);
+      state.deltas = deltas;
+      renderDelta();
+    } catch (err) {
+      state.saving.delete(path);
+      state.reviewErrors.set(path, err.message);
+      renderReview();
+    }
+  });
 }
 
 function renderReview() {
@@ -172,19 +223,7 @@ function renderReview() {
   );
   $("tab-review").querySelectorAll(".card").forEach((card) => {
     card.querySelectorAll("button").forEach((btn) =>
-      btn.addEventListener("click", async () => {
-        btn.disabled = true;
-        const body = { path: card.dataset.path, action: btn.dataset.act, value: card.querySelector("input").value };
-        const res = await api(`/api/${state.tag}/${state.rev}/review`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        });
-        await applyEquipment(res);
-        await loadMeshes();
-        state.deltas = await api(`/api/${state.tag}/deltas`);
-        renderDelta();
-      }),
+      btn.addEventListener("click", () => decide(card.dataset.path, btn.dataset.act, card.querySelector("input").value)),
     );
   });
 }
@@ -522,6 +561,8 @@ async function applyEquipment(res) {
 async function loadRevision() {
   state.selected = null;
   state.openGroups.clear();
+  state.saving.clear();
+  state.reviewErrors.clear();
   $("selection").classList.add("hidden");
   $("evidence").classList.add("hidden");
   await applyEquipment(await api(`/api/${state.tag}/${state.rev}/equipment`));
