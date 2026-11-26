@@ -9,6 +9,7 @@ Approving or correcting a value regenerates the JSON, the IFC and the deltas.
 
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 from pathlib import Path
 
@@ -190,18 +191,37 @@ def drawing(tag: str, doc: str, page: int) -> Response:
     )
 
 
-def _coerce(current, text: str | None):
-    """Numbers stay numbers; a value that was missing becomes a number when it reads as one."""
-    if text is None:
+# What a field takes is decided by the field, not by what it holds now: an empty elevation is
+# still a number. Keyed by the last part of the path; mirrored in viewer/static/app.js.
+NUMBER_FIELDS = frozenset(
+    {
+        *("size_dn", "elevation", "orientation", "projection", "offset", "wall_thickness"),
+        *("inner_diameter", "thickness", "tangent_length", "depth", "height", "spacing"),
+        *("length", "width", "base_height", "pressure", "temperature", "corrosion_allowance"),
+        *("empty", "operating", "test", "full"),
+    }
+)
+SIGNED_FIELDS = frozenset({"elevation", "temperature", "pressure"})  # may be below zero
+ANGLE_FIELDS = frozenset({"orientation"})
+FULL_TURN_DEG = 360.0
+NUMBER_TEXT = re.compile(r"[+-]?\d+(?:[.,]\d+)?")  # 1250, 12.5 or 12,5: no units, no nan/inf
+
+
+def _coerce(path: str, current, text: str | None):
+    """A number field only takes a number, within what the field can be; the rest stay text."""
+    field = path.rsplit(".", 1)[-1]
+    holds_number = current is not None and isinstance(current.value, int | float)
+    if text is None or not (field in NUMBER_FIELDS or holds_number):
         return text
-    missing = current is None or not current.known
-    if missing or isinstance(current.value, int | float):
-        try:
-            return float(text)
-        except ValueError as err:
-            if not missing:
-                raise HTTPException(400, f"{text!r} is not a number") from err
-    return text
+    text = text.strip()
+    if not NUMBER_TEXT.fullmatch(text):
+        raise HTTPException(400, f"{text!r} is not a number: type only the number, like 12.5")
+    number = float(text.replace(",", "."))
+    if field in ANGLE_FIELDS and not 0 <= number <= FULL_TURN_DEG:
+        raise HTTPException(400, f"{text} is not an angle: it goes from 0 to 360")
+    if field in NUMBER_FIELDS - SIGNED_FIELDS - ANGLE_FIELDS and number < 0:
+        raise HTTPException(400, f"{text} is below zero: this value cannot be negative")
+    return number
 
 
 def _docs(tag: str):
@@ -237,7 +257,8 @@ def review(tag: str, rev: str, decision: Decision) -> dict:
         raise HTTPException(400, f"action must be one of {', '.join(ACTIONS)}")
     docs = _docs(tag)
     decides = decision.action in ("approve", "correct")
-    value = _coerce(get_value(eq, decision.path), decision.value) if decides else None
+    current = get_value(eq, decision.path)
+    value = _coerce(decision.path, current, decision.value) if decides else None
     record_decision(out, decision.path, decision.action, value, decision.by, decision.note)
     return _regenerate(tag, rev, out, eq, docs)
 

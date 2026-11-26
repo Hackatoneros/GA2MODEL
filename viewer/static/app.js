@@ -530,6 +530,44 @@ function reviewObjects() {
 // only a value to fill in.
 const isGuess = (v) => !v || v.value === null || v.value === undefined || v.sources[0]?.method === "default";
 
+// Fields that only take a number: decided by the field, not by what it holds now (an empty
+// elevation is still a number). Mirrors NUMBER_FIELDS in viewer/app.py, which checks again.
+const NUMBER_FIELDS = new Set(
+  "size_dn elevation orientation projection offset wall_thickness inner_diameter thickness tangent_length depth height spacing length width base_height pressure temperature corrosion_allowance empty operating test full".split(" "),
+);
+const SIGNED_FIELDS = new Set(["elevation", "temperature", "pressure"]); // may be below zero
+const ANGLE_FIELDS = new Set(["orientation"]);
+const NUMBER_TEXT = /^[+-]?\d+([.,]\d+)?$/; // 1250, 12.5 or 12,5
+const lastPart = (path) => path.split(".").pop();
+const isNumberField = (path) => NUMBER_FIELDS.has(lastPart(path));
+// What is wrong with what was typed in a number field, in words; null when it can be saved.
+function numberProblem(path, text) {
+  const field = lastPart(path);
+  if (!NUMBER_FIELDS.has(field) || !text) return null;
+  if (!NUMBER_TEXT.test(text)) {
+    const unit = valueAt(path)?.unit;
+    return `“${text}” is not a number: type only the number, like 1250 or 12.5${unit ? ` (it is already in ${unit === "deg" ? "degrees" : unit})` : ""}`;
+  }
+  const number = Number(text.replace(",", "."));
+  if (ANGLE_FIELDS.has(field)) return number < 0 || number > 360 ? "an angle goes from 0 to 360" : null;
+  return number < 0 && !SIGNED_FIELDS.has(field) ? "this value cannot be negative" : null;
+}
+// A typed number as the program writes it, so "13415,0" is the same as the 13415 that was read.
+const typedValue = (path, text) => (isNumberField(path) && NUMBER_TEXT.test(text) ? String(Number(text.replace(",", "."))) : text);
+// Says it under the box without redrawing the card, so what was typed stays there to be fixed.
+function typedNote(card, problem) {
+  const input = card.querySelector("input");
+  input.classList.toggle("invalid", Boolean(problem));
+  let note = card.querySelector(".typed-note");
+  if (!problem) return note?.remove();
+  if (!note) {
+    note = document.createElement("div");
+    note.className = "error-note typed-note";
+    input.closest(".actions").after(note);
+  }
+  note.textContent = `Not saved: ${problem}`;
+}
+
 function guessCard(path, v, off) {
   const assumed = v?.value !== null && v?.value !== undefined;
   const why = v?.sources[0]?.raw_text;
@@ -891,7 +929,7 @@ function renderReview() {
     const input = btn.closest(".card").querySelector("input");
     const read = String(valueAt(btn.closest(".card").dataset.path)?.value ?? "");
     input.addEventListener("input", () => {
-      const edited = input.value.trim() !== read;
+      const edited = typedValue(btn.closest(".card").dataset.path, input.value.trim()) !== read;
       btn.textContent = edited ? "Save correction" : "Confirm";
       btn.classList.toggle("correcting", edited);
     });
@@ -900,9 +938,13 @@ function renderReview() {
     card.addEventListener("click", (e) => {
       if (!e.target.closest("button, input, summary, img")) showObject(card.dataset.path);
     });
+    card.querySelector(".actions input")?.addEventListener("input", (e) => typedNote(card, numberProblem(card.dataset.path, e.target.value.trim())));
     card.querySelectorAll("button[data-act]").forEach((btn) =>
       btn.addEventListener("click", () => {
-        const value = card.querySelector("input").value.trim();
+        const typed = card.querySelector("input").value.trim();
+        const problem = numberProblem(card.dataset.path, typed);
+        if (problem) return typedNote(card, problem);
+        const value = typedValue(card.dataset.path, typed);
         if (btn.dataset.act === "correct" && !value) {
           state.reviewErrors.set(card.dataset.path, "type a value first");
           return renderReview();

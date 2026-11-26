@@ -426,6 +426,7 @@ button.validate:disabled { opacity: 0.5; cursor: not-allowed; }
   animation: spin 0.8s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
+input.invalid, input.invalid:focus { border-color: var(--bad); }
 .error-note { margin-top: 6px; font-size: var(--fs-sm); color: var(--bad); font-weight: var(--fw-semibold); }
 #tab-data details.obj > table { margin: 6px 10px 8px; width: calc(100% - 20px); }
 .hidden { display: none; }
