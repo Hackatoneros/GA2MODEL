@@ -1,4 +1,6 @@
-"""IFC4 export: Project > Site > Building > Storey > IfcTank (pressure vessel) > parts.
+"""IFC4 export: Project > Site > Building > Storey > equipment > parts.
+
+The equipment is an IfcTank (pressure vessel) for vessels, IfcPump / IfcCompressor for machines.
 
 Built from plain entities (no ifcopenshell.api) so it does not depend on the api version.
 Every part carries its values and their provenance (source + confidence) as property sets.
@@ -55,6 +57,22 @@ def _unit(v):
 
 def _perpendicular(axis):
     return _unit(_cross(axis, (0.0, 0.0, 1.0))) if abs(axis[2]) < 0.9 else (1.0, 0.0, 0.0)
+
+
+# Machine packages are IFC distribution elements of their own kind; vessels stay pressure vessels.
+EQUIPMENT_ENTITY = {
+    "pump": ("IfcPump", "NOTDEFINED"),
+    "compressor": ("IfcCompressor", "NOTDEFINED"),
+}
+VESSEL_ENTITY = ("IfcTank", "PRESSUREVESSEL")
+
+
+def _equipment_class(eq: Equipment) -> str:
+    return EQUIPMENT_ENTITY.get(str(eq.equipment_type.value), VESSEL_ENTITY)[0]
+
+
+def _equipment_predefined(eq: Equipment) -> str:
+    return EQUIPMENT_ENTITY.get(str(eq.equipment_type.value), VESSEL_ENTITY)[1]
 
 
 def file_revision(name: str) -> str | None:
@@ -456,13 +474,13 @@ def write_ifc(
 
     tank_place = w.local_placement(storey_place)
     tank = w.f.create_entity(
-        "IfcTank",
+        _equipment_class(eq),
         GlobalId=w.guid("equipment"),
         Name=tag,
         Description=f"{eq.status} {eq.revision}",
         ObjectType=str(eq.equipment_type.value),
         ObjectPlacement=tank_place,
-        PredefinedType="PRESSUREVESSEL",
+        PredefinedType=_equipment_predefined(eq),
     )
     w.f.create_entity(
         "IfcRelContainedInSpatialStructure",
@@ -592,13 +610,13 @@ def write_delta_ifc(eq: Equipment, parts: list[Part], delta: Delta, path: Path) 
     w.aggregate(site, [building])
     tank_place = w.local_placement()
     tank = w.f.create_entity(
-        "IfcTank",
+        _equipment_class(eq),
         GlobalId=w.guid("equipment"),
         Name=tag,
         Description=f"delta {delta.from_revision} -> {delta.to_revision}",
         ObjectType=str(eq.equipment_type.value),
         ObjectPlacement=tank_place,
-        PredefinedType="PRESSUREVESSEL",
+        PredefinedType=_equipment_predefined(eq),
     )
     w.f.create_entity(
         "IfcRelContainedInSpatialStructure",

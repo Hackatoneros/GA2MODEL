@@ -16,7 +16,8 @@ _FT_IN = re.compile(r"(\d+)\s*'\s*-?\s*(\d+)?(?:\s+(\d+/\d+))?\s*(?:\"|'')?")
 _INCH_FRACTION = re.compile(r"^(\d+)?(?:\s*-?\s*(\d+/\d+))?\s*(?:\"|''|IN\b|INCH)")
 
 NPS_TO_DN = {
-    0.5: 15, 0.75: 20, 1: 25, 1.25: 32, 1.5: 40, 2: 50, 2.5: 65, 3: 80, 3.5: 90, 4: 100,
+    0.125: 6, 0.25: 8, 0.375: 10, 0.5: 15, 0.75: 20, 1: 25, 1.25: 32, 1.5: 40, 2: 50,
+    2.5: 65, 3: 80, 3.5: 90, 4: 100,
     5: 125, 6: 150, 8: 200, 10: 250, 12: 300, 14: 350, 16: 400, 18: 450, 20: 500, 22: 550,
     24: 600, 26: 650, 28: 700, 30: 750, 32: 800, 34: 850, 36: 900, 40: 1000, 42: 1050,
     48: 1200, 56: 1400, 60: 1500,
@@ -29,8 +30,11 @@ def normalize(text: str) -> str:
     """Upper case, no accents, single spaces: the form all keyword matching uses."""
     # Before NFKD, which would turn the ordinal sign of `90º` / `Nº` into a letter O.
     text = text.replace("º", "°").replace("’", "'").replace("”", '"').replace("″", '"')
+    text = text.replace("''", '"')  # two apostrophes are an inch mark, not feet
     text = unicodedata.normalize("NFKD", text)
     text = "".join(c for c in text if not unicodedata.combining(c))
+    # A fraction broken over two words or lines (`1-1/ 2"`) is one size.
+    text = re.sub(r"(?<=\d/)\s+(?=\d)", "", text)
     return " ".join(text.upper().split())
 
 
@@ -162,6 +166,9 @@ def parse_nominal_size(text: str) -> float | None:
     dn = re.search(r"DN\s*(\d+)", norm)
     if dn:
         return float(dn.group(1))
+    metric = re.fullmatch(r"(\d+)\s*MM", norm)
+    if metric:  # `25mm`: a metric nominal size is the DN itself
+        return float(metric.group(1))
     inches = _inches(norm) if re.search(r"\"|''|\bIN(CH)?\b", norm) else None
     if inches is None:
         found = first_number(norm)

@@ -32,6 +32,8 @@ BASE_SCORE = {
     "dimension": 0.8,
     "plan_angle": 0.8,
     "filename": 0.95,
+    # The equipment class decided up front from the document name and the drawing's words.
+    "classifier": 0.9,
     "tag_code": 0.75,
     "keyword": 0.6,
     "model_grounded": 0.7,
