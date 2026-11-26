@@ -54,6 +54,7 @@ FOUNDATION_MARGIN_MM = 200.0
 HEAD_LOCATIONS = ("top_head", "bottom_head")
 UNPLACED_FIELDS = ("location", "orientation", "projection", "offset", "elevation")
 UNPLACED_NOTE = "position not read from the drawing: no geometry until an engineer places it"
+ASSUMED_NOTE = "elevation not read: drawn at a placeholder height, for an engineer to place"
 
 
 @dataclass(frozen=True)
@@ -665,11 +666,21 @@ def build_parts(eq: Equipment) -> list[Part]:
     parts += [_head(frame, head) for head in eq.heads]
     parts.append(_support(frame, eq))
     parts += [
-        _nozzle(frame, eq, n) if drawable(n) else _unplaced(n)
+        _drawn(frame, eq, n) if drawable(n) else _unplaced(n)
         for n in eq.nozzles
         if n.state.value != "deleted" and n.kind.value != "surface_sensor"
     ]
     return parts
+
+
+def _drawn(frame: Frame, eq: Equipment, nozzle: Nozzle) -> Part:
+    """A nozzle drawn where the model has it. One standing on a placeholder elevation says so,
+    its elevation path last: the review finding asks the engineer to place it."""
+    part = _nozzle(frame, eq, nozzle)
+    if not placed(nozzle.elevation) and nozzle.location.value not in HEAD_LOCATIONS:
+        part.notes.append(ASSUMED_NOTE)
+        part.paths.append(f"nozzles.{nozzle.mark}.elevation")
+    return part
 
 
 def _unplaced(nozzle: Nozzle) -> Part:
@@ -689,9 +700,10 @@ def placed(value: Value) -> bool:
 
 
 def drawable(nozzle: Nozzle) -> bool:
-    """Drawn in the model: a shell nozzle needs its elevation read, a head nozzle its head (its
-    elevation may then default to a standout above the head). The others stay in the IFC as
-    elements without geometry, listed for review, never drawn at an invented spot."""
-    if placed(nozzle.elevation):
+    """Drawn in the model: a shell nozzle needs an elevation (read, or a placeholder drawn in
+    amber for the engineer to place: a bare shell helps nobody), a head nozzle its head (its
+    elevation may then default to a standout above the head). One with no elevation at all
+    stays in the IFC as an element without geometry, listed for review."""
+    if nozzle.elevation.known:
         return True
     return nozzle.location.value in HEAD_LOCATIONS and placed(nozzle.location)
