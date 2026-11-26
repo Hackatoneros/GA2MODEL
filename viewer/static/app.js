@@ -1159,7 +1159,7 @@ async function loadMeshes() {
   if (!keepView && meshes.length) frame();
 }
 
-const BEFORE_OPACITY = 0.25;
+const BEFORE_OPACITY = 0.35; // in the accent colour: grey disappears on the dark background
 async function loadBefore(preview, previewMeshes) {
   before.clear();
   if (!preview) return;
@@ -1170,7 +1170,7 @@ async function loadBefore(preview, previewMeshes) {
     const mesh = makeMesh(m, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
     const twin = after.get(partKey(m));
     if (twin && !moved(mesh.userData, twin)) continue;
-    setLook(mesh, new THREE.Color(css("--faded")), BEFORE_OPACITY);
+    setLook(mesh, new THREE.Color(css("--accent")), BEFORE_OPACITY);
     before.add(mesh);
   }
 }
