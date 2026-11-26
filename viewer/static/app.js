@@ -16,7 +16,8 @@ const LOOSE_SHOWN = 5; // changes with no 3D part named in the legend; the rest 
 const REQUIRED = ["shell.inner_diameter", "shell.tangent_length"];
 
 // `other`: meshes of the revision the active delta compares against, drawn as ghosts.
-const state = { tag: null, rev: null, eq: null, queue: [], deltas: [], selected: null, other: null };
+// `openGroups`: objects unfolded on the Review tab, kept open across the redraw after a decision.
+const state = { tag: null, rev: null, eq: null, queue: [], deltas: [], selected: null, other: null, openGroups: new Set() };
 const $ = (id) => document.getElementById(id);
 const css = (name) => getComputedStyle(document.body).getPropertyValue(name).trim();
 
@@ -105,22 +106,70 @@ function renderData() {
   );
 }
 
-function renderReview() {
-  const cards = state.queue.map((path) => {
-    const v = valueAt(path);
-    const s = v.sources[0];
-    const url = evidenceUrl(s);
-    return `<div class="card" data-path="${path}">
+// ---------- review by object ----------
+// The object a value belongs to, named like partKey() names a 3D part, so both sides line up.
+function objectKey(path) {
+  const parts = path.split(".");
+  if (parts.length === 1) return "general"; // tag, equipment_type
+  if (parts[0] === "nozzles" || parts[0] === "heads") return `${parts[0]}.${parts[1]}`;
+  return parts[0];
+}
+const OBJECT_LABELS = {
+  shell: "Shell",
+  "heads.top": "Top head",
+  "heads.bottom": "Bottom head",
+  support: "Support",
+  general: "General",
+  design: "Design data",
+  weights: "Weights",
+};
+const objectLabel = (key) => OBJECT_LABELS[key] ?? `Nozzle ${key.split(".")[1]}`;
+// Geometry first (shell, heads, support, nozzles by mark), then the objects with no 3D part.
+const OBJECT_ORDER = ["shell", "heads.top", "heads.bottom", "support", "nozzles", "general", "design", "weights"];
+const objectRank = (key) => OBJECT_ORDER.indexOf(key.startsWith("nozzles.") ? "nozzles" : key);
+
+// Every object of the equipment with its queued paths: an object with none left is "no pending".
+function reviewObjects() {
+  const keys = [...new Set(valuesOf(state.eq).map(({ path }) => objectKey(path)))];
+  keys.sort((a, b) => objectRank(a) - objectRank(b) || a.localeCompare(b, undefined, { numeric: true }));
+  return keys.map((key) => ({ key, pending: state.queue.filter((p) => objectKey(p) === key) }));
+}
+
+function reviewCard(path) {
+  const v = valueAt(path);
+  const s = v.sources[0];
+  const url = evidenceUrl(s);
+  return `<div class="card" data-path="${path}">
       <h3>${escapeHtml(path)} <span class="conf" style="background:${confColour(v.confidence)}">${v.confidence.toFixed(2)}</span></h3>
       <div>${escapeHtml(fmt(v))} <span class="src">${escapeHtml(sourceText(s))} “${escapeHtml(s?.raw_text ?? "")}”</span></div>
-      ${url ? `<img src="${url}" alt="evidence">` : ""}
+      ${url ? `<img src="${url}" alt="evidence" loading="lazy">` : ""}
       <div class="actions">
         <button data-act="approve">Approve</button>
         <input type="text" placeholder="corrected value" value="${escapeHtml(v.value ?? "")}">
         <button class="secondary" data-act="correct">Correct</button>
       </div></div>`;
+}
+
+function renderReview() {
+  const objects = reviewObjects();
+  const open = objects.filter((o) => o.pending.length).length;
+  const groups = objects.map(({ key, pending }) => {
+    const status = pending.length ? `<span class="obj-state draft">draft</span>` : `<span class="obj-state done">no pending</span>`;
+    const count = pending.length ? `${pending.length} pending` : "";
+    return `<details class="obj" data-key="${key}"${state.openGroups.has(key) && pending.length ? " open" : ""}>
+      <summary><span class="obj-name">${escapeHtml(objectLabel(key))}</span><span class="obj-count muted">${count}</span>${status}</summary>
+      ${pending.map(reviewCard).join("")}</details>`;
   });
-  $("tab-review").innerHTML = cards.length ? cards.join("") : `<p class="muted">Nothing left to review: the model is APPROVED.</p>`;
+  const summary = state.queue.length
+    ? `<p class="obj-summary"><b>${open} of ${objects.length} objects</b> still have values to review (${state.queue.length} values).</p>`
+    : `<p class="muted">Nothing left to review: the model is APPROVED.</p>`;
+  $("tab-review").innerHTML = summary + groups.join("");
+  $("tab-review").querySelectorAll("details.obj").forEach((group) =>
+    group.addEventListener("toggle", () => {
+      if (group.open) state.openGroups.add(group.dataset.key);
+      else state.openGroups.delete(group.dataset.key);
+    }),
+  );
   $("tab-review").querySelectorAll(".card").forEach((card) => {
     card.querySelectorAll("button").forEach((btn) =>
       btn.addEventListener("click", async () => {
@@ -472,6 +521,7 @@ async function applyEquipment(res) {
 
 async function loadRevision() {
   state.selected = null;
+  state.openGroups.clear();
   $("selection").classList.add("hidden");
   $("evidence").classList.add("hidden");
   await applyEquipment(await api(`/api/${state.tag}/${state.rev}/equipment`));
