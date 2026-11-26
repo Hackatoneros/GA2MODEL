@@ -20,6 +20,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from collections import Counter, defaultdict
 from functools import cache
 
 from ga2model.config import (
@@ -488,4 +489,29 @@ def read_gaps(pages: list[Page], eq: Equipment, model: str) -> list[Candidate]:
     for page in pages:
         for tile in tiles(page):
             found += _read_answer(page, tile, _ask(page, tile, prompt, schema, model))
-    return found
+    return _package_majority(found) if eq.mechanical else found
+
+
+def _answer_key(value: float | str) -> float | str:
+    return round(value) if isinstance(value, int | float) else normalize(value)
+
+
+def _package_majority(found: list[Candidate]) -> list[Candidate]:
+    """A package field keeps the answer most tiles give: the tile that only sees a side view
+    or a detail is outvoted (one document counts once in reconcile, so a vote has to happen
+    here). On a tie the overall height keeps the highest answer, the package's top."""
+    by_path: dict[str, list[Candidate]] = defaultdict(list)
+    out = []
+    for cand in found:
+        if cand.path in PACKAGE_HINTS:
+            by_path[cand.path].append(cand)
+        else:
+            out.append(cand)
+    for path, cands in by_path.items():
+        votes = Counter(_answer_key(c.value) for c in cands)
+        most = max(votes.values())
+        winners = {key for key, count in votes.items() if count == most}
+        if path == "package.height" and len(winners) > 1:
+            winners = {max(winners)}
+        out += [c for c in cands if _answer_key(c.value) in winners]
+    return out
