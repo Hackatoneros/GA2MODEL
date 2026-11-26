@@ -44,7 +44,7 @@ WRITTEN_ANGLE_BONUS = 0.05
 WRITTEN_ANGLE = re.compile(r"(\d{1,3}(?:[.,]\d+)?)°")
 BESIDE_HEIGHTS = 6.0  # a bubble stack sits this many text heights from its angle at most
 BESIDE_DEG = 15.0  # and in the same direction from the view centre
-BESIDE_LINE = 0.45  # text heights: an angle on the bubble's own text line
+BESIDE_LINE = 0.5  # share of the smaller height two words of one line overlap by
 BESIDE_LINE_DEG = 25.0  # a row of bubbles beside its angle spreads wider round the view
 BESIDE_COLUMN = 2.5  # or in its column, over or under the stack
 BESIDE_ANGLE_BONUS = 0.0
@@ -420,27 +420,37 @@ def _beside_written_angle(
     mark_bearing = _bearing(circle, mark.cx, mark.cy)
     line, column = [], []
     for token in page.tokens:
-        match = WRITTEN_ANGLE.fullmatch(normalize(token.text))
+        match = WRITTEN_ANGLE.fullmatch(_axis_label(token))
         if not match:
-            continue
-        label_distance = _distance(circle, token.cx, token.cy)
-        if not WRITTEN_RING[0] <= label_distance / circle.r <= WRITTEN_RING[1]:
             continue
         gap = math.hypot(mark.cx - token.cx, mark.cy - token.cy)
         if gap > reach:
             continue
+        ring = _distance(circle, token.cx, token.cy) / circle.r
         turn = _angle_gap(_bearing(circle, token.cx, token.cy), mark_bearing)
         found = (gap, float(match.group(1).replace(",", ".")) % 360, token)
-        if abs(token.cy - mark.cy) <= BESIDE_LINE * mark.height and turn <= BESIDE_LINE_DEG:
+        # On the bubble's own line the angle is the bubble's wherever the row stands; in its
+        # column only within the view's label ring.
+        if _same_line(token, mark) and turn <= BESIDE_LINE_DEG:
             if not _nearer_across(page, mark, token):
                 line.append(found)
-        elif abs(token.cx - mark.cx) <= BESIDE_COLUMN * mark.height and turn <= BESIDE_DEG:
+        elif (
+            abs(token.cx - mark.cx) <= BESIDE_COLUMN * mark.height
+            and turn <= BESIDE_DEG
+            and WRITTEN_RING[0] <= ring <= WRITTEN_RING[1]
+        ):
             column.append(found)
     candidates = line or column
     # `260° M1 270°`: a bubble beside its axis label is named by the angle that is not an axis.
     off_axis = [f for f in candidates if f[1] % 90]
     best = min(off_axis or candidates, default=None, key=lambda f: f[0])
     return (best[1], best[2], bool(line)) if best else None
+
+
+def _same_line(a: Token, b: Token) -> bool:
+    """Two words of one text line: their heights overlap over most of the smaller one."""
+    overlap = min(a.bbox[3], b.bbox[3]) - max(a.bbox[1], b.bbox[1])
+    return overlap >= BESIDE_LINE * min(a.height, b.height)
 
 
 def _nearer_across(page: Page, mark: Token, label: Token) -> bool:
@@ -451,7 +461,7 @@ def _nearer_across(page: Page, mark: Token, label: Token) -> bool:
     for other in page.tokens:
         if other is mark or not NOZZLE_MARK.match(clean_mark(normalize(other.text))):
             continue
-        if abs(other.cy - label.cy) > mark.height:  # a bubble of the label's row
+        if not _same_line(other, label):  # a bubble of the label's row
             continue
         if (other.cx - label.cx) * side > 0 and abs(other.cx - label.cx) <= gap:
             return True
