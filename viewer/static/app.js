@@ -98,23 +98,40 @@ function sourceText(s) {
   const where = s.cell || (s.page ? `page ${s.page}` : "");
   return `${docKind(s.document)} ${where} · ${METHOD_WORDS[s.method] ?? s.method}`;
 }
+// Only the readings that are not plain text carry a glyph; the sentence stays in the tooltip.
+const METHOD_GLYPH = { ocr: "◱", vector: "⌁", model: "◉", derived: "ƒ" };
+// Provenance as it fits a table cell: "HDM p3 ◱". sourceText() is what the tooltip says, in words.
+// The document keeps its drawing code (HDM, GAD, VESOR): two or three characters, no repeated words.
+const DOC_CODES = { GAD: "GA", HDM: "HDM", VESOR: "VESOR", ESTRUCTURA: "ESTR" };
+function sourceShort(s) {
+  if (!s) return "";
+  if (s.method === "default") return "assumed";
+  if (s.method === "human") return "typed";
+  const doc = DOC_CODES[s.document?.split("_")[0]] ?? s.document?.split("_")[0] ?? "";
+  const where = s.cell ? s.cell.split("!").pop() : s.page ? `p${s.page}` : "";
+  return [doc, where, METHOD_GLYPH[s.method]].filter(Boolean).join(" ");
+}
 const confChip = (v) =>
   `<span class="conf" style="background:${confColour(v.confidence)}" title="How sure the reading is: ${v.confidence.toFixed(2)} out of 1. Below ${REVIEW_THRESHOLD} it goes to Review.">${Math.round(v.confidence * 100)}%</span>`;
 // Read on a document, calculated from other values, assumed by the model, or typed by the engineer.
 function origin(v) {
   const s = v?.sources?.[0];
   const why = s?.raw_text ? ` (${s.raw_text})` : "";
-  if (v?.review === "corrected" || s?.method === "human") return { key: "corrected", text: "corrected by engineer", why: "Typed in Review by the engineer" };
-  if (s?.method === "default") return { key: "assumed", text: "assumed", why: `Nobody read it: the model assumed it${why}` };
-  if (s?.method === "derived") return { key: "calculated", text: "calculated", why: `Calculated from other values${why}` };
-  return { key: "read", text: "read", why: "Read from the document" };
+  if (v?.review === "corrected" || s?.method === "human") return { key: "corrected", glyph: "✎", text: "corrected by the engineer", why: "Typed in Review by the engineer" };
+  if (s?.method === "default") return { key: "assumed", glyph: "?", text: "assumed, nobody read it", why: `Nobody read it: the model assumed it${why}` };
+  if (s?.method === "derived") return { key: "calculated", glyph: "ƒ", text: "calculated", why: `Calculated from other values${why}` };
+  return { key: "read", glyph: "", text: "read", why: "Read from the document" };
 }
+// The word does not sit in the row: the glyph carries it and the title / aria-label spell it out.
+const glyphChip = (o) => (o.glyph ? `<span class="chip glyph origin-${o.key}" title="${escapeHtml(o.why)}" aria-label="${escapeHtml(o.text)}">${o.glyph}</span>` : "");
 function originChip(v) {
   const o = origin(v);
-  const chip = o.key === "read" ? "" : `<span class="chip origin-${o.key}" title="${escapeHtml(o.why)}">${o.text}</span>`;
   // "reviewed in rev1": the decision was taken in an earlier revision and the value has not changed.
   const kept = (v?.checks ?? []).find((c) => c.startsWith("reviewed in "))?.replace("reviewed", "");
-  return chip + (v?.review === "approved" ? `<span class="chip origin-approved">✓ approved${escapeHtml(kept ?? "")}</span>` : "");
+  const approved = v?.review === "approved"
+    ? `<span class="chip glyph origin-approved" title="Approved by the engineer${escapeHtml(kept ?? "")}" aria-label="approved">✓</span>`
+    : "";
+  return glyphChip(o) + approved;
 }
 const escapeHtml = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
@@ -471,7 +488,7 @@ function renderData() {
   const renderRow = ({ path, v }) => {
     const highlight = state.selected?.paths?.includes(path) ? " highlight" : "";
     return `<tr class="row${highlight}" data-path="${escapeHtml(path)}">
-      <td title="${escapeHtml(path)}">${escapeHtml(fieldLabel(path))}<div class="src" title="${escapeHtml(v.sources[0]?.document ?? "")}">${escapeHtml(sourceText(v.sources[0]))}</div></td>
+      <td title="${escapeHtml(path)}">${escapeHtml(fieldLabel(path))}<div class="src" title="${escapeHtml(sourceText(v.sources[0]))}">${escapeHtml(sourceShort(v.sources[0]))}</div></td>
       <td>${escapeHtml(plainValue(v))} ${originChip(v)}${otherReading(path) ? `<span class="warn-mark" title="Another reading says ${escapeHtml(otherReading(path).value)}: see Findings">⚠</span>` : ""}${noteMark(path)}</td>
       <td>${confChip(v)}</td></tr>`;
   };
@@ -480,6 +497,7 @@ function renderData() {
       <summary><span class="obj-name">${escapeHtml(group === "design" ? "Design data" : cap(group))}</span><span class="obj-count muted">${groupRows.length} value${groupRows.length > 1 ? "s" : ""}</span></summary>
       <table>${groupRows.map(renderRow).join("")}</table></details>`,
   ).join("");
+  $("tab-data").innerHTML += `<p class="glyph-key muted"><b>?</b> assumed · <b>ƒ</b> calculated · <b>✎</b> corrected · <b>✓</b> approved · <b>◱</b> OCR · <b>◉</b> vision · <b>⌁</b> drawing lines</p>`;
   $("tab-data").querySelectorAll("tr.row").forEach((tr) =>
     tr.addEventListener("click", () => {
       showObject(tr.dataset.path);
@@ -583,7 +601,8 @@ function guessCard(path, v, off) {
   const text = assumed
     ? `Not read from the drawing: the model assumes <b>${escapeHtml(fmt(v))}</b>${why ? ` (${escapeHtml(why)})` : ""}.`
     : "Not read from the drawing.";
-  return `<h3 title="${escapeHtml(path)}">${escapeHtml(fieldLabel(path))} <span class="chip missing">${assumed ? "assumed, not read" : "missing, fill it in"}</span>${required}</h3>
+  // The sentence already says it was not read: the chip would repeat the same words twice.
+  return `<h3 title="${escapeHtml(path)}">${escapeHtml(fieldLabel(path))}${required}</h3>
       <div class="muted">${text}</div>
       <div class="actions">
         <input type="text" placeholder="${assumed ? `assumed ${escapeHtml(fmt(v))}` : "value"}"${off}>
@@ -596,7 +615,7 @@ function readCard(path, v, off) {
   const url = evidenceUrl(s);
   const derived = s?.method === "derived" ? `<div class="muted">Derived from other values: approve it if they are right.</div>` : "";
   return `<h3 title="${escapeHtml(path)}">${escapeHtml(fieldLabel(path))} ${confChip(v)} ${originChip(v)}</h3>
-      <div><b>${escapeHtml(plainValue(v))}</b> <span class="src" title="${escapeHtml(s?.document ?? "")}">${escapeHtml(sourceText(s))} “${escapeHtml(s?.raw_text ?? "")}”</span></div>
+      <div><b>${escapeHtml(plainValue(v))}</b> <span class="src" title="${escapeHtml(sourceText(s))}">${escapeHtml(sourceShort(s))} “${escapeHtml(s?.raw_text ?? "")}”</span></div>
       ${derived}${otherReadingNote(path)}${url ? `<img src="${url}" alt="evidence" loading="lazy">` : ""}
       <div class="actions">
         <input type="text" title="Right as it is? Press Confirm. Wrong? Type the right value, then press the button" value="${escapeHtml(v.value ?? "")}"${off}>
@@ -880,10 +899,11 @@ function renderReview() {
     const mine = valuesOf(state.eq).filter(({ path, v }) => objectKey(path) === key && v);
     const marked = isFlagged(key) || mine.some(({ path }) => isFlagged(path));
     const checked = mine.some(({ v }) => v.review !== "draft");
+    // Pending rows say "N to check" in the count: a pill repeating it would be the same words twice.
     const status = marked
-      ? `<span class="obj-state flagged">⚑ marked as wrong</span>`
+      ? `<span class="obj-state flagged">⚑ marked</span>`
       : pending.length
-        ? `<span class="obj-state draft">to check</span>`
+        ? `<span class="dot draft" title="values still to review"></span>`
         : `<span class="obj-state done">${checked ? "✓ checked" : "nothing to check"}</span>`;
     const missing = pending.filter((p) => isGuess(valueAt(p))).length;
     const count = pending.length ? `${pending.length} to check${missing ? ` · ${missing} to fill in` : ""}` : "";
@@ -1149,6 +1169,21 @@ function openCompare(f, { a, b, older }) {
   });
 }
 
+// The revision pair, drawn: rev1 → rev2, with the counts of each kind of change next to it.
+function deltaHead(d, real) {
+  const count = (kind) => real.filter((c) => c.kind === kind).length;
+  const badge = (kind) =>
+    count(kind)
+      ? `<span class="delta-kind" style="color:${css(STATUS_VAR[kind])};border-color:${css(STATUS_VAR[kind])}"><b>${count(kind)}</b> ${STATUS_LABEL[kind]}</span>`
+      : "";
+  return `<div class="delta-head">
+    <span class="rev">${escapeHtml(d.from_revision)}</span>
+    <span class="arrow" title="From ${escapeHtml(d.from_revision)} to ${escapeHtml(d.to_revision)}">→</span>
+    <span class="rev to">${escapeHtml(d.to_revision)}</span>
+    <span class="delta-kinds">${badge("added")}${badge("modified")}${badge("removed")}</span>
+  </div>`;
+}
+
 function renderDelta() {
   const relevant = state.deltas.filter((d) => d.to_revision === state.rev || d.from_revision === state.rev);
   if (!relevant.length) {
@@ -1160,16 +1195,26 @@ function renderDelta() {
   let html = "";
   for (const d of relevant) {
     const di = state.deltas.indexOf(d);
+    // A value that the earlier revision never stated is not a design change: it gets its own group.
+    const real = d.changes.map((c, i) => ({ c, i })).filter(({ c }) => !firstStated(c));
+    const firsts = d.changes.map((c, i) => ({ c, i })).filter(({ c }) => firstStated(c));
     const objects = new Map();
-    d.changes.forEach((c, i) => {
+    real.forEach(({ c, i }) => {
       const key = objectKey(c.path);
       if (!objects.has(key)) objects.set(key, []);
       objects.get(key).push({ c, i });
     });
     const keys = [...objects.keys()].sort((a, b) => objectRank(a) - objectRank(b) || a.localeCompare(b, undefined, { numeric: true }));
-    html += `<p class="obj-summary"><b>${d.from_revision} → ${d.to_revision}</b>: ${d.changes.length} change${d.changes.length === 1 ? "" : "s"} in ${keys.length} object${keys.length === 1 ? "" : "s"}.</p>`;
+    html += deltaHead(d, real);
     html += d.notes.map((n) => `<div class="note">${escapeHtml(n)}</div>`).join("");
     html += keys.map((key) => deltaGroup(d, di, key, objects.get(key))).join("");
+    if (firsts.length)
+      html += `<details class="obj delta-obj first-stated" data-key="first-stated"${openDeltaGroups.has("first-stated") ? " open" : ""}>
+        <summary><span class="obj-name">First stated in ${escapeHtml(d.to_revision)}</span>
+          <span class="obj-count muted">${firsts.length} value${firsts.length === 1 ? "" : "s"} the earlier revision never read</span></summary>
+        <div class="delta-body">
+          ${firsts.map((it) => deltaRow(d, di, it, true)).join("")}
+        </div></details>`;
   }
   $("tab-delta").innerHTML = html;
   $("tab-delta").querySelectorAll("details.obj").forEach((group) => {
@@ -1194,7 +1239,7 @@ function renderDelta() {
 // The earlier revision only had a default (or nothing): the value is stated for the first time.
 const firstStated = (c) => c.kind === "modified" && (!c.old || c.old.value === null || c.old.sources?.[0]?.method === "default");
 const deltaValue = (v) => (v && v.value !== null && v.value !== undefined ? plainValue(v) : "–");
-function deltaRow(d, di, { c }) {
+function deltaRow(d, di, { c }, inFirstGroup = false) {
   const whole = c.path === objectKey(c.path);
   const what = whole
     ? c.kind === "added"
@@ -1202,7 +1247,7 @@ function deltaRow(d, di, { c }) {
       : `Removed in ${d.to_revision}`
     : `<span class="delta-field">${escapeHtml(fieldName(c.path))}</span> ${escapeHtml(deltaValue(c.old))} → <b>${escapeHtml(deltaValue(c.new))}</b>`;
   const step = typeof c.delta === "number" && c.delta ? ` <span class="muted">(${c.delta > 0 ? "+" : "−"}${Math.abs(c.delta)}${c.unit ? " " + escapeHtml(c.unit) : ""})</span>` : "";
-  const first = firstStated(c) ? ` <span class="chip" title="Not read in ${d.from_revision}: check before treating it as a design change">first stated</span>` : "";
+  const first = !inFirstGroup && firstStated(c) ? ` <span class="chip" title="Not read in ${d.from_revision}: check before treating it as a design change">first stated</span>` : "";
   // Reviewed in the earlier revision and different now: it is back in the Review queue.
   const again = state.rev === d.to_revision && (valueAt(c.path)?.checks ?? []).some((ch) => ch.startsWith("changed since reviewed")) && valueAt(c.path).review === "draft";
   const recheck = again ? ` <span class="chip missing" title="You reviewed this value in ${d.from_revision} and it changed: check it again in Review">↻ check again</span>` : "";
@@ -1565,13 +1610,13 @@ function reviewLegend() {
   const fill = (colour, opacity, text) =>
     `<div><span class="swatch" style="background:${colour};opacity:${opacity}"></span>${text}</div>`;
   const shell = `#${new THREE.Color(ROLE_COLOURS.SHELL).getHexString()}`;
-  return `<b>Review: ${done} of ${parts.length} parts with nothing left to check</b>
-    ${fill(css("--review-draft"), REVIEW_DRAFT_OPACITY, "to check: values still to review")}
-    ${parts.some(partFlagged) ? fill(css("--bad"), 1, "marked as wrong by the engineer") : ""}
-    ${fill(shell, 1, "nothing to check: read with confidence ≥ 80% or already reviewed")}
-    <div><span class="swatch ring dashed" style="border-color:${css("--review-draft")}"></span>still to review, inside another part</div>
+  return `<b>Review: ${done} / ${parts.length} parts done</b>
+    ${fill(css("--review-draft"), REVIEW_DRAFT_OPACITY, `<span title="Values still to review">to check</span>`)}
+    ${parts.some(partFlagged) ? fill(css("--bad"), 1, `<span title="Marked as wrong by the engineer">marked</span>`) : ""}
+    ${fill(shell, 1, `<span title="Nothing to check: read with confidence 80% or more, or already reviewed">done</span>`)}
+    <div><span class="swatch ring dashed" style="border-color:${css("--review-draft")}"></span><span title="A value still to review inside a part that is otherwise done">inside</span></div>
     <div><span class="swatch ring" style="border-color:${css("--accent")}"></span>selected</div>
-    ${noPart ? `<div class="muted">${noPart} object(s) with no 3D part: see the list</div>` : ""}`;
+    ${noPart ? `<div class="muted" title="These have data but no 3D part: see the list of objects">${noPart} without part</div>` : ""}`;
 }
 
 function renderLegend() {
@@ -1606,9 +1651,10 @@ function renderLegend() {
   const loose = delta.changes.filter((c) => !keys.some((k) => covers(k, c.path)));
   const row = (status) =>
     `<div><span class="swatch" style="background:${css(STATUS_VAR[status])}"></span>${counts[status].size} ${STATUS_LABEL[status]}</div>`;
-  const named = loose.slice(0, LOOSE_SHOWN).map((c) => c.path).join(", ");
-  const more = loose.length > LOOSE_SHOWN ? ` and ${loose.length - LOOSE_SHOWN} more (see the Delta list)` : "";
-  const looseText = loose.length ? `<div class="muted">${loose.length} change(s) with no 3D part: ${escapeHtml(named)}${more}</div>` : "";
+  const named = loose.map((c) => c.path).slice(0, LOOSE_SHOWN).join(", ");
+  const more = loose.length > LOOSE_SHOWN ? ` +${loose.length - LOOSE_SHOWN}` : "";
+  // The path of the value is the tooltip: in the legend it only needs to say how many are not drawn.
+  const looseText = loose.length ? `<div class="muted" title="${escapeHtml(named + more)}">${loose.length} without a 3D part</div>` : "";
   box.innerHTML = `<b>${delta.from_revision} → ${delta.to_revision}</b>
     ${row("added")}${row("modified")}${row("removed")}
     <div><span class="swatch" style="background:${css("--faded")}"></span>unchanged (faded)</div>
@@ -1941,7 +1987,7 @@ function renderProgress() {
     ? `Checked and signed off${state.signed?.by ? ` by <b>${escapeHtml(state.signed.by)}</b> · ${escapeHtml(dateTime(state.signed.at))}` : ""} · ${escapeHtml(state.rev)}: every value is approved or corrected by the engineer.`
     : state.reopened
       ? `<b>Changed after the sign-off</b> of ${escapeHtml(state.reopened.by)} (${escapeHtml(dateTime(state.reopened.at))}): it is a draft again until it is signed.`
-      : "Draft made by the program from the GA drawing and the data sheet. Check the amber parts in <b>Review</b>, then sign off.";
+      : "Draft read from the drawing and the data sheet: check the amber values, then sign off.";
   $("saveProgress").classList.toggle("hidden", approved);
   $("progressBar").style.width = `${approved ? 100 : Math.round((checked / Math.max(checked + left, 1)) * 100)}%`;
   $("progressText").textContent = approved

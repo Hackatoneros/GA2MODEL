@@ -25,13 +25,13 @@
     <span id="status" class="badge"></span>
     <span id="counts" class="muted"></span>
     <span class="spacer"></span>
-    <label class="toggle" title="Show each nozzle's mark and the 0° direction on the 3D"><input type="checkbox" id="showLabels" checked> Nozzle names</label>
-    <label class="toggle"><input type="checkbox" id="colorConf"> Colour by confidence <span id="colorConfWhy" class="muted"></span></label>
+    <label class="toggle" title="Show each nozzle's mark and the 0° direction on the 3D"><input type="checkbox" id="showLabels" checked> Marks</label>
+    <label class="toggle" title="Colour each part by the confidence of the values behind it"><input type="checkbox" id="colorConf"> Confidence <span id="colorConfWhy" class="muted"></span></label>
     <label title="Your name is saved with every value you approve, correct or mark">Reviewer <input type="text" id="reviewer" placeholder="your name" autocomplete="name"></label>
-    <a id="download" class="button" href="#">Download IFC</a>
+    <a id="download" class="button" href="#" title="Download the IFC file of this revision">IFC <span class="dl">↓</span></a>
   </header>
   <div id="intro">
-    <span id="introText">Draft made by the program from the GA drawing and the data sheet. Check the amber parts in <b>Review</b>, then sign.</span>
+    <span id="introText">Draft read from the drawing and the data sheet: check the amber values, then sign off.</span>
     <span id="linkNote" class="link-note hidden"></span>
     <span class="spacer"></span>
     <span id="savedNote" class="saved-note hidden">✓ Saved</span>
