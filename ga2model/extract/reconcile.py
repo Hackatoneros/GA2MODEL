@@ -60,6 +60,9 @@ DEFAULT_SADDLE_SPACING_RATIO = 0.6  # of TL-TL: saddles about 0.2 L in from each
 DEFAULT_PROJECTION_OUTSIDE_MM = 200.0  # flange face beyond the shell outer surface
 HEAD_NOZZLE_OFFSET_RATIO = 0.5  # of the outer radius
 MIN_STANDOUTS = 3  # read standouts needed to tell what a schedule measures them from
+MIN_SIDE_GAP_PT = 100.0  # label columns this far apart sit on the two sides of the vessel
+EAST_DEG, WEST_DEG = 90.0, 270.0
+MIN_SIDE_LABELS = 2
 DEFAULT_CONFIDENCE = 0.2
 
 
@@ -411,6 +414,48 @@ def _standout_from_tangent(eq: Equipment, nozzle: Nozzle, axial: bool) -> bool:
     return axial and projection is not None and projection < radius_out
 
 
+def _drawn_sides(eq: Equipment) -> dict[str, float]:
+    """Plan angle of the side each nozzle is drawn on, for nozzles whose orientation is not
+    stated: an elevation view of a vertical vessel is seen looking North, so a nozzle labelled
+    right of the vessel is on the East (90 deg) and one labelled left on the West (270 deg).
+    The labels of one page split in two columns at the widest gap, the vessel between them."""
+    if eq.horizontal:
+        return {}
+    labels: dict[tuple[str, int | None], list[tuple[float, str]]] = defaultdict(list)
+    for nozzle in eq.nozzles:
+        if nozzle.orientation.known or not nozzle.elevation.sources:
+            continue
+        source = nozzle.elevation.sources[0]
+        if source.bbox is None or source.method not in {"pdf_text", "ocr", "vector"}:
+            continue
+        x = (source.bbox[0] + source.bbox[2]) / 2
+        labels[source.document, source.page].append((x, nozzle.mark))
+    sides: dict[str, float] = {}
+    for found in labels.values():
+        found.sort()
+        at = _side_split([x for x, _mark in found])
+        if at is None:
+            continue
+        sides.update({mark: WEST_DEG for _x, mark in found[:at]})
+        sides.update({mark: EAST_DEG for _x, mark in found[at:]})
+    return sides
+
+
+def _side_split(xs: list[float]) -> int | None:
+    """Where sorted label positions split into a left and a right column: at the widest gap,
+    with at least two labels on each side and each column narrower than the gap. A lone
+    label far away (a detail elsewhere on the sheet) is no side of the vessel."""
+    for gap, at in sorted(((xs[i] - xs[i - 1], i) for i in range(1, len(xs))), reverse=True):
+        left, right = xs[:at], xs[at:]
+        if gap < MIN_SIDE_GAP_PT:
+            return None
+        if min(len(left), len(right)) < MIN_SIDE_LABELS:
+            continue
+        if max(left[-1] - left[0], right[-1] - right[0]) < gap:
+            return at
+    return None
+
+
 def _derive_nozzles(eq: Equipment) -> None:
     tls = _tangent_lines(eq)
     radius_out = None
@@ -418,6 +463,7 @@ def _derive_nozzles(eq: Equipment) -> None:
         radius_out = eq.shell.inner_diameter.number / 2 + eq.shell.thickness.number
     head_nozzles = {"top_head": 0, "bottom_head": 0}
     axial = _axial_standouts(eq, radius_out)
+    drawn_side = _drawn_sides(eq)
     for nozzle in eq.nozzles:
         base = f"nozzles.{nozzle.mark}"
         if nozzle.state.value == "deleted":
@@ -473,6 +519,10 @@ def _derive_nozzles(eq: Equipment) -> None:
             offset = 0.0 if first else round(radius_out or 0.0) * HEAD_NOZZLE_OFFSET_RATIO
             head_nozzles[location] += 1
             _fill(eq, f"{base}.offset", _default(offset, "mm", "head nozzle position not found"))
+        side = drawn_side.get(nozzle.mark)
+        if side is not None:
+            note = "not stated: side it is drawn on in the elevation view"
+            _fill(eq, f"{base}.orientation", _default(side, "deg", note))
         _fill(eq, f"{base}.orientation", _default(0.0, "deg", "not found"))
     eq.nozzles.sort(key=lambda n: (len(n.mark), n.mark))
 
