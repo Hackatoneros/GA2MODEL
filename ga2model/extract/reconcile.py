@@ -8,6 +8,7 @@ land in the human review queue instead of being guessed silently.
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from dataclasses import replace
 
@@ -91,11 +92,24 @@ def _preferred(path: str, cluster: list[Candidate]) -> bool:
 
 def _context_rank(path: str, cluster: list[Candidate]) -> int:
     owners = {c.source.component for c in cluster}
+    if path == "weights.operating":
+        return int(
+            any(
+                not re.search(r"\bUPSET\b|\bEMERGENCY\b", normalize(c.source.raw_text))
+                for c in cluster
+            )
+        )
     if path.startswith("shell."):
         return 2 if "shell" in owners else 1 if "head" in owners else 0
     if path.startswith("support."):
+        if path == "support.kind" and any(
+            c.value == "foundation" and c.source.reference == "base" for c in cluster
+        ):
+            return 3
         return 2 if owners & {"support", "skirt", "legs", "saddles", "foundation"} else 0
     if path.startswith("heads."):
+        if f"{path.split('.')[1]}_head" in owners:
+            return 3
         return 2 if owners & {"head", "top_head", "bottom_head"} else 0
     if path == "equipment_type":
         return 2 if "saddles" in owners else 0
@@ -215,11 +229,23 @@ def trace(eq: Equipment, candidates: list[Candidate]) -> list[dict]:
 def _derived(value: float | str | None, unit: str | None, inputs: list[Value], note: str) -> Value:
     confidence = min((v.confidence for v in inputs), default=DEFAULT_CONFIDENCE)
     source = Source(document="(derived)", raw_text=note, method="derived")
+    evidence = [s for v in inputs for s in v.sources if not s.document.startswith("(")]
+    if evidence:
+        source = evidence[0].model_copy(
+            deep=True,
+            update={
+                "method": "derived",
+                "raw_text": f"{note}; input: {evidence[0].raw_text}",
+                "reference": None,
+                "original_value": None,
+                "original_unit": None,
+            },
+        )
     return Value(
         value=value,
         unit=unit,
         confidence=round(confidence * DERIVED_FACTOR, 3),
-        sources=[source],
+        sources=[source, *evidence],
         checks=[f"derived: {note}"],
     )
 
@@ -241,6 +267,14 @@ def _derive_type(eq: Equipment) -> None:
         note = "saddle support"
         if eq.equipment_type.review == "draft" and eq.equipment_type.value != HORIZONTAL_VESSEL:
             eq.equipment_type = _derived(HORIZONTAL_VESSEL, None, [eq.support.kind], note)
+    elif (
+        eq.support.kind.value in {"legs", "skirt"}
+        and eq.equipment_type.value == HORIZONTAL_VESSEL
+        and eq.equipment_type.review == "draft"
+        and eq.support.kind.sources
+        and eq.support.kind.sources[0].component in {"legs", "skirt"}
+    ):
+        eq.equipment_type = _derived("vertical_vessel", None, [eq.support.kind], "vertical support")
     _fill(eq, "equipment_type", _default(DEFAULT_EQUIPMENT_TYPE, None, "no type keyword found"))
 
 
@@ -464,7 +498,8 @@ def assemble(
     inventory = {
         c.path.split(".")[1]
         for c in candidates
-        if c.path.startswith("nozzles.") and c.path.endswith(".state")
+        if c.path.startswith("nozzles.")
+        and c.path.endswith((".state", ".kind", ".size_dn", ".service"))
     }
     by_path: dict[str, list[Candidate]] = defaultdict(list)
     for cand in candidates:
@@ -501,6 +536,7 @@ def assemble(
             eq.findings.append(finding)
     if not eq.tag.known:
         eq.tag = _default(tag, None, "from file name")
+    eq.nozzles = [n for n in eq.nozzles if n.kind.value != "auxiliary"]
     _derive(eq)
     _run_checks(eq)
     return eq

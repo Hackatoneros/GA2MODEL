@@ -8,6 +8,7 @@ from ga2model.extract.candidates import Candidate
 from ga2model.extract.context import DrawingContext
 from ga2model.extract.dims import Dimension, find_dimensions
 from ga2model.extract.layout import phrases, text_of
+from ga2model.extract.main_dims import MIN_TANGENT_MM, main_dimensions
 from ga2model.extract.nozzle_positions import nozzle_positions
 from ga2model.extract.units import normalize, numbers
 from ga2model.extract.vocab import clean_mark, marks_of
@@ -41,30 +42,83 @@ def _vertical_support(context: DrawingContext, dimensions: list[Dimension]) -> l
         )
     ]
     bottom = [t for t in tangents if re.search(r"B\.?T\.?L", normalize(t.text))]
-    if not bottom and tangents:
-        bottom = [max(tangents, key=lambda t: t.cy)]
+    top = [t for t in tangents if re.search(r"T\.?T\.?L", normalize(t.text))]
     found = []
     for mark in bottom:
-        measured = []
+        for opposite in top:
+            horizontal = abs(mark.cx - opposite.cx) > abs(mark.cy - opposite.cy)
+            axis_mark = mark.cx if horizontal else mark.cy
+            axis_top = opposite.cx if horizontal else opposite.cy
+            tolerance = max(2.0, max(mark.text_height, opposite.text_height) * MARK_TOL_HEIGHTS)
+            if abs(axis_mark - axis_top) < 5 * tolerance:
+                continue
+            matching = [d for d in dimensions if d.segment.horizontal == horizontal]
+            body = [
+                d
+                for d in matching
+                if d.value_mm >= MIN_TANGENT_MM
+                if abs(d.ends[0] - min(axis_mark, axis_top)) <= tolerance
+                and abs(d.ends[1] - max(axis_mark, axis_top)) <= tolerance
+            ]
+            if not body:
+                continue
+            body_scale = max(body, key=lambda d: d.segment.length)
+            scale = body_scale.value_mm / body_scale.segment.length
+            direction = 1 if axis_mark > axis_top else -1
+            measured = []
+            for dimension in matching:
+                start, end = dimension.ends
+                near, far = (start, end) if direction > 0 else (end, start)
+                if (
+                    abs(near - axis_mark) > tolerance
+                    or direction * (far - axis_mark) < 3 * tolerance
+                ):
+                    continue
+                if not 0.8 <= dimension.value_mm / dimension.segment.length / scale <= 1.2:
+                    continue
+                region = context.region([dimension.token])
+                if region and region.kind != "drawing":
+                    continue
+                measured.append(dimension)
+            if measured:
+                dimension = max(measured, key=lambda d: d.segment.length)
+                found.append(_dimension_candidate(context, dimension, "support.height", "support"))
+    return found
+
+
+def _support_from_body(context: DrawingContext, dimensions: list[Dimension]) -> list[Candidate]:
+    lengths = [c.value for c in main_dimensions(context.page) if c.path == "shell.tangent_length"]
+    extensions = []
+    for body in dimensions:
+        if body.value_mm not in lengths:
+            continue
+        low, high = body.ends
+        scale = body.value_mm / body.segment.length
         for dimension in dimensions:
             line = dimension.segment
-            if not line.vertical:
+            if line.vertical != body.segment.vertical:
                 continue
-            axis_mark = mark.cy
-            start, end = sorted((line.y0, line.y1))
-            tolerance = max(2.0, mark.text_height * MARK_TOL_HEIGHTS)
-            if abs(start - axis_mark) > tolerance or end - start < 3 * tolerance:
+            cross = (
+                abs(line.x0 - body.segment.x0) if line.vertical else abs(line.y0 - body.segment.y0)
+            )
+            tolerance = max(2.0, dimension.token.text_height * 2)
+            if cross > 5 * tolerance:
                 continue
-            if dimension.token.vertical != line.vertical:
+            start, end = dimension.ends
+            adjacent = (abs(start - high) <= tolerance and end > high + tolerance) or (
+                abs(end - low) <= tolerance and start < low - tolerance
+            )
+            if not adjacent or not 0.8 <= dimension.value_mm / line.length / scale <= 1.2:
                 continue
-            region = context.region([dimension.token])
-            if region and region.kind != "drawing":
+            if (region := context.region([dimension.token])) and region.kind != "drawing":
                 continue
-            measured.append(dimension)
-        if measured:
-            dimension = max(measured, key=lambda d: d.segment.length)
-            found.append(_dimension_candidate(context, dimension, "support.height", "support"))
-    return found
+            extensions.append(dimension)
+    if not extensions:
+        return []
+    measured = max(extensions, key=lambda d: d.value_mm)
+    candidate = _dimension_candidate(context, measured, "support.height", "support")
+    candidate.bonus -= 0.2
+    return [candidate]
 
 
 def _saddles(context: DrawingContext, dimensions: list[Dimension]) -> list[Candidate]:
@@ -74,7 +128,7 @@ def _saddles(context: DrawingContext, dimensions: list[Dimension]) -> list[Candi
     labels = [
         run
         for run in context.runs
-        if re.search(r"FIXED SADDLE|SLIDING SADDLE", normalize(text_of(run)))
+        if re.search(r"\bSADDLE\b", normalize(text_of(run)))
         if not (region := context.region(run)) or region.kind == "drawing"
     ]
     for i, left in enumerate(labels):
@@ -143,18 +197,50 @@ def _saddles(context: DrawingContext, dimensions: list[Dimension]) -> list[Candi
     return found
 
 
+def _tank_base(context: DrawingContext) -> tuple[list[Token], str] | None:
+    zeros = [
+        run
+        for run in context.runs
+        if re.search(r"(?:\bELV?\.?\s*|[±]|\+/-\s*)[+±]?\s*0[.,]0+\b", normalize(text_of(run)))
+    ]
+    floor = None
+    for run in context.runs:
+        text = normalize(text_of(run))
+        if not re.search(r"\bBOTTOM\s+PLATE\b|\bFOUNDATION\b|\bFUNDACION\b|\bCIMENTACION\b", text):
+            continue
+        if re.search(r"\bSHALL\b|\bWILL\b|\bALL\b|TRANSPORT", text):
+            continue
+        if re.fullmatch(r"(?:TOP\s+)?FACE\s+BOTTOM\s+PLATE", text):
+            floor = run
+        box = union_bbox([t.bbox for t in run])
+        for zero in zeros:
+            other = union_bbox([t.bbox for t in zero])
+            reach = 6 * max(t.text_height for t in [*run, *zero])
+            if (
+                max(0, other[0] - box[2], box[0] - other[2]) <= reach
+                and max(0, other[1] - box[3], box[1] - other[3]) <= reach
+            ):
+                return [*run, *zero], "label"
+    return (floor, "derived") if floor else None
+
+
 def frame_candidates(page: Page) -> list[Candidate]:
     if not page.document.upper().startswith("GAD_"):
         return []
     context = DrawingContext(page)
     dimensions = find_dimensions(page, all_axes=True)
     found = []
+    for run, owner in context.components:
+        if owner == "top_head":
+            found.append(_kind(context, run, "heads.top.kind", "flat"))
     supports = [
         (run, owner)
         for run, owner in context.components
-        if not (region := context.region(run))
-        or region.kind not in {"design_data", "loads", "materials"}
-        if not re.search(r"\bSHALL\b|\bWILL\b|\bALL\b|\bPROVIDED\b", normalize(text_of(run)))
+        if not (region := context.region(run)) or region.kind not in {"design_data", "loads"}
+        if not re.search(
+            r"\bSHALL\b|\bWILL\b|\bALL\b|\bPROVIDED\b|TRANSPORT|SHIPPING|TEMPORARY",
+            normalize(text_of(run)),
+        )
     ]
     supports = [
         (run, owner)
@@ -170,33 +256,29 @@ def frame_candidates(page: Page) -> list[Candidate]:
     for run, owner in supports:
         if owner in {"saddles", "legs", "skirt"}:
             found.append(_kind(context, run, "support.kind", owner))
-        if owner == "top_head":
-            found.append(_kind(context, run, "heads.top.kind", "flat"))
     if saddles:
         found.append(_kind(context, saddles[0], "equipment_type", "horizontal_vessel"))
         found += _saddles(context, dimensions)
     elif not tank:
-        found += _vertical_support(context, dimensions)
+        found += _vertical_support(context, dimensions) or _support_from_body(context, dimensions)
     if tank:
-        base = next((run for run, owner in context.components if owner == "foundation"), None)
-        if base is None:
-            base = next(
-                (
-                    run
-                    for run in context.runs
-                    if re.search(
-                        r"TOP.*BOTTOM.*PLATE|BOTTOM.*EL|EL[V.]?\.?\s*[+±]?\s*0[.,]0+",
-                        normalize(text_of(run)),
-                    )
-                ),
-                None,
-            )
+        base = _tank_base(context)
         if base:
-            found.append(_kind(context, base, "support.kind", "foundation"))
-            source = context.source(base, component="foundation", reference="base")
+            tokens, origin = base
+            source = context.source(tokens, component="foundation", reference="base")
+            if origin == "derived":
+                source.method = "derived"
+                source.raw_text = f"flat-bottom tank base inferred from: {source.raw_text}"
             found += [
-                Candidate("support.height", 0.0, "mm", source, "label"),
-                Candidate("heads.bottom.kind", "flat", None, source, "label"),
+                Candidate("support.kind", "foundation", None, source, origin),
+                Candidate("support.height", 0.0, "mm", source, origin),
+                Candidate(
+                    "heads.bottom.kind",
+                    "flat",
+                    None,
+                    source.model_copy(update={"component": "bottom_head"}),
+                    origin,
+                ),
             ]
         heights = [
             d

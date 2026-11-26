@@ -32,7 +32,7 @@ TL_LABEL = re.compile(
     r"|BETWEEN TANGENTS|ENTRE TANGENTES|TANGENT LENGTH|LONGITUD ENTRE TANGENTES"
 )
 ID_PATTERNS = (
-    re.compile(rf"\bINT\.?\s*TK\.?\s*[ØO]?\s*{NUM}"),
+    re.compile(rf"\bINT\.?\s*TK\.?\s*[ØO#]?\s*{NUM}"),
     # `4700 X 14100 (I.D. X TL-TL)`: both values; the diameter is group 1.
     re.compile(rf"{NUM}\s*X\s*{NUM}\s*\(\s*I\.?\s?D\.?\s*X\s*{_TL}\s*-\s*{_TL}\s*\)"),
     # `ID Ø1900 x 8mm`, `D.I. / I.D. Ø 4150`, `INT.ø 4150`, `ID. 4700`
