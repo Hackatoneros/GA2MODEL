@@ -575,8 +575,8 @@ function renderData() {
   );
   $("tab-data").querySelectorAll("details.obj").forEach((group) => {
     group.addEventListener("toggle", () => {
-      if (group.open) openDataGroups.add(group.dataset.group);
-      else openDataGroups.delete(group.dataset.group);
+      oneOpenAtATime(group, openDataGroups, group.dataset.group, "#tab-data");
+      if (!group.open) maybeRestoreView("#tab-data");
     });
     group.querySelector("summary").addEventListener("click", () => {
       if (!group.open) showObject(group.dataset.path);
@@ -851,6 +851,21 @@ function revealGroup(key) {
 }
 
 // 3D -> list, on any tab: the object of the clicked part unfolds on the left and comes into view.
+// One object open at a time: opening a group closes the others, and the set remembers only that one.
+function oneOpenAtATime(group, openSet, key, tabSelector) {
+  if (!group.open) return openSet.delete(key);
+  openSet.clear();
+  openSet.add(key);
+  document.querySelectorAll(`${tabSelector} details.obj[open]`).forEach((other) => {
+    if (other !== group) other.open = false;
+  });
+}
+// Nothing open in this tab any more: the camera goes back to where it was before the list moved it.
+function maybeRestoreView(tabSelector) {
+  if (document.querySelector(`${tabSelector} details.obj[open]`)) return;
+  restoreView();
+}
+
 function revealInList(key) {
   const tab = document.querySelector("nav button.active")?.dataset.tab;
   if (tab === "review") return revealGroup(key);
@@ -1039,8 +1054,8 @@ function renderReview() {
   $("tab-review").innerHTML = summary + groups.join("");
   $("tab-review").querySelectorAll("details.obj").forEach((group) => {
     group.addEventListener("toggle", () => {
-      if (group.open) state.openGroups.add(group.dataset.key);
-      else state.openGroups.delete(group.dataset.key);
+      oneOpenAtATime(group, state.openGroups, group.dataset.key, "#tab-review");
+      if (!group.open) maybeRestoreView("#tab-review");
     });
     // List -> 3D: opening an object turns the camera to its part. An object with no part clears the
     // selection, so the highlighted part never belongs to another object, and leaves the camera alone.
@@ -1341,8 +1356,8 @@ function renderDelta() {
   $("tab-delta").innerHTML = html;
   $("tab-delta").querySelectorAll("details.obj").forEach((group) => {
     group.addEventListener("toggle", () => {
-      if (group.open) openDeltaGroups.add(group.dataset.key);
-      else openDeltaGroups.delete(group.dataset.key);
+      oneOpenAtATime(group, openDeltaGroups, group.dataset.key, "#tab-delta");
+      if (!group.open) maybeRestoreView("#tab-delta");
     });
     // As in Review: one object open at a time, and opening it turns the camera to its part.
     group.querySelector("summary").addEventListener("click", () => {
@@ -1472,6 +1487,22 @@ new ResizeObserver(resize).observe(canvas);
 // A short camera flight (focusPart) eased in the render loop; dragging the view cancels it.
 const FLIGHT_MS = 500;
 let flight = null;
+// The camera as it was before the list flew it somewhere: closing the group puts it back.
+let viewBefore = null;
+function rememberView() {
+  if (!viewBefore) viewBefore = { position: camera.position.clone(), target: controls.target.clone() };
+}
+function flyTo(position, target) {
+  flight = { from: camera.position.clone(), to: position.clone(), fromTarget: controls.target.clone(), toTarget: target.clone(), start: performance.now() };
+}
+function restoreView() {
+  if (!viewBefore) return;
+  flyTo(viewBefore.position, viewBefore.target);
+  viewBefore = null;
+  // The part the list highlighted goes with the zoom: the 3D goes back exactly as it was.
+  state.selected = null;
+  recolour();
+}
 controls.addEventListener("start", () => (flight = null));
 renderer.setAnimationLoop(() => {
   if (flight && !model.visible) flight = null; // the change view (changes.js) has taken the camera
@@ -1602,7 +1633,8 @@ function recolour() {
     : changes
       ? "The Delta tab colours parts by change; open another tab to colour by confidence"
       : "";
-  $("colorConfWhy").textContent = review || changes ? "(on the Data tab)" : ""; // said in sight, not only in the tooltip
+  // The tooltip already says it: the hint in the header cost a hundred pixels of a one-line bar.
+  $("colorConfWhy").textContent = "";
   const byConf = toggle.checked && !changes && !review;
   const current = new Map(model.children.map((m) => [m.userData.guid, m.userData]));
   for (const mesh of model.children) {
@@ -1932,13 +1964,8 @@ function focusPart(mesh) {
   const rise = up.sub(out.clone().multiplyScalar(up.dot(out))).multiplyScalar(FOCUS_RISE);
   const direction = out.clone().add(round).add(rise).normalize();
   const distance = Math.max(part.getSize(new THREE.Vector3()).length() * FOCUS_SIZES, diameter * FOCUS_DIAMETERS);
-  flight = {
-    from: camera.position.clone(),
-    to: aim.clone().add(direction.multiplyScalar(distance)),
-    fromTarget: controls.target.clone(),
-    toTarget: aim,
-    start: performance.now(),
-  };
+  rememberView();
+  flyTo(aim.clone().add(direction.multiplyScalar(distance)), aim);
 }
 // The whole equipment in view, from the usual corner.
 function homeView() {
@@ -2149,6 +2176,13 @@ async function applyEquipment(res) {
   window.dispatchEvent(new CustomEvent("ga2model:changed"));
 }
 
+// The theme switch repaints the page, but the 3D reads its colours from the tokens once: follow it.
+window.addEventListener("ga2model:theme", () => {
+  scene.background = new THREE.Color(css("--scene-bg"));
+  recolour();
+  renderLegend();
+});
+
 // ---------- export menu ----------
 // One control in the header for the three things an engineer takes away from a revision.
 const exportMenu = () => $("exportMenu");
@@ -2184,7 +2218,7 @@ function renderProgress() {
     ? `Checked and signed off${state.signed?.by ? ` by <b>${escapeHtml(state.signed.by)}</b> · ${escapeHtml(dateTime(state.signed.at))}` : ""} · ${escapeHtml(state.rev)}: every value is approved or corrected by the engineer.`
     : state.reopened
       ? `<b>Changed after the sign-off</b> of ${escapeHtml(state.reopened.by)} (${escapeHtml(dateTime(state.reopened.at))}): it is a draft again until it is signed.`
-      : "Draft read from the drawing and the data sheet: check the amber values, then sign off.";
+      : "";
   $("saveProgress").classList.toggle("hidden", approved);
   $("progressBar").style.width = `${approved ? 100 : Math.round((checked / Math.max(checked + left, 1)) * 100)}%`;
   $("progressText").textContent = approved
