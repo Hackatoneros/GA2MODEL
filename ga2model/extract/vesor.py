@@ -76,6 +76,12 @@ OUTLET_RUN = 0.5  # the pipe edges are drawn at least this share of the way to t
 OUTLET_FACE = (1.5, 0.02)  # the dimension ends on the face within max(pt, share of its length)
 OUTLET_FACE_SPAN = 0.8  # the face line covers at least this share of the pipe width
 OUTLET_OD_MATCH = 0.15  # measured pipe OD within this share of a mark's nominal OD names it
+CENTRE_LINE = re.compile(r"^(?:℄|‰|C\.?L\.?)$")  # ‰: how one drawing font maps the ℄ glyph
+AXIS_CALLOUT_DEG = 5.0  # a `1700 TO ℄` callout runs along its nozzle's direction within this
+AXIS_CALLOUT_REACH = 6.0  # and stands within this many text heights of the nozzle's bubble
+AXIS_CALLOUT_CLEAR = 12.0  # with no other bubble along that direction within this many
+CALLOUT_WORD_REACH = 2.5  # text heights from one word of the callout to the next
+CALLOUT_ACROSS = 1.5  # text heights the words of one callout line stand off it (a ℄ glyph box)
 
 
 def _bearing(circle: Circle, x: float, y: float) -> float:
@@ -753,6 +759,7 @@ def read_plan_views(
     frames = _checked_frames(page, views, marks)
     found = []
     named: list[tuple[Circle, str, float]] = []  # (view, mark, page bearing of its direction)
+    bubbles: list[tuple[Circle, str, Token, float]] = []  # and the bubble naming it
     for mark, token in marks:
         inside = [i for i, c in enumerate(circles) if _distance(c, token.cx, token.cy) < c.r]
         if inside:
@@ -784,6 +791,7 @@ def read_plan_views(
         ):
             found.append(_beside_candidate(page, circle, mark, token, *beside[:2]))
             named.append((circle, mark, (zero + beside[0] * sense) % 360))
+            bubbles.append((circle, mark, token, named[-1][2]))
             continue
         if hit is None:
             continue
@@ -791,6 +799,7 @@ def read_plan_views(
             found.append(_beside_candidate(page, circle, mark, token, *beside[:2]))  # confirms
         bearing, bonus = hit
         named.append((circle, mark, bearing))
+        bubbles.append((circle, mark, token, bearing))
         angle = round(((bearing - zero) * sense) % 360, 1) % 360
         raw_angle = angle
         written = _written_angle(page, circle, stubs, bearing, angle, zero, sense)
@@ -821,7 +830,88 @@ def read_plan_views(
         found.append(
             Candidate(f"nozzles.{mark}.orientation", angle, "deg", source, "plan_angle", bonus)
         )
-    return _named_at_stub(found) + _side_outlet_candidates(page, named, sizes or {})
+    axis_callouts = _axis_callout_candidates(page, bubbles)
+    return _named_at_stub(found) + _side_outlet_candidates(page, named, sizes or {}) + axis_callouts
+
+
+def _axis_callouts(page: Page, height: float) -> list[tuple[Token, float]]:
+    """(number, mm) of the `1700 TO ℄` callouts: a standout measured from the vessel axis,
+    written along the nozzle (the dimension line often only marks the flange face)."""
+    found = []
+    for token in page.tokens:
+        if not re.fullmatch(r"\d{2,5}", token.text):
+            continue
+        to = _next_word(page, token, height, _extent(token))
+        if to is None or normalize(to.text) != "TO":
+            continue
+        symbol = _next_word(page, to, height, _extent(to))
+        if symbol is not None and CENTRE_LINE.match(normalize(symbol.text)):
+            found.append((token, float(token.text)))
+    return found
+
+
+def _extent(token: Token) -> float:
+    """About how long a word is along the direction it is written in."""
+    ux, uy = token.direction
+    return abs((token.bbox[2] - token.bbox[0]) * ux) + abs((token.bbox[3] - token.bbox[1]) * uy)
+
+
+def _next_word(page: Page, token: Token, height: float, length: float) -> Token | None:
+    """The word written after `token` (`length` long) on its line, the way the text runs."""
+    ux, uy = token.direction
+    ahead = []
+    for other in page.tokens:
+        dx, dy = other.cx - token.cx, other.cy - token.cy
+        along, across = dx * ux + dy * uy, abs(dy * ux - dx * uy)
+        if 0 < along <= length + CALLOUT_WORD_REACH * height and across <= CALLOUT_ACROSS * height:
+            ahead.append((along, other))
+    return min(ahead, key=lambda a: a[0])[1] if ahead else None
+
+
+def _axis_callout_candidates(
+    page: Page, bubbles: list[tuple[Circle, str, Token, float]]
+) -> list[Candidate]:
+    """A `1700 TO ℄` callout written along a nozzle's direction beside its bubble gives that
+    nozzle's standout from the axis: the nearest bubble whose direction the text runs along."""
+    if not bubbles:
+        return []
+    height = min(token.height for _, _, token, _ in bubbles)
+    best: dict[str, tuple[float, Token, float, Circle, Token]] = {}
+    for number, value in _axis_callouts(page, height):
+        ux, uy = number.direction
+        near = []
+        for circle, mark, token, bearing in bubbles:
+            rad = math.radians(bearing)
+            cross = abs(ux * -math.cos(rad) - uy * math.sin(rad))
+            gap = math.hypot(number.cx - token.cx, number.cy - token.cy)
+            if cross <= math.sin(math.radians(AXIS_CALLOUT_DEG)) and gap <= (
+                AXIS_CALLOUT_CLEAR * token.height
+            ):
+                near.append((gap, mark, circle, token))
+        if not near:
+            continue
+        gap, mark, circle, token = min(near, key=lambda n: n[0])
+        # Bubbles stacked along one direction (`A5` over `B3`, each with its callout): which
+        # callout is whose cannot be told from where they stand.
+        if gap > AXIS_CALLOUT_REACH * token.height or {n[1] for n in near} != {mark}:
+            continue
+        if mark not in best or gap < best[mark][0]:
+            best[mark] = (gap, number, value, circle, token)
+    found = []
+    for mark, (_, number, value, circle, token) in best.items():
+        source = Source(
+            document=page.document,
+            page=page.number,
+            bbox=union_bbox([number.bbox, token.bbox]),
+            raw_text=f"{mark}: {number.text} TO ℄ written along its direction",
+            method="vector",
+            component="nozzle",
+            region_kind="drawing",
+            reference="axis",
+            view_bbox=_view_box(circle),
+        )
+        found.append(Candidate(f"nozzles.{mark}.projection", value, "mm", source, "dimension"))
+    return found
 
 
 def _named_at_stub(found: list[Candidate]) -> list[Candidate]:
