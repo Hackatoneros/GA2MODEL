@@ -6,6 +6,8 @@ Two ways documents state them:
   word `SKIRT` are skirt courses, each with the grade written beside it (`SA-283-C`);
 - a tank data sheet lists them by number (`1. 2500W x 14 Thk mm`, course 1 at the bottom) and
   gives their material by range (`Shell, Course _3__ to __4_ EN S275 J0 / 10`);
+- a side view dimensions each course in a column of rotated lengths, one after the other, with
+  the plate thickness written inside each course (`2460` | `14,5` pointing at the shell);
 - a GA's bill of materials lists every rolled ring with its plate size, shell and skirt alike
   (`ESP. 18 x 3223 x 13094` thickness x length x developed width, `26 THK x CRIC. 14847 x 3000
   LG.`). Which rings are shell and which skirt follows from the tangent length: see `bom_courses`.
@@ -55,6 +57,17 @@ SKIRT_SHORT_SHARE = 0.1  # skirt rings may stop short of the support height (joi
 MIN_COURSES = 2  # one label alone is not a stack of courses
 MIN_LENGTH_TO_THICKNESS = 20
 COLUMN_TOL = 1.5  # text heights: labels of one stack are aligned this close across it
+# Side view course column: thickness labels this many text heights right of the lengths, plate
+# thicknesses in this range.
+SIDE_THICKNESS_REACH = 10.0
+PLAIN_LENGTH = re.compile(r"\d{3,5}")
+# A rotated thickness callout of a vessel drawn lying (`13` over `10+3 CLAD.`) says what it is.
+THICKNESS_WORDS = re.compile(r"CLAD|THK|ESP|\d+\s*\+\s*\d+")
+CALLOUT_REACH = 3.0  # text heights from a thickness to the words that name it
+LYING_LENGTH_REACH = 10.0  # text heights above a lying course's thickness to its length
+SIDE_THICKNESS = re.compile(r"\d{1,2}(?:[.,]\d)?")
+PLATE_MM = (3.0, 60.0)
+MIN_SIDE_COURSES = 3
 SKIRT_REACH = 4.0  # text heights from a label to the `SKIRT` word and to its grade
 
 
@@ -253,6 +266,122 @@ def chain_rings(page: Page) -> list[Ring]:
             source = _source(page, [token, *tokens], "shell")
             found.append((plate.cx, Ring(thickness + (clad or 0.0), length, 0.0, None, source)))
     return [ring for _, ring in sorted(found, key=lambda f: f[0])]
+
+
+def _side_column(page: Page) -> list[list[tuple[float, Token]]]:
+    """Columns of rotated course lengths (same x), top first."""
+    numbers = sorted(
+        (
+            (value, t)
+            for t in page.tokens
+            if t.vertical
+            and PLAIN_LENGTH.fullmatch(normalize(t.text))
+            and (value := to_float(t.text)) is not None
+            and value >= MIN_COURSE_MM
+        ),
+        key=lambda vt: vt[1].cx,
+    )
+    columns: list[list[tuple[float, Token]]] = []
+    for item in numbers:
+        if columns and item[1].cx - columns[-1][-1][1].cx <= COLUMN_TOL * item[1].text_height:
+            columns[-1].append(item)
+        else:
+            columns.append([item])
+    return [sorted(c, key=lambda vt: vt[1].cy) for c in columns if len(c) >= MIN_SIDE_COURSES]
+
+
+def lying_rings(page: Page) -> list[Ring]:
+    """Courses of a vessel drawn lying, left to right: each rotated thickness callout (`13` by
+    `10+3 CLAD.`) under the course length dimensioned above it (the nearest horizontal length,
+    which has no closer callout). bom_courses keeps them only if they add up to TL-TL."""
+    vertical = [t for t in page.tokens if t.vertical]
+    plates = [
+        t
+        for t in vertical
+        if SIDE_THICKNESS.fullmatch(normalize(t.text))
+        and PLATE_MM[0] <= (to_float(t.text) or 0.0) <= PLATE_MM[1]
+        and any(
+            THICKNESS_WORDS.search(normalize(w.text))
+            and _distance(w, t) <= CALLOUT_REACH * t.text_height
+            for w in vertical
+            if w is not t
+        )
+    ]
+    lengths = [
+        t
+        for t in page.tokens
+        if not t.vertical
+        and PLAIN_LENGTH.fullmatch(normalize(t.text))
+        and (to_float(t.text) or 0.0) >= MIN_COURSE_MM
+    ]
+
+    def above(plate: Token) -> list[Token]:
+        reach = LYING_LENGTH_REACH * plate.text_height
+        return [
+            t for t in lengths if 0 < plate.cy - t.cy <= reach and abs(t.cx - plate.cx) <= reach
+        ]
+
+    found = []
+    for plate in plates:
+        length = min(above(plate), key=lambda t: _distance(t, plate), default=None)
+        if length is None:
+            continue
+        rival = min((p for p in plates if length in above(p)), key=lambda p: _distance(length, p))
+        if rival is not plate:
+            continue
+        source = _source(page, [length, plate], "shell")
+        found.append(
+            (plate.cx, Ring(to_float(plate.text), to_float(length.text), 0.0, None, source))
+        )
+    rings = [ring for _, ring in sorted(found, key=lambda f: f[0])]
+    return rings if len(rings) >= MIN_COURSES else []
+
+
+def _pair_side(
+    column: list[tuple[float, Token]], beside: list[Token]
+) -> list[tuple[float, Token, Token]]:
+    """Each length with the label nearest in height, when that length is the label's nearest."""
+    paired = []
+    for value, token in column:
+        plate = min(beside, key=lambda t: abs(t.cy - token.cy), default=None)
+        if plate is None:
+            continue
+        if min(column, key=lambda vt: abs(vt[1].cy - plate.cy))[1] is token:
+            paired.append((value, token, plate))
+    return paired
+
+
+def side_rings(page: Page) -> list[Ring]:
+    """Courses dimensioned down a side view, top first: a column of rotated lengths, each
+    paired with the plate thickness written beside it (the label nearest in height, right of
+    the column, nearest to that length in turn). bom_courses keeps them only if they add up to
+    TL-TL."""
+    plates = [
+        t
+        for t in page.tokens
+        if not t.vertical
+        and SIDE_THICKNESS.fullmatch(normalize(t.text))
+        and PLATE_MM[0] <= (to_float(t.text) or 0.0) <= PLATE_MM[1]
+    ]
+    best: list[Ring] = []
+    for column in _side_column(page):
+        reach = SIDE_THICKNESS_REACH * column[0][1].text_height
+        beside = [t for t in plates if 0 < t.cx - column[0][1].cx <= reach]
+        paired = _pair_side(column, beside)
+        if not paired:
+            continue
+        # The thickness labels of one column stand aligned: a stray number (a revision
+        # triangle's) closer to one length is not its thickness.
+        xs = sorted(plate.cx for _, _, plate in paired)
+        middle, tol = xs[len(xs) // 2], COLUMN_TOL * column[0][1].text_height
+        paired = _pair_side(column, [t for t in beside if abs(t.cx - middle) <= tol])
+        rings = [
+            Ring(to_float(plate.text), value, 0.0, None, _source(page, [token, plate], "shell"))
+            for value, token, plate in paired
+        ]
+        if len(rings) > len(best):
+            best = rings
+    return best if len(best) >= MIN_SIDE_COURSES else []
 
 
 def _fits(rings: list[Ring], total: float, short: float) -> bool:

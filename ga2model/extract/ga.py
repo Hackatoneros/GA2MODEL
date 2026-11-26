@@ -9,7 +9,14 @@ from ga2model.config import TAG_TYPE_CODES
 from ga2model.extract.bubbles import nozzle_bubbles
 from ga2model.extract.candidates import Candidate
 from ga2model.extract.context import DrawingContext
-from ga2model.extract.courses import bom_courses, bom_rings, chain_rings, course_candidates
+from ga2model.extract.courses import (
+    bom_courses,
+    bom_rings,
+    chain_rings,
+    course_candidates,
+    lying_rings,
+    side_rings,
+)
 from ga2model.extract.covers import cover_candidates
 from ga2model.extract.dims import dimension_candidates, leg_layout_candidates
 from ga2model.extract.frames import frame_candidates
@@ -17,13 +24,19 @@ from ga2model.extract.heads import head_thickness
 from ga2model.extract.layout import labelled_values, text_of
 from ga2model.extract.main_dims import main_dimensions
 from ga2model.extract.material import shell_material
-from ga2model.extract.nozzle_positions import nozzle_positions
+from ga2model.extract.nozzle_positions import nozzle_marks, nozzle_positions
 from ga2model.extract.sections import section_candidates, shell_sections
 from ga2model.extract.sides import side_candidates
-from ga2model.extract.tables import nozzle_table
+from ga2model.extract.tables import nozzle_table, resolve_garbled_marks
 from ga2model.extract.units import normalize
 from ga2model.extract.vesor import read_plan_views
-from ga2model.extract.vocab import EQUIPMENT_TYPES, HEAD_KINDS, SUPPORT_KINDS, keyword_match
+from ga2model.extract.vocab import (
+    EQUIPMENT_TYPES,
+    HEAD_KINDS,
+    SUPPORT_KINDS,
+    keyword_match,
+    keyword_matches,
+)
 from ga2model.ingest import Page, Token
 from ga2model.schema import HORIZONTAL_VESSEL, Source
 
@@ -68,12 +81,18 @@ SADDLES_HORIZONTAL_BONUS = 0.1
 ORIENTATION = {"horizontal_vessel": "horizontal", "vertical_vessel": "vertical"}
 
 
+OPTIONS = re.compile(r"\b(?:OTHERS|OTROS|ETC)\b")
+
+
 def _keyword_reading(
     context: DrawingContext, path: str, table: dict[str, tuple[str, ...]], run: list[Token]
 ) -> Candidate | None:
     text = normalize(text_of(run))
     key = keyword_match(text, table)
     if key is None:
+        return None
+    # `SUPPORTS (Saddles, skirt, legs, brackets, others)`: a list of options, not a statement.
+    if path == "support.kind" and (len(keyword_matches(text, table)) > 1 or OPTIONS.search(text)):
         return None
     source = context.source(run)
     if path == "equipment_type" and source.component == "nozzle":
@@ -165,7 +184,9 @@ def _keyword_candidates(page: Page) -> list[Candidate]:
 def read_page(page: Page) -> list[Candidate]:
     if not page.has_text:
         return []
-    schedule = nozzle_table(page) + nozzle_bubbles(page)
+    bubbles = nozzle_bubbles(page)
+    drawn = {mark for mark, _ in nozzle_marks(page)} | {c.path.split(".")[1] for c in bubbles}
+    schedule = resolve_garbled_marks(nozzle_table(page), drawn) + bubbles
     marks = {c.path.split(".")[1] for c in schedule}
     sizes = {
         c.path.split(".")[1]: float(c.value)
@@ -205,6 +226,8 @@ def read_pages(pages: list[Page]) -> list[Candidate]:
     found += head_thickness(pages, _best(found, "equipment_type") == HORIZONTAL_VESSEL)
     rings = [ring for page in pages if page.has_text for ring in bom_rings(page)]
     rings = rings or [ring for page in pages if page.has_text for ring in chain_rings(page)]
+    rings = rings or [ring for page in pages if page.has_text for ring in side_rings(page)]
+    rings = rings or [ring for page in pages if page.has_text for ring in lying_rings(page)]
     length, height = (
         _number(_best(found, "shell.tangent_length")),
         _number(_best(found, "support.height")),

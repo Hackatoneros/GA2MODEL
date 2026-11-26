@@ -21,12 +21,18 @@ class FieldSpec:
 FIELDS: tuple[FieldSpec, ...] = (
     FieldSpec("tag", ("EQUIPMENT TAG", "EQUIPMENT NO", "ITEM NO", "TAG NO", "TAG", "N° EQUIPO",
                       "NO EQUIPO", "EQUIPO"), "text"),
-    FieldSpec("design.pressure", ("DESIGN PRESSURE", "PRESION DE DISENO", "PRESION DISENO",
-                                  "P. DISENO"), "pressure"),
-    FieldSpec("design.temperature", ("DESIGN TEMPERATURE", "TEMPERATURA DE DISENO",
-                                     "TEMPERATURA DISENO", "T. DISENO"), "temperature"),
+    # `INTERNAL DESIGN ...` rows of the bilingual design data tables (the EXTERNAL row is the
+    # vacuum design, `FV`, and is not the design pressure).
+    FieldSpec("design.pressure", ("DESIGN PRESSURE", "INTERNAL DESIGN PRESSURE",
+                                  "PRESION DE DISENO", "PRESION DISENO", "P. DISENO"),
+              "pressure"),
+    FieldSpec("design.temperature", ("DESIGN TEMPERATURE", "INTERNAL DESIGN TEMPERATURE",
+                                     "TEMPERATURA DE DISENO", "TEMPERATURA DISENO",
+                                     "T. DISENO"), "temperature"),
+    # `SHELL | SA-516 Gr.60N | CUERPO` rows of a material specification table: the value must
+    # read as a material grade (layout.parse_field), so `SHELL : SYSTEM 4` is not one.
     FieldSpec("design.material", ("SHELL MATERIAL", "MATERIAL CARCASA", "MATERIAL ENVOLVENTE",
-                                  "MATERIAL DE LA ENVOLVENTE", "MATERIAL"), "text"),
+                                  "MATERIAL DE LA ENVOLVENTE", "MATERIAL", "SHELL"), "text"),
     FieldSpec("design.code", ("DESIGN CODE", "CODIGO DE DISENO", "CODIGO", "CODE"), "text"),
     FieldSpec("design.corrosion_allowance", ("CORROSION ALLOWANCE", "SOBRESPESOR DE CORROSION",
                                              "SOBREESPESOR CORROSION", "C.A."), "length"),
@@ -212,6 +218,11 @@ def keyword_match(text: str, table: dict[str, tuple[str, ...]]) -> str | None:
             if re.search(rf"(?<![A-Z0-9]){re.escape(word)}(?![A-Z0-9])", text):
                 return key
     return None
+
+
+def keyword_matches(text: str, table: dict[str, tuple[str, ...]]) -> set[str]:
+    """Every key of `table` with a keyword in `text`."""
+    return {key for key in table if keyword_match(text, {key: table[key]})}
 
 
 def clean_mark(text: str) -> str:

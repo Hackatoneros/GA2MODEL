@@ -7,9 +7,9 @@ body.score .chip {
   background: var(--surface); color: var(--text); border: 1px solid var(--border-strong);
 }
 body.score .chip:hover { border-color: var(--accent); color: var(--accent); background: var(--surface); }
-body.score .chip.active { border-color: var(--accent); color: var(--accent); background: var(--accent-tint); box-shadow: inset 0 -2px 0 var(--band); }
+body.score .chip.active { border-color: var(--accent); color: var(--accent); background: var(--accent-tint); }
 body.score .card {
-  background: var(--surface); border: 1px solid var(--border); border-top: var(--header-band) solid var(--band); border-radius: var(--radius-sm);
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm);
   padding: 14px 16px; margin-bottom: 14px;
 }
 body.score .card h2 { margin: 0 0 10px; font-size: var(--fs-xl); font-weight: var(--fw-regular); color: var(--text-strong); }
