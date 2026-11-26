@@ -52,8 +52,9 @@ outputs/      generated JSON / IFC / reports, NEVER committed
 
 ## Data
 The TR dataset is real engineering data (anonymised). It lives in `data/` on each laptop and is
-shared outside git. **Never commit it**, never upload it to public services, never paste it into
-issues or PRs. **Only exception:** the hand-read answer keys in `eval/answers/<TAG>/` (values
+shared outside git. **Never commit it** (git stays light). Using the documents and what we
+generate from them (IFC, JSON, renders) in web pages, the viewer, online services or the demo is
+allowed. **Only exception** to the git rule: the hand-read answer keys in `eval/answers/<TAG>/` (values
 transcribed from the TR documents, agreed by the team so everyone scores against the same
 answers). They are TR data too: the repo must stay private, or remove them from the history
 before making it public.
