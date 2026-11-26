@@ -156,6 +156,7 @@ const EXACT = {
   "read by the vision model": "leído por el modelo de visión",
   "calculated from other values": "calculado a partir de otros valores",
   "GA drawing": "Plano general",
+  "data sheet": "hoja de datos",
   "Data sheet": "Hoja de datos",
   "Vendor drawing": "Plano del proveedor",
   Structure: "Estructura",
