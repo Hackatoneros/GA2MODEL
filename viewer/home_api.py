@@ -117,7 +117,9 @@ def start_run(tag: str) -> dict:
 
 def _run_state(run: Run) -> dict:
     code = run.process.poll()
-    lines = run.log.read_text(encoding="utf-8", errors="replace").splitlines()
+    # The log goes away when someone clears the uploads folder: the run is still reported.
+    text = run.log.read_text(encoding="utf-8", errors="replace") if run.log.exists() else ""
+    lines = text.splitlines()
     state = "running" if code is None else "done" if code == 0 else "failed"
     return {
         "state": state,
