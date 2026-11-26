@@ -1584,13 +1584,16 @@ function deltaGroup(d, di, key, items) {
   const label = { added: "new", removed: "removed", modified: `${items.length} change${items.length === 1 ? "" : "s"}` }[kind];
   const firsts = items.filter(({ c }) => firstStated(c)).length;
   const disciplines = [...new Set(items.flatMap(({ c }) => c.disciplines))];
+  // One clear button per object: the 3D keeps only that object, as it was and as it is, and the
+  // list its values in both revisions. A click on the empty background brings every change back.
+  const compareAndRows = (mine) =>
+    `<button class="compare-revs" data-d="${di}" data-open="${escapeHtml(mine[0].c.path)}">Compare ${d.from_revision} and ${d.to_revision}</button>${mine.map((it) => deltaRow(d, di, it)).join("")}`;
   return `<details class="obj delta-obj" data-key="${escapeHtml(key)}"${openDeltaGroups.has(key) ? " open" : ""}>
     <summary><span class="swatch" style="background:${css(STATUS_VAR[kind])}"></span><span class="obj-name">${escapeHtml(sectionLabel(key))}</span>
       <span class="obj-count muted">${label}${firsts && kind === "modified" ? ` · ${firsts} first stated` : ""}</span></summary>
     <div class="delta-body">
-      ${subgroups(`delta ${di}`, items, (it) => it.c.path, (mine) => mine.map((it) => deltaRow(d, di, it)).join(""), (mine) => `${mine.length} change${mine.length === 1 ? "" : "s"}`)}
-      <div class="delta-foot">${disciplines.length ? `<span class="muted">Affects:</span> ${disciplines.map((x) => `<span class="chip">${escapeHtml(x)}</span>`).join("")}` : ""}
-        <button class="secondary" data-d="${di}" data-open="${escapeHtml(key)}">Compare ${d.from_revision} and ${d.to_revision}</button></div>
+      ${subgroups(`delta ${di}`, items, (it) => it.c.path, compareAndRows, (mine) => `${mine.length} change${mine.length === 1 ? "" : "s"}`)}
+      <div class="delta-foot">${disciplines.length ? `<span class="muted">Affects:</span> ${disciplines.map((x) => `<span class="chip">${escapeHtml(x)}</span>`).join("")}` : ""}</div>
     </div></details>`;
 }
 // What the change view (changes.js) reads from here; it isolates the object in 3D and shows
@@ -1598,6 +1601,8 @@ function deltaGroup(d, di, key, items) {
 const changeContext = () => ({
   state, api, valuesOf, objectKey, objectLabel, sectionKey, sectionLabel, fmt, escapeHtml, partKey, fieldLabel, plainValue, valueName,
   evidenceUrl, sourceText, noPartReason,
+  // The changed objects in the order of the list: by section, then by name.
+  objectRank: (key) => sectionRank(sectionOfKey(key)),
   scene, camera, controls, model, ghosts, canvas,
   container: $("tab-delta"),
   onClose: renderDelta,

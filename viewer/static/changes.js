@@ -11,6 +11,7 @@ const CONTEXT_OPACITY = 0.07; // the rest of the equipment, only to tell where t
 const ZOOM_SIZES = 3; // camera distance, in diagonals of the object's box
 const MIN_DISTANCE_MM = 2500; // small nozzles: keep some of the shell around them in view
 const FLY_MS = 400;
+const CLICK_SLOP_PX = 5; // turning the view ends in a click too: only a press and release in place counts
 
 let view = null; // { ctx, delta, keys, index, before, after }
 // The isolated scene while the view is open, and what to put back when it closes.
@@ -61,7 +62,20 @@ function enterStage(ctx) {
   const group = new THREE.Group();
   scene.add(group);
   // The canvas click of app.js would pick the hidden parts: swallow clicks while the view is open.
-  const blockClick = (event) => event.stopImmediatePropagation();
+  // A click (not a drag) on the empty background goes back to every change, as it closes things in
+  // the other tabs; one on the object itself keeps the view.
+  let pressed = null;
+  const press = (event) => (pressed = { x: event.clientX, y: event.clientY });
+  const blockClick = (event) => {
+    event.stopImmediatePropagation();
+    if (!view || (pressed && Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y) > CLICK_SLOP_PX)) return;
+    const rect = canvas.getBoundingClientRect();
+    const pointer = new THREE.Vector2(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(pointer, camera);
+    if (!ray.intersectObjects(stage.parts ?? []).length) close();
+  };
+  canvas.addEventListener("pointerdown", press, { capture: true });
   canvas.addEventListener("click", blockClick, { capture: true });
   // A redraw of the Delta tab (new revision, a review decision) drops the view: put the scene back.
   const observer = new MutationObserver(() => {
@@ -73,6 +87,7 @@ function enterStage(ctx) {
   observer.observe(ctx.container, { childList: true });
   stage = {
     group,
+    press,
     blockClick,
     observer,
     saved: {
@@ -114,6 +129,7 @@ function leaveStage(ctx) {
   clearStage();
   scene.remove(stage.group);
   canvas.removeEventListener("click", stage.blockClick, { capture: true });
+  canvas.removeEventListener("pointerdown", stage.press, { capture: true });
   stage.observer.disconnect();
   const { saved } = stage;
   camera.position.copy(saved.position);
@@ -254,7 +270,7 @@ function render() {
       <span class="muted">${changes.length} change${changes.length === 1 ? "" : "s"}</span></div>
     <table><tr><th>Value</th><th>${e(delta.from_revision)}</th><th>${e(delta.to_revision)}</th><th>Change</th></tr>${rows}</table>
     <div class="cv-evidence"></div>
-    <p class="muted cv-hint">Click a row to see where each revision read it · ◀ ▶ or the arrow keys move between changed objects · Esc goes back to the list</p>
+    <p class="muted cv-hint">Click a row to see where each revision read it · ◀ ▶ or the arrow keys move between changed objects · Esc or a click on the empty background goes back to all the changes</p>
   </div>`;
   ctx.container.querySelectorAll("[data-go]").forEach((btn) =>
     btn.addEventListener("click", () => (btn.dataset.go === "back" ? close() : go(Number(btn.dataset.go)))),
@@ -267,6 +283,7 @@ function render() {
   const first = objectData.find((row) => changeAt(row.path)) ?? objectData[0];
   if (first) showRowEvidence(ctx, first);
   const parts = showObject(ctx, key, kind);
+  stage.parts = parts;
   fly(ctx, parts.length ? parts : stage.group.children); // no 3D part: frame the whole equipment
 }
 

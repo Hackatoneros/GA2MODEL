@@ -265,8 +265,8 @@ const EXACT = {
   removed: "eliminado",
   changed: "cambiado",
   Change: "Cambio",
-  "Click a row to see where each revision read it · ◀ ▶ or the arrow keys move between changed objects · Esc goes back to the list":
-    "Pulsa una fila para ver dónde lo leyó cada revisión · ◀ ▶ o las flechas pasan de un objeto cambiado a otro · Esc vuelve a la lista",
+  "Click a row to see where each revision read it · ◀ ▶ or the arrow keys move between changed objects · Esc or a click on the empty background goes back to all the changes":
+    "Pulsa una fila para ver dónde lo leyó cada revisión · ◀ ▶ o las flechas pasan de un objeto cambiado a otro · Esc o un clic en el fondo vacío vuelve a todos los cambios",
   "not in this revision": "no está en esta revisión",
   "unchanged (faded)": "sin cambios (atenuado)",
   // legends
