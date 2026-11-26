@@ -167,6 +167,8 @@ class Package(BaseModel):
     datum_x: Value = Field(default_factory=Value)
     driver_end: Value = Field(default_factory=Value)  # start | end of the base along X
     process_outlet: Value = Field(default_factory=Value)  # up | down: process flanges' side
+    # Foundation block longer than the base: the driver stands off the base frame, on it.
+    foundation_length: Value = Field(default_factory=Value)
 
 
 class DesignData(BaseModel):
