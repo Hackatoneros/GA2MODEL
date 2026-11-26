@@ -29,6 +29,8 @@ from pydantic import BaseModel, Field
 
 SCHEMA_VERSION = "0.1"
 HORIZONTAL_VESSEL = "horizontal_vessel"
+# Machine packages (pump, compressor + driver on a baseplate): no shell, heads or tangent lines.
+MECHANICAL_TYPES = ("pump", "compressor")
 
 Method = Literal["pdf_text", "ocr", "vector", "excel", "model", "derived", "default", "human"]
 ReviewState = Literal["draft", "approved", "corrected"]
@@ -102,12 +104,29 @@ class Nozzle(BaseModel):
     orientation: Value = Field(default_factory=Value)
     projection: Value = Field(default_factory=Value)
     offset: Value = Field(default_factory=Value)  # head nozzles: radial distance from the axis
+    # Flange specification from the nozzle schedule; dimensions come from the standards.
+    flange_type: Value = Field(default_factory=Value)  # WN, LWN, SO, SW, LJ, BL, IRN, THREADED
+    schedule: Value = Field(default_factory=Value)  # SCH80, STD, XS...
+    wall_thickness: Value = Field(default_factory=Value)  # mm, when the table gives it instead
+    standard: Value = Field(default_factory=Value)  # ASME B16.5, ASME B16.47A, EN 1092-1...
+    cover: Value = Field(default_factory=Value)  # blind_flange when a remark says so
 
 
 class Support(BaseModel):
     kind: Value = Field(default_factory=Value)
     height: Value = Field(default_factory=Value)
     spacing: Value = Field(default_factory=Value)  # saddles: centre-to-centre distance
+
+
+class Package(BaseModel):
+    """Envelope of a machine package (pump or compressor with its driver on a baseplate or base
+    frame): `length` along the shaft, `width` across it, `height` overall from the bottom of the
+    base, `base_height` of the baseplate or base frame itself."""
+
+    length: Value = Field(default_factory=Value)
+    width: Value = Field(default_factory=Value)
+    height: Value = Field(default_factory=Value)
+    base_height: Value = Field(default_factory=Value)
 
 
 class DesignData(BaseModel):
@@ -149,6 +168,7 @@ class Equipment(BaseModel):
     heads: list[Head] = Field(default_factory=list)
     nozzles: list[Nozzle] = Field(default_factory=list)
     support: Support = Field(default_factory=Support)
+    package: Package = Field(default_factory=Package)  # machine packages only
     design: DesignData = Field(default_factory=DesignData)
     weights: Weights = Field(default_factory=Weights)
     findings: list[Finding] = Field(default_factory=list)
@@ -158,6 +178,10 @@ class Equipment(BaseModel):
     @property
     def horizontal(self) -> bool:
         return self.equipment_type.value == HORIZONTAL_VESSEL
+
+    @property
+    def mechanical(self) -> bool:
+        return self.equipment_type.value in MECHANICAL_TYPES
 
 
 class Change(BaseModel):

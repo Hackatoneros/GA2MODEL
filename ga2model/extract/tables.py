@@ -14,6 +14,14 @@ from dataclasses import dataclass, field, replace
 
 from ga2model.extract.candidates import Candidate
 from ga2model.extract.context import TABLE_TITLES, DrawingContext
+from ga2model.extract.flanges import (
+    facing_in_type,
+    parse_cover,
+    parse_flange_standard,
+    parse_flange_type,
+    parse_schedule,
+    parse_wall,
+)
 from ga2model.extract.layout import phrases, rows, text_of
 from ga2model.extract.units import (
     normalize,
@@ -25,7 +33,8 @@ from ga2model.extract.units import (
     parse_rating,
 )
 from ga2model.extract.vocab import MIN_HEADER_COLUMNS, column_for, marks_of
-from ga2model.ingest import Page, Token, union_bbox
+from ga2model.ingest import Page, Segment, Token, union_bbox
+from ga2model.ingest.pages import AXIS_TOL
 from ga2model.schema import Source
 
 OTHER = "other"  # a header column we do not read
@@ -36,6 +45,9 @@ TABLE_MARGIN = 2.0  # header spacings the table may extend beyond its outer name
 ROW_GAP_LIMIT = 4.0  # stop when the next mark row is further than this many row heights
 MIN_RULING_PT = 8.0  # shorter vertical lines are hatching or text, not column rulings
 SAME_RULING_PT = 2.0  # double-drawn rulings closer than this are one
+MATERIAL_SPEC = re.compile(r"SA-?\d{2,4}[A-Z]?")  # an ASME material grade, shaped like a mark
+RULE_SEARCH_HEIGHTS = 2.5  # row rules of a mark cell lie within this many text heights of it
+MIN_TABLE_COLUMNS = 4  # a row rule spans at least this many mark-column widths
 SUB_HEADING_WORDS = 5
 SECTION_HEADING = re.compile(r"SKIRT (?:VENTS?|OPENINGS?)|ACCESSORIES|NOTES?")
 
@@ -53,10 +65,19 @@ class Column:
         return min(abs(x - self.x0), abs(x - self.x1))
 
 
+# A cell whose value does not fit its column's header is read by its shape: `RF` under `TYPE` is
+# a facing, `16,6` under `SCHEDULE / THICKNESS` a wall thickness.
+QUALIFYING_COLUMNS = {"standard", "remarks"}
+SHAPE_FALLBACK = {"flange_type": "facing", "schedule": "wall_thickness", "standard": "flange_type"}
 CELL_PARSERS = {
     "size": (parse_nominal_size, "DN", "size_dn"),
     "rating": (parse_rating, None, "rating"),
     "facing": (parse_facing, None, "facing"),
+    "flange_type": (parse_flange_type, None, "flange_type"),
+    "schedule": (parse_schedule, None, "schedule"),
+    "wall_thickness": (parse_wall, "mm", "wall_thickness"),
+    "standard": (parse_flange_standard, None, "standard"),
+    "remarks": (parse_cover, None, "cover"),
     "service": (lambda t: t.strip() or None, None, "service"),
     "elevation": (lambda t: parse_length(t, elevation=True), "mm", "elevation"),
     "elevation_local": (parse_length, "mm", "elevation"),
@@ -83,6 +104,66 @@ def _table_span(anchor: list[Token]) -> tuple[float, float]:
     return xs[0] - TABLE_MARGIN * spacing, xs[-1] + TABLE_MARGIN * spacing
 
 
+def _ruled_span(
+    page: Page, body: list[list[Token]], columns: list[Column], span: tuple[float, float]
+) -> tuple[float, float]:
+    """A ruled table ends at its own borders. Tables drawn side by side share header baselines,
+    so the span guessed from the header words can reach into the neighbours (a materials list on
+    the left, a loads table on the right) and push their words in front of the marks. The row
+    rules through the first data row's mark cell give the table's real width."""
+    for column in (c for c in columns if c.name == "mark"):
+        mark = next(
+            (
+                t
+                for row in body[:3]
+                for t in row
+                if column.x0 <= t.cx < column.x1 and _first_mark([t])
+            ),
+            None,
+        )
+        if mark is None:
+            continue
+        near = [
+            s
+            for s in page.segments
+            if s.horizontal and abs(s.y0 - mark.cy) < RULE_SEARCH_HEIGHTS * mark.height
+        ]
+        # The narrowest rule that is still a table row: a neighbouring table drawn against this
+        # one can continue some of its rules, and a lone cell border is not the table's width.
+        least = MIN_TABLE_COLUMNS * (column.x1 - column.x0)
+        runs = [_rule_run(near, s, mark.cx) for s in near if _covers(s, mark.cx)]
+        runs = [r for r in runs if r[1] - r[0] >= least]
+        if not runs:
+            return span
+        left, right = min(runs, key=lambda r: r[1] - r[0])
+        return max(span[0], left - SAME_RULING_PT), min(span[1], right + SAME_RULING_PT)
+    return span
+
+
+def _covers(segment: Segment, x: float) -> bool:
+    return min(segment.x0, segment.x1) <= x <= max(segment.x0, segment.x1)
+
+
+def _rule_run(segments: list[Segment], start: Segment, x: float) -> tuple[float, float]:
+    """Extent of the rule through `x`: collinear pieces touching end to end are one rule (some
+    exports draw a table's row rules one cell at a time)."""
+    same_line = sorted(
+        (min(s.x0, s.x1), max(s.x0, s.x1)) for s in segments if abs(s.y0 - start.y0) < AXIS_TOL
+    )
+    left = right = x
+    grown = True
+    while grown:
+        grown = False
+        for x0, x1 in same_line:
+            if (
+                x0 <= right + SAME_RULING_PT
+                and x1 >= left - SAME_RULING_PT
+                and (x0 < left or x1 > right)
+            ):
+                left, right, grown = min(left, x0), max(right, x1), True
+    return left, right
+
+
 def _inside(row: list[Token], span: tuple[float, float]) -> list[Token]:
     return [t for t in row if span[0] <= t.cx <= span[1]]
 
@@ -93,9 +174,31 @@ def _first_mark(row: list[Token]) -> tuple[list[str], Token] | None:
         text = re.sub(r"\((?:DELETED|HOLD)\)$", "", text)
         if token.method == "ocr" and re.fullmatch(r"[A-Z]{1,2}[IL]", text):
             text = text[:-1] + "1"
+        if MATERIAL_SPEC.fullmatch(text):
+            continue  # `SA-516` of a materials list under the schedule is not a nozzle mark
         marks = marks_of(text)
         if marks:
             return marks, token
+    return None
+
+
+def _numbered_under(row: list[Token], mark_headers: list[Token]) -> bool:
+    """A position number right under the mark header: the first data row of a numbered table."""
+    for header in mark_headers:
+        reach = max(header.bbox[2] - header.bbox[0], header.height)
+        token = next((t for t in row if abs(t.cx - header.cx) <= reach), None)
+        if token and re.fullmatch(r"\d{1,4}[A-Z]?", normalize(token.text)):
+            return True
+    return False
+
+
+def _numeric_mark(row: list[Token], columns: list[Column]) -> tuple[list[str], Token] | None:
+    """A position number (`781`) names a connection when it stands in the table's mark column:
+    machine packages number their connections instead of lettering them."""
+    for column in (c for c in columns if c.name == "mark"):
+        token = next((t for t in row if column.x0 <= t.cx < column.x1), None)
+        if token and re.fullmatch(r"\d{1,4}[A-Z]?", normalize(token.text)):
+            return [normalize(token.text)], token
     return None
 
 
@@ -116,9 +219,10 @@ def _header_band(
         band += _inside(row, span)
         top_y = row[0].cy
     end = at + 1
+    mark_headers = [t for name, t in _known(page_rows[at]) if name == "mark"]
     while end < len(page_rows) and end - at <= MAX_HEADER_ROWS_BELOW:
         row = _inside(page_rows[end], span)
-        if row and _first_mark(row):
+        if row and (_first_mark(row) or _numbered_under(row, mark_headers)):
             break
         if not _schedule_caption(row):
             band += row
@@ -141,7 +245,10 @@ def _column_name(tokens: list[Token]) -> str:
     values = [n for n in names if n != "mark"]
     if "LOCAL" in normalize(text_of(ordered)):
         return "elevation_local"
-    return values[0] if values else (names[0] if names else OTHER)
+    # `FLANGE RATING` is a rating column: words that only qualify (flange, remarks) give way to
+    # a column that names a value.
+    specific = [n for n in values if n not in QUALIFYING_COLUMNS]
+    return (specific or values or names or [OTHER])[0]
 
 
 def _rulings(page: Page, span: tuple[float, float], y: float) -> list[float]:
@@ -302,6 +409,9 @@ def _row_candidates(
         value = (
             values[0] if field_name == "elevation" and "MM" in header and values else parser(raw)
         )
+        if value is None and column in SHAPE_FALLBACK:
+            parser, unit, field_name = CELL_PARSERS[SHAPE_FALLBACK[column]]
+            value = parser(raw)
         if value is None:
             continue
         source = Source(
@@ -322,7 +432,7 @@ def _row_candidates(
         if field_name == "projection":
             source.reference = (
                 "shell_face"
-                if "SHELL" in header
+                if "SHELL" in header or "LENGTH" in header or "LONGITUD" in header
                 else "axis"
                 if re.search(r"CENTER|CENTRE|AXIS|EJE", header)
                 else None
@@ -337,6 +447,12 @@ def _row_candidates(
                 -0.25 if state == "hold" else 0.0,
             )
         )
+        # A combined cell (`WN RF`, `ANSI B16.5 RF`) also gives the facing when the row has no
+        # facing column.
+        if column in ("flange_type", "standard") and "facing" not in cells:
+            facing = facing_in_type(raw) or parse_facing(raw)
+            if facing:
+                found.append(Candidate(f"nozzles.{mark}.facing", facing, None, source, "table"))
     return found
 
 
@@ -354,6 +470,9 @@ def _table_body(
     page: Page, body: list[list[Token]], columns: list[Column], span, ruled: bool
 ) -> list[Candidate]:
     row_height = max(t.height for c in columns for t in c.tokens)
+    # Position numbers count as marks only in a numbered table: next to lettered marks a bare
+    # number is a revision triangle or a note call-out.
+    numbered = not any(_first_mark(_inside(r, span)[:2]) for r in body)
     last_y = None
     found: list[Candidate] = []
     pending: tuple[list[str], Token, list[Token]] | None = None
@@ -373,7 +492,8 @@ def _table_body(
             continue
         if table_y is not None and row[0].cy - table_y > ROW_GAP_LIMIT * row_height:
             break
-        first = _first_mark(row[:2])  # the mark leads its row; later marks are descriptions
+        # The mark leads its row; later marks are descriptions.
+        first = _first_mark(row[:2]) or (numbered and _numeric_mark(row[:2], columns)) or None
         if first is None:
             if pending and last_y is not None and row[0].cy - last_y < HEADER_ROW_GAP * row_height:
                 pending[2].extend(row)
@@ -477,7 +597,9 @@ def _read_schedule(page: Page, explicit: bool) -> list[Candidate]:
         if not body:
             i = end
             continue
-        body = _cell_rows(page, body, columns) if ruled else body
+        if ruled:
+            span = _ruled_span(page, body, columns, span)
+            body = _cell_rows(page, body, columns)
         found += _table_body(page, body, columns, span, ruled)
         i = end
     return found

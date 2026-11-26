@@ -12,6 +12,7 @@ from the `0°` / `90°` (or `N`) labels; otherwise 0° is up and angles grow clo
 from __future__ import annotations
 
 import math
+import re
 
 from ga2model.extract.candidates import Candidate
 from ga2model.extract.units import normalize
@@ -33,6 +34,16 @@ BUBBLE_PENALTY = -0.25  # named by direction only, not by a leader to the stub
 SAME_DIRECTION_DEG = 1.0  # stub lines this close in direction draw the same nozzle
 DIRECTION_SPREAD_DEG = 8.0  # how fast a direction loses weight as it turns away from a bubble
 GA_ANGLE_ROUNDING_DEG = 0.25
+WRITTEN_SNAP_DEG = 6.0  # a written angle this close to the measured one names it
+WRITTEN_PLACE_DEG = 12.0  # and it must stand in that direction from the centre
+WRITTEN_RING = (0.8, 2.5)  # within these radii of the view centre
+WRITTEN_ANGLE_BONUS = 0.05
+# Plan views whose vessel circle is not a drawn curve: labels give the centre, drawing the radius.
+MIN_CROSS_PT = 40.0  # 0° and 180° labels at least this far apart
+CROSS_TOL = 0.15  # 90° / 270° label distance from the centre, as a share of the 0-180 span
+RING_SEARCH = (0.2, 0.95)  # the vessel ring lies within these shares of the label distance
+RING_BAND_SHARE = 0.3  # the ring's outer edge: where the drawing density falls below this share
+MIN_RING_POINTS = 40  # segment ends needed to call a ring the vessel outline
 
 
 def _bearing(circle: Circle, x: float, y: float) -> float:
@@ -174,6 +185,94 @@ def read_vesor(pages: list[Page]) -> list[Candidate]:
     return [c for page in pages for c in read_page(page)]
 
 
+def _written_angle(
+    page: Page, circle: Circle, stubs, bearing: float, measured: float, zero: float, sense: int
+) -> float | None:
+    """An angle the drawing writes beside a stub (`45°`): it states what the stub shows, so it wins
+    over the measured direction when both agree within a few degrees. The view's own axis labels
+    (`0°`, `90°`...) are not nozzle angles, a written angle belongs only to the stub it stands
+    along, and fractional values (`11,25°`, `5,625°`) are angular dimensions between two stubs,
+    not orientations, which drawings write in whole degrees."""
+    best = None
+    for token in page.tokens:
+        text = normalize(token.text)
+        match = re.fullmatch(r"(\d{1,3})°", text)
+        if not match or text in ANGLE_LABELS:
+            continue
+        distance = _distance(circle, token.cx, token.cy) / circle.r
+        if not WRITTEN_RING[0] <= distance <= WRITTEN_RING[1]:
+            continue
+        direction = _bearing(circle, token.cx, token.cy)
+        nearest = min(stubs, key=lambda stub: _angle_gap(stub[0], direction))[0]
+        if _angle_gap(nearest, bearing) > SAME_DIRECTION_DEG:
+            continue
+        value = float(match.group(1)) % 360
+        where = ((direction - zero) * sense) % 360
+        gap = _angle_gap(value, measured)
+        if gap > WRITTEN_SNAP_DEG or _angle_gap(where, measured) > WRITTEN_PLACE_DEG:
+            continue
+        if best is None or gap < best[0]:
+            best = (gap, value)
+    return best[1] if best else None
+
+
+def _label_crosses(page: Page) -> list[tuple[float, float, float]]:
+    """(centre x, centre y, label distance) of views whose axis labels form a cross: `0°` facing
+    `180°`, and a `90°` or `270°` label square to that axis at the same distance. Labels of
+    different views on one sheet do not line up that way."""
+    labels: dict[str, list[Token]] = {}
+    for token in page.tokens:
+        text = normalize(token.text)
+        if text in ANGLE_LABELS:
+            labels.setdefault(text, []).append(token)
+
+    def near(key: str, x: float, y: float, tol: float) -> bool:
+        return any(math.hypot(t.cx - x, t.cy - y) < tol for t in labels.get(key, []))
+
+    crosses = []
+    for zero in labels.get("0°", []):
+        for half in labels.get("180°", []):
+            span = math.hypot(half.cx - zero.cx, half.cy - zero.cy)
+            if span < MIN_CROSS_PT:
+                continue
+            cx, cy = (zero.cx + half.cx) / 2, (zero.cy + half.cy) / 2
+            nx, ny = -(half.cy - zero.cy) / span, (half.cx - zero.cx) / span  # square to 0-180
+            a = (cx + nx * span / 2, cy + ny * span / 2)
+            b = (cx - nx * span / 2, cy - ny * span / 2)
+            tol = CROSS_TOL * span
+            if any(near(key, *side, tol) for key in ("90°", "270°") for side in (a, b)):
+                crosses.append((cx, cy, span / 2))
+    return crosses
+
+
+def _ring_radius(page: Page, cx: float, cy: float, reach: float) -> float | None:
+    """Outer radius of the densest ring of drawing around a view centre: the vessel outline,
+    however it is drawn (one curve, arcs cut by nozzles, or thousands of short pieces)."""
+    counts: dict[int, int] = {}
+    for seg in page.segments:
+        for x, y in ((seg.x0, seg.y0), (seg.x1, seg.y1)):
+            r = math.hypot(x - cx, y - cy)
+            if RING_SEARCH[0] * reach <= r <= RING_SEARCH[1] * reach:
+                counts[round(r)] = counts.get(round(r), 0) + 1
+    if not counts:
+        return None
+    peak = max(counts, key=lambda r: sum(counts.get(r + d, 0) for d in (-1, 0, 1)))
+    floor = RING_BAND_SHARE * counts[peak]
+    outer = peak
+    while counts.get(outer + 1, 0) >= floor:
+        outer += 1
+    return float(outer) if counts[peak] >= MIN_RING_POINTS else None
+
+
+def _labelled_circles(page: Page) -> list[Circle]:
+    circles = []
+    for cx, cy, reach in _label_crosses(page):
+        radius = _ring_radius(page, cx, cy, reach)
+        if radius:
+            circles.append(Circle(cx, cy, radius))
+    return circles
+
+
 def read_plan_views(page: Page, allowed_marks: set[str] | None = None) -> list[Candidate]:
     """Read each labelled plan/section on a GA independently."""
     from ga2model.extract.nozzle_positions import nozzle_marks
@@ -191,6 +290,9 @@ def read_plan_views(page: Page, allowed_marks: set[str] | None = None) -> list[C
             and LABEL_RING[0] <= _distance(circle, t.cx, t.cy) / circle.r <= LABEL_RING[1]
         }
         if len(labels) >= 3:
+            circles.append(circle)
+    for circle in _labelled_circles(page):
+        if not any(math.hypot(circle.cx - c.cx, circle.cy - c.cy) < c.r for c in circles):
             circles.append(circle)
     views = [(circle, _stubs(circle, page.segments)) for circle in circles]
     found = []
@@ -211,7 +313,10 @@ def read_plan_views(page: Page, allowed_marks: set[str] | None = None) -> list[C
         zero, sense = _frame(circle, page.tokens)
         angle = round(((bearing - zero) * sense) % 360, 1) % 360
         raw_angle = angle
-        if _angle_gap(angle, round(angle)) <= GA_ANGLE_ROUNDING_DEG:
+        written = _written_angle(page, circle, stubs, bearing, angle, zero, sense)
+        if written is not None:
+            angle, bonus = written, bonus + WRITTEN_ANGLE_BONUS
+        elif _angle_gap(angle, round(angle)) <= GA_ANGLE_ROUNDING_DEG:
             angle = round(angle) % 360
             if angle != raw_angle:
                 bonus -= 0.1
