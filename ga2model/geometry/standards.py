@@ -196,12 +196,26 @@ def class_of(rating: str | None) -> tuple[int, list[str]]:
     return DEFAULT_CLASS, [f"{note}: drawn as class {DEFAULT_CLASS}"]
 
 
+def _pipe_od(nps: float) -> float:
+    return PIPE_OD[min(PIPE_OD, key=lambda n: abs(n - nps))]
+
+
+def _beyond(nps: float, size: float, series: str, pressure_class: int, notes: list[str]) -> float:
+    """Scale for a size past the largest one tabulated: the flange grows with its pipe, from
+    the largest size (never a 36" flange on a 48" pipe). 1.0 inside the table."""
+    if nps <= size:
+        return 1.0
+    notes.append(f'{nps:g}" class {pressure_class} scaled from B16.47{series} {size:g}"')
+    return _pipe_od(nps) / _pipe_od(size)
+
+
 def _series_b(nps: float, pressure_class: int, face_height: float, notes: list[str]) -> Flange:
     table = B16_47B.get(pressure_class) or B16_47B[max(B16_47B)]
     size = min(table, key=lambda n: abs(n - nps))
-    if size != nps or pressure_class not in B16_47B:
+    scale = _beyond(nps, size, "B", pressure_class, notes)
+    if scale == 1.0 and (size != nps or pressure_class not in B16_47B):
         notes.append(f'{nps:g}" class {pressure_class} drawn from B16.47B {size:g}"')
-    od, thickness, hub_y, hub_x, face = table[size]
+    od, thickness, hub_y, hub_x, face = (v * scale for v in table[size])
     return Flange(od, thickness, hub_y - thickness, hub_x, face, face_height, tuple(notes))
 
 
@@ -211,14 +225,15 @@ def flange(dn: float, rating: str | None, standard: str | None = None) -> Flange
     nps = nps_of(dn)
     pressure_class, notes = class_of(rating)
     face_height = RAISED_FACE_HEIGHT.get(pressure_class, HIGH_CLASS_FACE_HEIGHT)
-    pipe_od = PIPE_OD[min(PIPE_OD, key=lambda n: abs(n - nps))]
+    pipe_od = _pipe_od(nps)
     if nps > max(B16_5[pressure_class]):
         if standard == SERIES_B:
             return _series_b(nps, pressure_class, face_height, notes)
         table = B16_47A.get(pressure_class) or B16_47A[max(B16_47A)]
         size = min(table, key=lambda n: abs(n - nps))
-        od, thickness, hub_y = table[size]
-        if size != nps or pressure_class not in B16_47A:
+        scale = _beyond(nps, size, "A", pressure_class, notes)
+        od, thickness, hub_y = (v * scale for v in table[size])
+        if scale == 1.0 and (size != nps or pressure_class not in B16_47A):
             notes.append(f'{nps:g}" class {pressure_class} drawn from B16.47A {size:g}"')
         return Flange(
             od, thickness, hub_y - thickness, pipe_od * LARGE_HUB_RATIO,
