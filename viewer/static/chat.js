@@ -58,13 +58,23 @@ async function post(path, body) {
   return response.json();
 }
 
+// Confirming republishes the JSON, the IFC and the delta (a few seconds): one request only.
 async function confirmChanges() {
-  if (!chat.session) return;
-  const state = await post(`${where()}/chat/${chat.session}/confirm`);
-  say("agent", [state.reply, ...(state.result || [])].join("\n"));
-  chat.session = null;
-  showState({ status: "confirmed", pending: [] });
-  window.dispatchEvent(new CustomEvent("ga2model:reload"));
+  if (!chat.session || chat.busy) return;
+  chat.busy = true;
+  $("chatConfirm").disabled = $("chatDiscard").disabled = $("chatSend").disabled = true;
+  say("agent pending", "Guardando…");
+  try {
+    const state = await post(`${where()}/chat/${chat.session}/confirm`);
+    say("agent", [state.reply, ...(state.result || [])].join("\n"));
+    chat.session = null;
+    showState({ status: "confirmed", pending: [] });
+    window.dispatchEvent(new CustomEvent("ga2model:reload"));
+  } finally {
+    $("chatLog").querySelector(".chat-msg.pending")?.remove();
+    chat.busy = false;
+    $("chatSend").disabled = false;
+  }
 }
 
 async function send(text) {
