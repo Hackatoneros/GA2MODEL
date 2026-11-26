@@ -1,5 +1,7 @@
 // Start screen: one tile per equipment already read, a tile to load a new one, and the sheet where
 // the documents are dropped. Opening a tile goes to the viewer as it is (/#tag=<TAG>&rev=<latest>).
+import { keptPicture, picture } from "/static/home-thumbs.js";
+
 const LANG_KEY = "ga2model.lang"; // the same switch as the viewer (i18n.js)
 const lang = localStorage.getItem(LANG_KEY) === "es" ? "es" : "en";
 const ES = {
@@ -10,35 +12,43 @@ const ES = {
   signed: "firmados",
   "values to check": "valores por revisar",
   "New equipment": "Nuevo equipo",
-  "Drop its drawing and data sheet": "Suelta su plano y su hoja de datos",
+  "Drop a folder, a zip or its documents": "Suelta una carpeta, un zip o sus documentos",
   "to check": "por revisar",
   Signed: "Firmado",
   "Reading the documents…": "Leyendo los documentos…",
+  "Waiting for its turn…": "Esperando su turno…",
   "Could not read it": "No se pudo leer",
   "Add revision": "Añadir revisión",
   "Drop the next revision of the drawing": "Suelta la siguiente revisión del plano",
   "No equipment matches": "Ningún equipo coincide con",
   "Add a revision to": "Añadir una revisión a",
-  "Drop the documents here, or click to choose them": "Suelta aquí los documentos, o haz clic para elegirlos",
-  "The drawing (GA) and, if there is one, the data sheet (HDM). Names like GAD_BF-C-0003_rev1.pdf are recognised on their own.":
-    "El plano (GA) y, si la hay, la hoja de datos (HDM). Los nombres como GAD_BF-C-0003_rev1.pdf se reconocen solos.",
+  "Drop a folder, a zip or the documents here": "Suelta aquí una carpeta, un zip o los documentos",
+  "Just as you received them: we look inside for the drawings (GA), the data sheets (HDM) and their revisions.":
+    "Tal como te llegaron: buscamos dentro los planos (GA), las hojas de datos (HDM) y sus revisiones.",
+  "Choose files or a zip": "Elegir archivos o un zip",
+  "Choose a folder": "Elegir una carpeta",
+  "Looking inside…": "Mirando dentro…",
   Cancel: "Cancelar",
   "Read the documents": "Leer los documentos",
-  "Sending…": "Enviando…",
+  Sending: "Enviando",
   Drawing: "Plano",
   "Data sheet": "Hoja de datos",
   "Vendor drawing": "Plano del fabricante",
   Structure: "Estructura",
-  "Tell us what this file is:": "Dinos qué es este archivo:",
+  "To identify": "Por identificar",
+  "We could not tell what these are from their names. Check our guess:": "No sabemos qué son por su nombre. Comprueba lo que suponemos:",
   "Drawing (GA)": "Plano (GA)",
   "Data sheet (HDM)": "Hoja de datos (HDM)",
   "Vendor drawing (VESOR)": "Plano del fabricante (VESOR)",
+  new: "nuevo",
+  "already here": "ya está aquí",
   "is for another equipment": "es de otro equipo",
-  "not a document the program reads": "no es un documento que el programa lea",
+  "other files left out (not drawings or data sheets)": "archivos más que no se usan (no son planos ni hojas de datos)",
+  "could not be opened": "no se pudo abrir",
   "Write the TAG of every file (letters, digits, dots and dashes).": "Escribe el TAG de cada archivo (letras, números, puntos y guiones).",
-  "A drawing (GA) is needed: the data sheet alone is not enough.": "Hace falta un plano (GA): la hoja de datos sola no basta.",
+  "has no drawing (GA): the data sheet alone is not enough.": "no tiene plano (GA): la hoja de datos sola no basta.",
   "Reading takes from a few seconds to a few minutes.": "La lectura tarda de unos segundos a unos minutos.",
-  "equipment found: each one gets its own tile.": "equipos encontrados: cada uno tendrá su ficha.",
+  "equipment found. They are read one after the other.": "equipos encontrados. Se leen uno detrás de otro.",
   Column: "Columna",
   "Vertical vessel": "Recipiente vertical",
   "Horizontal vessel": "Recipiente horizontal",
@@ -66,6 +76,7 @@ const MECHANICAL_GA_NAME = /^(.+?-GA\d+)-(rev\s*\d+)$/i;
 const TAG_NAME = /^[A-Za-z0-9][A-Za-z0-9.\-]{0,63}$/;
 const DOC_SUFFIXES = [".pdf", ".xlsx", ".xlsm", ".png", ".jpg", ".jpeg", ".tif", ".tiff"];
 const KIND_NAMES = { GAD: "Drawing", HDM: "Data sheet", VESOR: "Vendor drawing", ESTRUCTURA: "Structure" };
+const REVISIONS = ["rev0", "rev1", "rev2", "rev3", "rev4", "rev5"];
 const REFRESH_MS = 2000;
 
 const $ = (id) => document.getElementById(id);
@@ -75,10 +86,12 @@ const state = {
   search: "",
   type: "",
   sheetTag: null, // the equipment a revision is being added to; null for a new equipment
-  files: [], // dropped files: { file, kind, tag, rev, named }
+  files: [], // dropped files: { file, path, kind, tag, rev, named }
+  unopened: [], // zips that could not be read
   watching: new Map(), // TAG -> true when a revision was added: opened when its run ends
   timer: null,
 };
+const active = (card) => card?.run?.state === "queued" || card?.run?.state === "running";
 
 async function api(path, options) {
   const response = await fetch(path, options);
@@ -96,15 +109,16 @@ async function refresh() {
   const reading = Object.keys(status).filter((tag) => !known.has(tag) && status[tag].run && status[tag].run.state !== "done");
   state.cards = [...reading.map((tag) => ({ tag, revisions: [] })), ...tags].map((card) => ({ ...card, ...status[card.tag] }));
   render();
+  // A single run we started is over: open the model it made. With several, the grid shows them all.
+  const alone = state.watching.size === 1;
   for (const [tag, addedRevision] of state.watching) {
     const card = state.cards.find((c) => c.tag === tag);
-    if (card?.run?.state === "running") continue;
+    if (active(card)) continue;
     state.watching.delete(tag);
-    // The run we started is over: with nothing else pending, open the model it made.
-    if (card?.run?.state === "done" && !state.watching.size && !$("sheet").open) location.href = viewerLink(card, addedRevision ? "delta" : "");
+    if (alone && card?.run?.state === "done" && !$("sheet").open) location.href = viewerLink(card, addedRevision ? "delta" : "");
   }
   clearTimeout(state.timer);
-  if (state.cards.some((c) => c.run?.state === "running")) state.timer = setTimeout(() => refresh().catch(console.error), REFRESH_MS);
+  if (state.cards.some(active)) state.timer = setTimeout(() => refresh().catch(console.error), REFRESH_MS);
 }
 
 function viewerLink(card, tab) {
@@ -113,6 +127,7 @@ function viewerLink(card, tab) {
 }
 
 function stateLine(card) {
+  if (card.run?.state === "queued") return `<span class="tile-state queued">${t("Waiting for its turn…")}</span>`;
   if (card.run?.state === "running") return `<span class="tile-state running">${t("Reading the documents…")}</span>`;
   if (card.run?.state === "failed") return `<span class="tile-state failed">${t("Could not read it")}</span>`;
   if (card.status === "APPROVED") return `<span class="tile-state signed">${t("Signed")}</span>`;
@@ -121,22 +136,23 @@ function stateLine(card) {
 
 function tile(card) {
   const tag = escapeHtml(card.tag);
-  const running = card.run?.state === "running";
+  const busy = active(card);
+  const shot = card.revisions.length ? keptPicture(card) : null;
   const updated = card.updated
     ? new Date(card.updated).toLocaleString(lang, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
     : "";
-  const name = card.revisions.length && !running ? `<a class="open" href="${viewerLink(card)}">${tag}</a>` : tag;
-  const add = running ? "" : `<button class="tile-add" data-add="${tag}" title="${t("Drop the next revision of the drawing")}">+ ${t("Add revision")}</button>`;
+  const name = card.revisions.length && !busy ? `<a class="open" href="${viewerLink(card)}">${tag}</a>` : tag;
+  const add = busy ? "" : `<button class="tile-add" data-add="${tag}" title="${t("Drop the next revision of the drawing")}">+ ${t("Add revision")}</button>`;
   const revs = card.revisions.map((r) => `<span class="tile-rev">${escapeHtml(r)}</span>`).join("");
-  const progress = running ? `<div class="tile-progress"><i></i></div><div class="tile-last">${escapeHtml(card.run.last)}</div>` : "";
+  const progress = card.run?.state === "running" ? `<div class="tile-progress"><i></i></div><div class="tile-last">${escapeHtml(card.run.last)}</div>` : "";
   const log = card.run?.state === "failed" ? `<pre class="tile-log">${escapeHtml(card.run.log.join("\n"))}</pre>` : "";
   return `<div class="tile">
-    <div class="tile-top"><span class="tile-icon">${icon(card.type)}</span>${add}</div>
+    <div class="tile-shot" data-shot="${tag}">${shot ? `<img src="${shot}" alt="">` : icon(card.type)}</div>${add}
     <div class="tile-kind">${escapeHtml(typeName(card.type))}</div>
     <div class="tile-tag">${name}</div>
     <div class="tile-meta">${revs}${stateLine(card)}</div>
     ${progress}${log}
-    ${running || log ? "" : `<div class="tile-meta">${updated}</div>`}
+    ${busy || log ? "" : `<div class="tile-meta">${updated}</div>`}
   </div>`;
 }
 
@@ -152,12 +168,64 @@ function render() {
     .join("");
   const query = state.search.trim().toLowerCase();
   const shown = cards.filter((c) => c.tag.toLowerCase().includes(query) && (!state.type || c.type === state.type));
-  const newTile = `<button class="tile new" data-new><span class="plus">+</span><b>${t("New equipment")}</b><span>${t("Drop its drawing and data sheet")}</span></button>`;
+  const newTile = `<button class="tile new" data-new><span class="plus">+</span><b>${t("New equipment")}</b><span>${t("Drop a folder, a zip or its documents")}</span></button>`;
   const empty = query && !shown.length ? `<p class="empty">${t("No equipment matches")} “${escapeHtml(state.search)}”.</p>` : "";
   $("grid").innerHTML = newTile + shown.map(tile).join("") + empty;
+  // The 3D pictures not drawn yet arrive one by one and take the place of the sketch.
+  for (const card of shown.filter((c) => c.revisions.length && !keptPicture(c))) {
+    picture(card).then((url) => {
+      const frame = url && $("grid").querySelector(`[data-shot="${CSS.escape(card.tag)}"]`);
+      if (frame) frame.innerHTML = `<img src="${url}" alt="">`;
+    });
+  }
 }
 
-// ---------- Upload sheet ----------
+// ---------- What was dropped: files, folders and zips ----------
+const suffix = (fileName) => (fileName.lastIndexOf(".") > 0 ? fileName.slice(fileName.lastIndexOf(".")).toLowerCase() : "");
+const readable = (entry) => DOC_SUFFIXES.includes(suffix(entry.file.name));
+
+// Every file under a dropped folder, with its path inside it.
+async function filesUnder(entry, prefix = "") {
+  if (entry.isFile) {
+    const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+    return [{ file, path: prefix + file.name }];
+  }
+  const reader = entry.createReader();
+  const found = [];
+  for (;;) {
+    // A folder is listed in batches: an empty one means the end.
+    const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+    if (!batch.length) return found;
+    for (const child of batch) found.push(...(await filesUnder(child, `${prefix}${entry.name}/`)));
+  }
+}
+
+// The documents inside a zip, read in the browser: the list at its end says where each file starts.
+// Only the files the program reads are unpacked (a reference IFC of 50 MB is left alone).
+async function filesInZip(zip) {
+  const view = new DataView(await zip.arrayBuffer());
+  const END_OF_LIST = 0x06054b50, STORED = 0, DEFLATED = 8;
+  let end = view.byteLength - 22;
+  while (end >= 0 && view.getUint32(end, true) !== END_OF_LIST) end--;
+  if (end < 0 || view.getUint16(end + 10, true) === 0xffff) throw new Error(zip.name);
+  const found = [];
+  let at = view.getUint32(end + 16, true);
+  for (let n = view.getUint16(end + 10, true); n > 0; n--) {
+    const method = view.getUint16(at + 10, true);
+    const packedSize = view.getUint32(at + 20, true);
+    const [nameSize, extraSize, commentSize] = [28, 30, 32].map((offset) => view.getUint16(at + offset, true));
+    const header = view.getUint32(at + 42, true);
+    const name = new TextDecoder().decode(new Uint8Array(view.buffer, at + 46, nameSize));
+    at += 46 + nameSize + extraSize + commentSize;
+    if (name.endsWith("/") || !DOC_SUFFIXES.includes(suffix(name)) || (method !== STORED && method !== DEFLATED)) continue;
+    const start = header + 30 + view.getUint16(header + 26, true) + view.getUint16(header + 28, true);
+    const packed = new Blob([new Uint8Array(view.buffer, start, packedSize)]);
+    const content = method === STORED ? packed : await new Response(packed.stream().pipeThrough(new DecompressionStream("deflate-raw"))).blob();
+    found.push({ file: new File([content], name.split("/").pop()), path: `${zip.name}/${name}` });
+  }
+  return found;
+}
+
 function readName(fileName) {
   const dot = fileName.lastIndexOf(".");
   const stem = dot > 0 ? fileName.slice(0, dot) : fileName;
@@ -167,82 +235,120 @@ function readName(fileName) {
   if (mechanical) return { kind: "GAD", tag: mechanical[1], rev: mechanical[2].replace(/\s+/g, "").toLowerCase() };
   return null;
 }
-const suffix = (fileName) => (fileName.lastIndexOf(".") > 0 ? fileName.slice(fileName.lastIndexOf(".")).toLowerCase() : "");
+
+// A file with a name of its own: our best guess from its folder and its words, for the user to check.
+function guess(path) {
+  const parts = path.split("/");
+  const name = parts.at(-1);
+  const folder = (parts.at(-2) ?? "").replace(/\.zip$/i, "");
+  const rev = /rev\D{0,2}(\d)/i.exec(name);
+  return {
+    kind: /hdm|data.?sheet|hoja/i.test(name) ? "HDM" : /vesor|vendor/i.test(name) ? "VESOR" : "GAD",
+    tag: state.sheetTag ?? (TAG_NAME.test(folder) ? folder : ""),
+    rev: rev && REVISIONS.includes(`rev${rev[1]}`) ? `rev${rev[1]}` : "rev1",
+  };
+}
+
+async function addFiles(found) {
+  $("sheetNote").textContent = t("Looking inside…");
+  const files = [];
+  for (const item of await found) {
+    if (suffix(item.file.name) !== ".zip") files.push(item);
+    else files.push(...(await filesInZip(item.file).catch(() => (state.unopened.push(item.file.name), []))));
+  }
+  for (const { file, path } of files) {
+    const read = readName(file.name);
+    state.files.push(read ? { file, path, ...read, named: true } : { file, path, ...guess(path), named: false });
+  }
+  renderSheet();
+}
+
+// ---------- Upload sheet ----------
 // The name a file is saved under: its own when it follows the convention, else built from the answers.
 function savedName(entry) {
   if (entry.named) return entry.file.name;
   const rev = entry.kind === "GAD" ? `_${entry.rev}` : "";
   return `${entry.kind}_${entry.tag}${rev}${suffix(entry.file.name)}`;
 }
-const readable = (entry) => DOC_SUFFIXES.includes(suffix(entry.file.name));
 const misplaced = (entry) => entry.named && state.sheetTag && entry.tag !== state.sheetTag;
+const toSend = () => state.files.filter((f) => readable(f) && !misplaced(f));
+const hasOutputs = (tag) => state.cards.some((c) => c.tag === tag && c.revisions.length);
 
 function openSheet(tag) {
   state.sheetTag = tag;
   state.files = [];
+  state.unopened = [];
   $("sheetTitle").textContent = tag ? `${t("Add a revision to")} ${tag}` : t("New equipment");
   renderSheet();
   $("sheet").showModal();
 }
 
-function addFiles(fileList) {
-  for (const file of fileList) {
-    const read = readName(file.name);
-    state.files.push(read ? { file, ...read, named: true } : { file, kind: "GAD", tag: state.sheetTag ?? "", rev: "rev1", named: false });
-  }
-  renderSheet();
-}
-
 function sheetProblem() {
-  const files = state.files.filter((f) => readable(f) && !misplaced(f));
+  const files = toSend();
   if (!files.length) return " ";
   if (files.some((f) => !TAG_NAME.test(f.tag))) return t("Write the TAG of every file (letters, digits, dots and dashes).");
-  const existing = new Set(state.cards.filter((c) => c.revisions.length).map((c) => c.tag));
   const withDrawing = new Set(files.filter((f) => f.kind === "GAD").map((f) => f.tag));
-  if (files.some((f) => !withDrawing.has(f.tag) && !existing.has(f.tag))) return t("A drawing (GA) is needed: the data sheet alone is not enough.");
-  return "";
+  const noDrawing = files.find((f) => !withDrawing.has(f.tag) && !hasOutputs(f.tag));
+  return noDrawing ? `${noDrawing.tag} ${t("has no drawing (GA): the data sheet alone is not enough.")}` : "";
 }
 
 function fileRow(entry, index) {
-  const name = `<span class="file-name">${escapeHtml(entry.file.name)}</span>`;
+  const name = `<span class="file-name" title="${escapeHtml(entry.path)}">${escapeHtml(entry.file.name)}</span>`;
   const remove = `<button class="file-remove" data-remove="${index}" aria-label="remove">×</button>`;
-  if (!readable(entry)) return `<div class="file bad">${name}<span class="file-read">${t("not a document the program reads")}</span>${remove}</div>`;
   if (misplaced(entry)) return `<div class="file bad">${name}<span class="file-read">${escapeHtml(entry.tag)}: ${t("is for another equipment")}</span>${remove}</div>`;
   if (entry.named) {
-    const what = [t(KIND_NAMES[entry.kind]), entry.tag, entry.rev].filter(Boolean).map(escapeHtml).join(" · ");
+    const what = [t(KIND_NAMES[entry.kind]), entry.rev].filter(Boolean).map(escapeHtml).join(" · ");
     return `<div class="file">${name}<span class="file-read">✓ ${what}</span>${remove}</div>`;
   }
   const option = (value, label, current) => `<option value="${value}"${value === current ? " selected" : ""}>${label}</option>`;
   const kinds = [["GAD", t("Drawing (GA)")], ["HDM", t("Data sheet (HDM)")], ["VESOR", t("Vendor drawing (VESOR)")]];
   return `<div class="file">${name}<span></span>${remove}
-    <div class="file-ask">${t("Tell us what this file is:")}
+    <div class="file-ask">
       <input type="text" placeholder="TAG" value="${escapeHtml(entry.tag)}" data-field="tag" data-index="${index}"${state.sheetTag ? " readonly" : ""}>
       <select data-field="kind" data-index="${index}">${kinds.map(([value, label]) => option(value, label, entry.kind)).join("")}</select>
-      ${entry.kind === "GAD" ? `<select data-field="rev" data-index="${index}">${["rev1", "rev2", "rev3", "rev4"].map((r) => option(r, r, entry.rev)).join("")}</select>` : ""}
+      ${entry.kind === "GAD" ? `<select data-field="rev" data-index="${index}">${REVISIONS.map((r) => option(r, r, entry.rev)).join("")}</select>` : ""}
     </div></div>`;
 }
 
 function renderSheetFoot(error) {
   const problem = sheetProblem();
-  const tags = new Set(state.files.filter((f) => readable(f) && !misplaced(f)).map((f) => f.tag));
+  const tags = new Set(toSend().map((f) => f.tag));
   $("sheetGo").disabled = Boolean(problem);
   $("sheetNote").classList.toggle("bad", Boolean(error));
-  $("sheetNote").textContent = error || problem.trim() || (tags.size > 1 ? `${tags.size} ${t("equipment found: each one gets its own tile.")}` : t("Reading takes from a few seconds to a few minutes."));
+  $("sheetNote").textContent = error || problem.trim() || (tags.size > 1 ? `${tags.size} ${t("equipment found. They are read one after the other.")}` : t("Reading takes from a few seconds to a few minutes."));
 }
 
+// What was found, as the user thinks of it: one block per equipment with its documents and
+// revisions, then the files we could not place, then a line for everything left out.
 function renderSheet() {
-  $("files").innerHTML = state.files.map(fileRow).join("");
+  const rows = state.files.map((entry, index) => ({ entry, index })).filter(({ entry }) => readable(entry));
+  const named = rows.filter(({ entry }) => entry.named);
+  const blocks = [...new Set(named.map(({ entry }) => entry.tag))].sort().map((tag) => {
+    const badge = hasOutputs(tag) ? `<span class="found-badge">${t("already here")}</span>` : `<span class="found-badge new">${t("new")}</span>`;
+    const mine = named.filter(({ entry }) => entry.tag === tag);
+    return `<div class="found"><div class="found-head"><b>${escapeHtml(tag)}</b>${badge}</div>${mine.map(({ entry, index }) => fileRow(entry, index)).join("")}</div>`;
+  });
+  const unnamed = rows.filter(({ entry }) => !entry.named);
+  if (unnamed.length) {
+    blocks.push(`<div class="found"><div class="found-head"><b>${t("To identify")}</b></div>
+      <p class="found-help">${t("We could not tell what these are from their names. Check our guess:")}</p>
+      ${unnamed.map(({ entry, index }) => fileRow(entry, index)).join("")}</div>`);
+  }
+  const leftOut = state.files.length - rows.length;
+  if (leftOut) blocks.push(`<p class="found-help">${leftOut} ${t("other files left out (not drawings or data sheets)")}</p>`);
+  for (const zip of state.unopened) blocks.push(`<p class="found-help bad">${escapeHtml(zip)}: ${t("could not be opened")}</p>`);
+  $("files").innerHTML = blocks.join("");
   renderSheetFoot();
 }
 
 async function send() {
-  const files = state.files.filter((f) => readable(f) && !misplaced(f));
+  const files = toSend();
   const tags = [...new Set(files.map((f) => f.tag))];
   const addingRevision = Boolean(state.sheetTag);
   $("sheetGo").disabled = true;
-  $("sheetGo").textContent = t("Sending…");
   try {
-    for (const entry of files) {
+    for (const [sent, entry] of files.entries()) {
+      $("sheetGo").textContent = `${t("Sending")} ${sent + 1}/${files.length}…`;
       await api(`/api/home/upload/${encodeURIComponent(entry.tag)}/${encodeURIComponent(savedName(entry))}`, { method: "PUT", body: entry.file });
     }
     for (const tag of tags) {
@@ -262,8 +368,10 @@ async function send() {
 document.documentElement.lang = lang;
 $("title").textContent = t("Equipment");
 $("search").placeholder = t("Search by TAG");
-$("dropTitle").textContent = t("Drop the documents here, or click to choose them");
-$("dropHelp").textContent = t("The drawing (GA) and, if there is one, the data sheet (HDM). Names like GAD_BF-C-0003_rev1.pdf are recognised on their own.");
+$("dropTitle").textContent = t("Drop a folder, a zip or the documents here");
+$("dropHelp").textContent = t("Just as you received them: we look inside for the drawings (GA), the data sheets (HDM) and their revisions.");
+$("chooseFiles").textContent = t("Choose files or a zip");
+$("chooseFolder").textContent = t("Choose a folder");
 $("sheetCancel").textContent = t("Cancel");
 $("sheetGo").textContent = t("Read the documents");
 document.querySelectorAll("#lang button").forEach((button) => button.classList.toggle("on", button.dataset.lang === lang));
@@ -289,14 +397,14 @@ $("grid").addEventListener("click", (event) => {
   else if (event.target.closest("[data-new]")) openSheet(null);
 });
 const drop = $("drop");
-drop.addEventListener("click", () => $("pick").click());
-drop.addEventListener("keydown", (event) => {
-  if (event.key === "Enter" || event.key === " ") $("pick").click();
-});
-$("pick").addEventListener("change", () => {
-  addFiles($("pick").files);
-  $("pick").value = "";
-});
+$("chooseFiles").addEventListener("click", () => $("pick").click());
+$("chooseFolder").addEventListener("click", () => $("pickFolder").click());
+for (const input of [$("pick"), $("pickFolder")]) {
+  input.addEventListener("change", () => {
+    addFiles([...input.files].map((file) => ({ file, path: file.webkitRelativePath || file.name })));
+    input.value = "";
+  });
+}
 drop.addEventListener("dragover", (event) => {
   event.preventDefault();
   drop.classList.add("over");
@@ -305,7 +413,9 @@ drop.addEventListener("dragleave", () => drop.classList.remove("over"));
 drop.addEventListener("drop", (event) => {
   event.preventDefault();
   drop.classList.remove("over");
-  addFiles(event.dataTransfer.files);
+  // The dropped items stop being readable once this handler returns: take them all now.
+  const entries = [...event.dataTransfer.items].map((item) => item.webkitGetAsEntry()).filter(Boolean);
+  addFiles(Promise.all(entries.map((entry) => filesUnder(entry))).then((lists) => lists.flat()));
 });
 // A file dropped beside the drop zone must not make the browser open it and leave the page.
 window.addEventListener("dragover", (event) => event.preventDefault());
@@ -320,7 +430,7 @@ $("files").addEventListener("input", (event) => {
   const field = event.target.dataset.field;
   if (!field) return;
   state.files[Number(event.target.dataset.index)][field] = event.target.value.trim();
-  // Typing the TAG keeps the cursor where it is: only the choice of kind redraws the row.
+  // Typing the TAG keeps the cursor where it is: only the choice of kind redraws the rows.
   if (field === "kind") renderSheet();
   else renderSheetFoot();
 });

@@ -57,7 +57,7 @@ body.home { display: block; height: auto; min-height: 100vh; }
 /* ---------- Tiles ---------- */
 .tile {
   position: relative;
-  aspect-ratio: 1;
+  aspect-ratio: 4 / 5;
   display: flex;
   flex-direction: column;
   padding: 18px;
@@ -72,17 +72,20 @@ body.home { display: block; height: auto; min-height: 100vh; }
 .tile .open::after { content: ""; position: absolute; inset: 0; border-radius: var(--tile-radius); }
 .tile .open:focus-visible { box-shadow: none; }
 .tile .open:focus-visible::after { box-shadow: var(--focus); }
-.tile-top { display: flex; align-items: flex-start; justify-content: space-between; }
-.tile-icon {
-  width: 64px;
-  height: 64px;
+/* The picture: the 3D model once drawn, the sketch of its type until then */
+.tile-shot {
+  position: relative;
+  flex: 1;
+  min-height: 0;
   display: grid;
   place-items: center;
   border-radius: 16px;
-  background: linear-gradient(145deg, color-mix(in srgb, var(--tr-cyan) 30%, var(--surface)), color-mix(in srgb, var(--tr-slate) 16%, var(--surface)));
+  background: linear-gradient(160deg, color-mix(in srgb, var(--tr-cyan) 16%, var(--surface)), color-mix(in srgb, var(--tr-slate) 12%, var(--surface)));
 }
-.tile-icon svg { width: 46px; height: 46px; fill: none; stroke: var(--brand); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
-.tile-kind { margin-top: auto; padding-top: 12px; font: var(--fw-medium) var(--fs-xs) / 1.2 var(--font-display); text-transform: uppercase; letter-spacing: var(--tracking-caps); color: var(--muted); }
+.tile-shot svg { width: 56px; height: 56px; fill: none; stroke: var(--brand); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; opacity: 0.7; }
+.tile-shot img { position: absolute; inset: 8px; width: calc(100% - 16px); height: calc(100% - 16px); object-fit: contain; animation: home-appear 300ms ease-out; }
+@keyframes home-appear { from { opacity: 0; } }
+.tile-kind { padding-top: 12px; font: var(--fw-medium) var(--fs-xs) / 1.2 var(--font-display); text-transform: uppercase; letter-spacing: var(--tracking-caps); color: var(--muted); }
 .tile-tag { font: var(--fw-semibold) 19px / 1.25 var(--font-display); color: var(--text-strong); overflow-wrap: anywhere; }
 .tile-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 8px; font-size: var(--fs-sm); color: var(--muted); }
 .tile-rev { padding: 1px 7px; border-radius: 6px; background: color-mix(in srgb, var(--text) 7%, transparent); font: var(--fs-xs) var(--font-mono); color: var(--text); }
@@ -92,6 +95,7 @@ body.home { display: block; height: auto; min-height: 100vh; }
 .tile-state.signed { color: var(--ok); }
 .tile-state.failed { color: var(--bad); }
 .tile-state.running { color: var(--accent); }
+.tile-state.queued { color: var(--muted); }
 .tile-state.running::before { animation: home-pulse 0.9s ease-in-out infinite alternate; }
 @keyframes home-pulse { to { opacity: 0.2; transform: scale(0.7); } }
 .tile-progress { height: 4px; margin-top: 10px; border-radius: 2px; overflow: hidden; background: color-mix(in srgb, var(--text) 8%, transparent); }
@@ -113,18 +117,21 @@ body.home { display: block; height: auto; min-height: 100vh; }
   overflow-wrap: anywhere;
 }
 .tile-add {
-  position: relative;
+  position: absolute;
+  top: 26px;
+  right: 26px;
   z-index: 1;
   min-height: 26px;
   padding: 3px 11px;
-  background: color-mix(in srgb, var(--text) 7%, transparent);
+  background: var(--surface);
+  box-shadow: 0 1px 4px rgb(42 42 48 / 0.18);
   color: var(--text-strong);
   font-size: var(--fs-xs);
   opacity: 0;
   transition: opacity var(--tile-ease);
 }
 .tile:hover .tile-add, .tile:focus-within .tile-add { opacity: 1; }
-.tile-add:hover { background: var(--accent-tint); color: var(--accent); }
+.tile-add:hover { background: var(--surface); color: var(--accent); }
 @media (hover: none) { .tile-add { opacity: 1; } }
 
 .tile.new {
@@ -175,12 +182,20 @@ body.home { display: block; height: auto; min-height: 100vh; }
   box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--text) 14%, transparent);
   color: var(--muted);
   text-align: center;
-  cursor: pointer;
   transition: background-color var(--tile-ease), box-shadow var(--tile-ease);
 }
-#drop.over, #drop:hover { background: var(--accent-tint); box-shadow: inset 0 0 0 1.5px var(--accent); }
+.drop-choose { display: flex; justify-content: center; gap: 8px; margin-top: 12px; }
+#drop.over { background: var(--accent-tint); box-shadow: inset 0 0 0 1.5px var(--accent); }
 #drop b { font: var(--fw-medium) var(--fs-lg) var(--font-display); color: var(--text-strong); }
-#files { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; max-height: 40vh; overflow: auto; }
+#files { display: flex; flex-direction: column; gap: 14px; margin-top: 14px; max-height: 42vh; overflow: auto; }
+/* What was found inside: one block per equipment */
+.found { display: flex; flex-direction: column; gap: 6px; }
+.found-head { display: flex; align-items: center; gap: 8px; font-size: var(--fs-md); color: var(--text-strong); }
+.found-head b { font-family: var(--font-display); font-weight: var(--fw-semibold); }
+.found-badge { padding: 1px 8px; border-radius: var(--radius-pill); background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--muted); font-size: var(--fs-xs); }
+.found-badge.new { background: color-mix(in srgb, var(--ok) 14%, transparent); color: var(--ok); }
+.found-help { margin: 0; font-size: var(--fs-sm); color: var(--muted); }
+.found-help.bad { color: var(--bad); }
 .file { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 6px 10px; padding: 10px 12px; border-radius: 14px; background: color-mix(in srgb, var(--text) 5%, transparent); }
 .file-name { font: var(--fs-sm) var(--font-mono); overflow-wrap: anywhere; }
 .file-read { font-size: var(--fs-sm); font-weight: var(--fw-semibold); color: var(--ok); }

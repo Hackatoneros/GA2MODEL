@@ -6,6 +6,14 @@
   <title>GA2MODEL</title>
   <link rel="stylesheet" href="/static/style.css">
   <link rel="stylesheet" href="/static/home.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/static/vendor/three/three.module.min.js",
+        "three/addons/": "/static/vendor/three/addons/"
+      }
+    }
+  </script>
 </head>
 <body class="home">
   <div class="home-bar">
@@ -25,10 +33,15 @@
   </div>
   <dialog id="sheet">
     <h3 id="sheetTitle"></h3>
-    <div id="drop" tabindex="0">
+    <div id="drop">
       <b id="dropTitle"></b>
       <span id="dropHelp"></span>
-      <input type="file" id="pick" multiple hidden accept=".pdf,.xlsx,.xlsm,.png,.jpg,.jpeg,.tif,.tiff">
+      <span class="drop-choose">
+        <button class="secondary" id="chooseFolder"></button>
+        <button class="secondary" id="chooseFiles"></button>
+      </span>
+      <input type="file" id="pick" multiple hidden accept=".zip,.pdf,.xlsx,.xlsm,.png,.jpg,.jpeg,.tif,.tiff">
+      <input type="file" id="pickFolder" webkitdirectory hidden>
     </div>
     <div id="files"></div>
     <div class="sheet-foot">
