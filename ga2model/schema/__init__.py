@@ -1,5 +1,6 @@
 from ga2model.schema.models import (
     HORIZONTAL_VESSEL,
+    MECHANICAL_TYPES,
     SCHEMA_VERSION,
     BBox,
     Change,
@@ -11,6 +12,7 @@ from ga2model.schema.models import (
     Head,
     Method,
     Nozzle,
+    Package,
     Shell,
     Source,
     Support,
@@ -22,6 +24,7 @@ from ga2model.schema.paths import find_head, find_nozzle, get_value, iter_values
 
 __all__ = [
     "HORIZONTAL_VESSEL",
+    "MECHANICAL_TYPES",
     "SCHEMA_VERSION",
     "BBox",
     "Change",
@@ -33,6 +36,7 @@ __all__ = [
     "Head",
     "Method",
     "Nozzle",
+    "Package",
     "Shell",
     "Source",
     "Support",
