@@ -129,10 +129,17 @@ _NOTE_NUMBER = re.compile(r"(?<![\d.,])\d{1,2}\.-")
 # No pressure vessel is designed outside this range: a number beyond it is not a temperature
 # (a drawing number or a code read beside the label).
 DESIGN_TEMPERATURE_RANGE_C = (-273.0, 1000.0)
+# Nor above this pressure: beyond it the number is a load, a weight or a drawing number.
+MAX_DESIGN_PRESSURE_BARG = 700.0
 
 
 def parse_pressure(text: str) -> float | None:
     """Design pressure in barg; for `3.5 / FV` style values the positive pressure is kept."""
+    value = _pressure(text)
+    return value if value is None or value <= MAX_DESIGN_PRESSURE_BARG else None
+
+
+def _pressure(text: str) -> float | None:
     norm = _AT_TEMPERATURE.sub(" ", normalize(text))
     values = [v for v in numbers(norm) if v >= 0]
     if not values:

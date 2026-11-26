@@ -21,10 +21,14 @@ class FieldSpec:
 FIELDS: tuple[FieldSpec, ...] = (
     FieldSpec("tag", ("EQUIPMENT TAG", "EQUIPMENT NO", "ITEM NO", "TAG NO", "TAG", "N° EQUIPO",
                       "NO EQUIPO", "EQUIPO"), "text"),
-    FieldSpec("design.pressure", ("DESIGN PRESSURE", "PRESION DE DISENO", "PRESION DISENO",
-                                  "P. DISENO"), "pressure"),
-    FieldSpec("design.temperature", ("DESIGN TEMPERATURE", "TEMPERATURA DE DISENO",
-                                     "TEMPERATURA DISENO", "T. DISENO"), "temperature"),
+    # `INTERNAL DESIGN ...` rows of the bilingual design data tables (the EXTERNAL row is the
+    # vacuum design, `FV`, and is not the design pressure).
+    FieldSpec("design.pressure", ("DESIGN PRESSURE", "INTERNAL DESIGN PRESSURE",
+                                  "PRESION DE DISENO", "PRESION DISENO", "P. DISENO"),
+              "pressure"),
+    FieldSpec("design.temperature", ("DESIGN TEMPERATURE", "INTERNAL DESIGN TEMPERATURE",
+                                     "TEMPERATURA DE DISENO", "TEMPERATURA DISENO",
+                                     "T. DISENO"), "temperature"),
     FieldSpec("design.material", ("SHELL MATERIAL", "MATERIAL CARCASA", "MATERIAL ENVOLVENTE",
                                   "MATERIAL DE LA ENVOLVENTE", "MATERIAL"), "text"),
     FieldSpec("design.code", ("DESIGN CODE", "CODIGO DE DISENO", "CODIGO", "CODE"), "text"),

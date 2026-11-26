@@ -35,6 +35,19 @@ FOOTNOTE = re.compile(r"^\(?\d{1,2}\)$")  # `2)` after a label points to a note,
 # A unit written between a label and its value: `(kg)`, `mm`, `barg`, and `(kg):` when the sheet
 # repeats the separator after the unit (`Empty weight: (kg): 245800`).
 UNIT_TEXT = re.compile(r"[\s°A-Z0-9²³/().%_:-]+")
+UNIT_WORD = re.compile(r"[A-Z°]")  # the value already carries its unit
+REVISION_MARK = re.compile(r"\d{1,2}")  # a revision triangle's number between value and unit
+# A value cell is a number and its unit: one with more words is a sentence (`A PRESION EXTERIOR
+# FORCES AND MOMENTS...` after `TEMPERATURA DE DISENO`), not this label's value.
+MAX_VALUE_WORDS = 2
+WORD = re.compile(r"\b[A-ZÑ]{3,}\b")
+UNIT_WORDS = {"DEG", "BAR", "BARG", "PSI", "PSIG", "MPA", "KPA", "TON", "TONS", "TONNES", "LBS"}
+# A unit written after the value in its own cell (`3.5 | kg/cm2(g)`): only known units, since a
+# bilingual table's next cell is the label again in Spanish.
+TRAILING_UNIT = re.compile(
+    r"KG\s*/\s*CM\s*[2²?]\s*(?:\(\s*(?:G|BARG?)\s*\)|G)?|BAR\s*\(?\s*G?\s*\)?|PSI\s*\(?\s*G?\s*\)?|"
+    r"[MK]PA\s*\(?\s*G?\s*\)?|°\s*[CF]|DEG\s*[CF]"
+)
 # A material described in words (`Killed Carbon Steel`) loses to one written as a grade.
 DESCRIPTION_PENALTY = -0.2
 
@@ -155,7 +168,7 @@ def _value_tokens(
 ) -> list[Token]:
     units: list[Token] = []
     following = row_phrases[index + 1 : index + 1 + VALUE_LOOKAHEAD]
-    for tokens in [phrase[covered:], *following]:
+    for offset, tokens in enumerate([phrase[covered:], *following]):
         meaningful = _meaningful(tokens)
         if not meaningful:
             continue
@@ -163,15 +176,34 @@ def _value_tokens(
         if any(label_length(words, lb) for field in FIELDS for lb in field.labels):
             break
         raw = text_of(meaningful)
+        words = [w for w in WORD.findall(normalize(raw)) if w not in UNIT_WORDS]
+        if spec.kind in UNITS and len(words) > MAX_VALUE_WORDS:
+            break
         if spec.kind in UNITS and not numbers(normalize(raw)):
             if UNIT_TEXT.fullmatch(normalize(raw)):
                 units.extend(meaningful)
                 continue
             break
         candidate = [*meaningful, *units]
-        if parse_field(spec, text_of(candidate)) is not None:
-            return candidate
-        break
+        if parse_field(spec, text_of(candidate)) is None:
+            break
+        after = row_phrases[index + offset + 1 : index + offset + 3]
+        return candidate + _trailing_unit(spec, candidate, after)
+    return []
+
+
+def _trailing_unit(spec: FieldSpec, value: list[Token], after: list[list[Token]]) -> list[Token]:
+    """The unit cell right after a bare number (`3.5 | kg/cm2(g)`, or `8,26 | 1 | kg/cm2(g)`
+    with a revision mark between them), for fields with units."""
+    if spec.kind not in UNITS or UNIT_WORD.search(normalize(text_of(value))):
+        return []
+    for cell in map(_meaningful, after):
+        # The unit may share its cell with the Spanish label: `kg/cm2(bar) PRESION ...`.
+        for end in range(len(cell), 0, -1):
+            if TRAILING_UNIT.fullmatch(normalize(text_of(cell[:end]))):
+                return cell[:end]
+        if not REVISION_MARK.fullmatch(normalize(text_of(cell))):
+            return []
     return []
 
 
