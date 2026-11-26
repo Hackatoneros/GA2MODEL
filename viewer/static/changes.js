@@ -14,7 +14,9 @@ const FLY_MS = 400;
 
 let view = null; // { ctx, delta, keys, index, before, after }
 // The isolated scene while the view is open, and what to put back when it closes.
-let stage = null; // { group, saved, blockClick, observer, flight }
+let stage = null; // { group, saved, blockClick, observer }
+let openings = 0; // the latest openChangeView call: an older one still loading drops its result
+let flights = 0; // the latest camera flight, across openings: an older one stops moving the camera
 
 // The objects a delta touches, in the order the Review tab lists them.
 function changedObjects(ctx, delta) {
@@ -41,6 +43,9 @@ function objectRows(ctx, key) {
 function diffText(change) {
   if (!change) return "";
   if (change.kind !== "modified") return change.kind;
+  // The earlier revision only had a default (or nothing): the delta reports it as first stated.
+  const old = change.old;
+  if (!old || old.value === null || old.sources?.[0]?.method === "default") return "first stated";
   if (change.delta === null || change.delta === undefined) return "changed";
   const sign = change.delta > 0 ? "+" : "";
   return `${sign}${change.delta}${change.unit ? " " + change.unit : ""}`;
@@ -62,6 +67,7 @@ function enterStage(ctx) {
   const observer = new MutationObserver(() => {
     if (document.getElementById("change-view")) return;
     view = null;
+    closeLightbox();
     leaveStage(ctx);
   });
   observer.observe(ctx.container, { childList: true });
@@ -69,7 +75,6 @@ function enterStage(ctx) {
     group,
     blockClick,
     observer,
-    flight: 0,
     saved: {
       position: camera.position.clone(),
       target: controls.target.clone(),
@@ -166,10 +171,10 @@ function fly(ctx, meshes) {
   camera.near = distance / 100;
   camera.far = distance * 1000;
   camera.updateProjectionMatrix();
-  const flight = ++stage.flight; // a newer flight (fast ▶ ▶) stops this one
+  const flight = ++flights; // a newer flight (fast ▶ ▶, or a reopened view) stops this one
   const start = performance.now();
   const step = (now) => {
-    if (!stage || stage.flight !== flight) return;
+    if (!stage || flights !== flight) return;
     const t = Math.min(1, (now - start) / FLY_MS);
     const eased = t * (2 - t);
     camera.position.lerpVectors(from.position, to, eased);
@@ -282,8 +287,13 @@ function close() {
 
 // Open on the object that holds `path`, a change of `delta`.
 export async function openChangeView(ctx, delta, path) {
-  const load = (rev) => ctx.api(`/api/${ctx.state.tag}/${rev}/equipment`).then((r) => r.equipment).catch(() => null);
+  const ticket = ++openings;
+  const { tag, rev } = ctx.state;
+  const load = (r) => ctx.api(`/api/${tag}/${r}/equipment`).then((res) => res.equipment).catch(() => null);
   const [before, after] = await Promise.all([load(delta.from_revision), load(delta.to_revision)]);
+  // While loading, the user may click another card, pick another equipment or leave the Delta tab.
+  const stale = ticket !== openings || ctx.state.tag !== tag || ctx.state.rev !== rev || !ctx.container.offsetParent;
+  if (stale) return;
   const keys = changedObjects(ctx, delta);
   view = { ctx, delta, keys, index: Math.max(0, keys.indexOf(ctx.objectKey(path))), before, after };
   if (!stage) enterStage(ctx);
