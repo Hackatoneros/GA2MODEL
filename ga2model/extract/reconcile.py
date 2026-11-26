@@ -546,6 +546,7 @@ def _derive_nozzles(eq: Equipment) -> None:
                     "top head nozzle: top T.L. + standout",
                 ),
             )
+        _horizontal_head_elevation(eq, nozzle, tls)
         elevation = nozzle.elevation.number
         if not nozzle.location.known:
             if tls and elevation is not None:
@@ -581,6 +582,22 @@ def _derive_nozzles(eq: Equipment) -> None:
             _fill(eq, f"{base}.orientation", _default(side, "deg", note))
         _fill(eq, f"{base}.orientation", _default(0.0, "deg", "not found"))
     eq.nozzles.sort(key=lambda n: (len(n.mark), n.mark))
+
+
+def _horizontal_head_elevation(
+    eq: Equipment, nozzle: Nozzle, tls: tuple[float, float] | None
+) -> None:
+    """A head nozzle of a horizontal vessel without a position: its standout is measured from
+    the tangent line (`Standout (to center / T.L.)`), so the flange face is that far beyond it."""
+    location, projection = nozzle.location.value, _read_projection(nozzle)
+    if not eq.horizontal or tls is None or nozzle.elevation.known or projection is None:
+        return
+    if location not in ("bottom_head", "top_head"):
+        return
+    face = tls[0] - projection if location == "bottom_head" else tls[1] + projection
+    note = f"{location.replace('_', ' ')} nozzle: T.L. -/+ standout"
+    sources = [nozzle.location, nozzle.projection, eq.shell.tangent_length]
+    _fill(eq, f"nozzles.{nozzle.mark}.elevation", _derived(round(face, 1), "mm", sources, note))
 
 
 def _normalize_elevation(eq: Equipment, value: Value) -> None:

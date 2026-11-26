@@ -17,7 +17,9 @@ from statistics import median
 
 from ga2model.extract.candidates import Candidate
 from ga2model.extract.context import DrawingContext
+from ga2model.extract.dims import find_dimensions
 from ga2model.extract.layout import phrases, text_of
+from ga2model.extract.main_dims import MIN_TANGENT_MM, TL_LABEL
 from ga2model.extract.units import normalize, to_float
 from ga2model.extract.vocab import TANGENT_MARKS, marks_of
 from ga2model.ingest import Page, Token, union_bbox
@@ -41,6 +43,11 @@ BUBBLE_ROW_TOL = 0.75
 # this band above the callout's line, over its width, all share that elevation.
 ABOVE_BAND = (0.75, 1.5)  # text heights above the callout
 
+# Front view of a horizontal vessel: the heads and their nozzles stick out of the TL-TL dimension
+# by at most this share of it; the view rises above that dimension by at most this share of it.
+HEAD_VIEW_REACH = 0.25
+FRONT_VIEW_HEIGHT = 0.6
+TL_LABEL_REACH_HEIGHTS = 12.0  # the `TL. to TL.` words beside the TL-TL number
 PLAIN_NUMBER = re.compile(r"[+-]?\d[\d.,]*")
 # `EL.±0.00`, `EL 0.00`, `+0,00`, `0.00` written next to a T.L. mark: elevations are from it.
 ZERO_LEVEL = re.compile(r"^(?:EL\.?)?\s*[±+]?\s*0[.,]00$")
@@ -344,7 +351,55 @@ def nozzle_positions(page: Page, allowed_marks: set[str] | None = None) -> list[
         _chain_candidates(page, marks)
         + _callout_candidates(page, marks)
         + _orientation_candidates(page, marks)
+        + _head_side_candidates(page, marks)
     )
+
+
+def _horizontal_tangents(page: Page) -> tuple[float, float, float] | None:
+    """x of the two tangent lines and y of the TL-TL dimension when it is drawn horizontally:
+    the front view of a horizontal vessel."""
+    best = None
+    for dim in find_dimensions(page, all_axes=True):
+        if dim.segment.vertical or dim.value_mm < MIN_TANGENT_MM:
+            continue
+        reach = TL_LABEL_REACH_HEIGHTS * dim.token.height
+        beside = [
+            t
+            for t in page.tokens
+            if not t.vertical
+            and abs(t.cy - dim.token.cy) <= dim.token.height
+            and abs(t.cx - dim.token.cx) <= reach
+        ]
+        beside.sort(key=lambda t: t.bbox[0])
+        if not TL_LABEL.search(normalize(text_of(beside))):
+            continue
+        x0, x1 = dim.ends
+        if best is None or x1 - x0 > best[1] - best[0]:
+            best = (x0, x1, dim.token.cy)
+    return best
+
+
+def _head_side_candidates(page: Page, marks: list[tuple[str, Token]]) -> list[Candidate]:
+    """A nozzle labelled beyond a tangent line in a horizontal front view is on that head:
+    left of the first tangent line `bottom_head` (X = 0), right of the second `top_head`."""
+    tangents = _horizontal_tangents(page)
+    if tangents is None:
+        return []
+    left, right, dimension_y = tangents
+    span = right - left
+    found = []
+    for mark, token in marks:
+        if not dimension_y - FRONT_VIEW_HEIGHT * span <= token.cy <= dimension_y:
+            continue
+        if left - HEAD_VIEW_REACH * span <= token.cx < left:
+            where = "bottom_head"
+        elif right < token.cx <= right + HEAD_VIEW_REACH * span:
+            where = "top_head"
+        else:
+            continue
+        source = _source(page, token, f"{mark} drawn beyond the {where.split('_')[0]} T.L.")
+        found.append(Candidate(f"nozzles.{mark}.location", where, None, source, "dimension"))
+    return found
 
 
 def _orientation_candidates(page: Page, marks: list[tuple[str, Token]]) -> list[Candidate]:
