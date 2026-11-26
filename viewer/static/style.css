@@ -424,9 +424,10 @@ tr.row.highlight td:first-child { box-shadow: inset 3px 0 var(--accent); }
 }
 
 /* ---------- 3D view and floating panels ---------- */
-/* --aside: the chat drawer's width, 0 when it is closed. --dock-bottom: the top of the
-   buttons row, so a panel in the slot below sits above them instead of on them. */
-#view { flex: 1; position: relative; min-width: 0; --aside: 0px; --dock-bottom: 64px; }
+/* --aside: the chat drawer's width, 0 when it is closed. --bottom-line: how far the buttons,
+   the dock and the panels sit from the bottom edge. --row-sides: the wider of the two bottom
+   clusters (the view buttons), so a centred panel shrinks before it reaches them. */
+#view { flex: 1; position: relative; min-width: 0; --aside: 0px; --bottom-line: 12px; --row-sides: 232px; }
 #view:has(.chat-panel:not(.hidden)) { --aside: min(380px, 46%); }
 #scene { width: 100%; height: 100%; display: block; }
 .overlay {
@@ -442,12 +443,12 @@ tr.row.highlight td:first-child { box-shadow: inset 3px 0 var(--accent); }
    slot (a drill-down, not a second window), and the note on a boxed package goes top-left. */
 #selection {
   left: calc((100% - var(--aside, 0px)) / 2);
-  bottom: var(--dock-bottom);
+  bottom: var(--bottom-line);
   top: auto;
   transform: translateX(-50%);
   width: max-content;
-  min-width: min(360px, 100%);
-  max-width: min(560px, calc(100% - var(--aside, 0px) - 24px));
+  min-width: min(260px, 100%);
+  max-width: max(280px, min(560px, calc(100% - var(--aside, 0px) - 2 * var(--row-sides) - 24px)));
   max-height: 44%;
   overflow: auto;
   padding: 14px 18px 12px;
@@ -463,10 +464,10 @@ tr.row.highlight td:first-child { box-shadow: inset 3px 0 var(--accent); }
 #selection td:last-child, #selection th:last-child { text-align: right; }
 #evidence {
   left: calc((100% - var(--aside, 0px)) / 2);
-  bottom: var(--dock-bottom);
+  bottom: var(--bottom-line);
   top: auto;
   transform: translateX(-50%);
-  max-width: min(600px, calc(100% - var(--aside, 0px) - 24px));
+  max-width: max(260px, min(600px, calc(100% - var(--aside, 0px) - 2 * var(--row-sides) - 24px)));
   max-height: 56%;
   overflow: auto;
 }
@@ -777,12 +778,18 @@ nav button.done .step-n::after { content: "✓"; font-size: var(--fs-xs); }
 #filterCount { font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
 .queue-why { font-size: var(--fs-xs); color: var(--warn); margin: 2px 0 6px; }
 .implies { font-size: var(--fs-xs); color: var(--muted); margin-top: 6px; }
-#viewTools { position: absolute; left: 12px; bottom: 12px; display: flex; align-items: center; gap: 6px; }
+#viewTools { position: absolute; left: 12px; bottom: var(--bottom-line); display: flex; align-items: center; gap: 6px; }
 /* The chat button and the scale share the right corner: the button first in importance, the
    scale to its left, and the scale steps aside while the chat is open. */
-#viewDock { position: absolute; right: 12px; bottom: 12px; z-index: 6; display: flex; align-items: center; gap: 10px; }
+#viewDock { position: absolute; right: 12px; bottom: var(--bottom-line); z-index: 6; display: flex; align-items: center; gap: 10px; }
 /* With the drawer open the dock steps to its left edge, so the button still closes it. */
 #view:has(.chat-panel:not(.hidden)) #viewDock { right: calc(12px + var(--aside, 0px)); }
+/* A narrow window with the chat open leaves no room on the bottom line: the panel moves one
+   step up rather than sit on the view buttons. */
+@media (max-width: 1500px) {
+  #view:has(.chat-panel:not(.hidden)) #selection,
+  #view:has(.chat-panel:not(.hidden)) #evidence { bottom: 58px; }
+}
 #view:has(.chat-panel:not(.hidden)) #scaleBar { display: none; }
 #viewTools button { padding: 4px 12px; min-height: 32px; font-size: var(--fs-sm); }
 #scaleBar { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-xs); color: var(--text); }
