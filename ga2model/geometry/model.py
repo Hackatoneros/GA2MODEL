@@ -236,7 +236,11 @@ def nozzle_hardware(nozzle: Nozzle) -> tuple[standards.Flange, standards.Pipe, s
     kind = str(nozzle.flange_type.value or DEFAULT_FLANGE_TYPE)
     if not nozzle.flange_type.known:
         notes.append(f"flange type unknown: drawn as {DEFAULT_FLANGE_TYPE}")
-    flange = standards.flange(dn, str(nozzle.rating.value) if nozzle.rating.known else None)
+    flange = standards.flange(
+        dn,
+        str(nozzle.rating.value) if nozzle.rating.known else None,
+        str(nozzle.standard.value) if nozzle.standard.known else None,
+    )
     wall = nozzle.wall_thickness.number
     pipe = standards.pipe(dn, str(nozzle.schedule.value) if nozzle.schedule.known else None, wall)
     if kind in FORGED_NECKS and wall is None:
