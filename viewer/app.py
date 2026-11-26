@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from ga2model.config import DATA_DIR, OUTPUTS_DIR
+from ga2model.extract.reconcile import refresh_derived
 from ga2model.geometry import build_parts
 from ga2model.ifc.mesh import tessellate
 from ga2model.ingest import discover, render_evidence
@@ -32,8 +33,9 @@ from ga2model.review import (
     load_review,
     record_decision,
     review_queue,
+    undo_decision,
 )
-from ga2model.schema import Delta, get_value, iter_values
+from ga2model.schema import Delta, Value, get_value, iter_values, set_value
 from ga2model.versioning import commit
 from viewer.chat_api import router as chat_router
 from viewer.insight_api import router as insight_router
@@ -47,7 +49,7 @@ app.include_router(versioning_router)
 app.include_router(insight_router)
 
 
-ACTIONS = ("approve", "correct", "flag", "unflag", "note")
+ACTIONS = ("approve", "correct", "flag", "unflag", "note", "undo")
 
 
 class Decision(BaseModel):
@@ -256,11 +258,36 @@ def review(tag: str, rev: str, decision: Decision) -> dict:
     if decision.action not in ACTIONS:
         raise HTTPException(400, f"action must be one of {', '.join(ACTIONS)}")
     docs = _docs(tag)
+    if decision.action == "undo":
+        return _regenerate(tag, rev, out, _undo(out, eq, decision), docs)
     decides = decision.action in ("approve", "correct")
     current = get_value(eq, decision.path)
     value = _coerce(decision.path, current, decision.value) if decides else None
-    record_decision(out, decision.path, decision.action, value, decision.by, decision.note)
+    record_decision(
+        out,
+        decision.path,
+        decision.action,
+        value,
+        decision.by,
+        decision.note,
+        before=_dump(current),
+    )
     return _regenerate(tag, rev, out, eq, docs)
+
+
+def _dump(value: Value | None) -> dict | None:
+    return value.model_dump() if value is not None else None
+
+
+def _undo(out: Path, eq, decision: Decision):
+    """Take the last decision on a value back and put the value as it stood before it."""
+    undone = undo_decision(out, decision.path, decision.by)
+    if undone is None:
+        raise HTTPException(400, "nothing to undo here: this decision is older than the record")
+    if undone["before"] is not None:
+        set_value(eq, decision.path, Value.model_validate(undone["before"]))
+    # A correction may have moved values calculated from it: work them out again.
+    return refresh_derived(eq) if undone["action"] == "correct" else eq
 
 
 def _guessed(value) -> bool:
@@ -288,7 +315,8 @@ def validate(tag: str, rev: str, validation: Validation) -> dict:
         raise HTTPException(400, f"nothing read to approve for {', '.join(unread)}: fill it in")
     docs = _docs(tag)
     for path in validation.paths:
-        record_decision(out, path, "approve", None, validation.by)
+        before = _dump(get_value(eq, path))
+        record_decision(out, path, "approve", None, validation.by, before=before)
     return _regenerate(tag, rev, out, eq, docs)
 
 
@@ -339,7 +367,8 @@ def sign(tag: str, rev: str, signature: Signature) -> dict:
     docs = _docs(tag)
     rest = [path for path, value in iter_values(eq) if value.known and value.review == "draft"]
     for path in rest:
-        record_decision(out, path, "approve", None, by, signing=True)
+        before = _dump(get_value(eq, path))
+        record_decision(out, path, "approve", None, by, signing=True, before=before)
     counts = _counts(eq, load_review(out))
     add_record(
         out.parent, "signoff", rev, by, comment=signature.comment or None, rest=len(rest), **counts

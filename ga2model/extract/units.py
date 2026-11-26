@@ -122,9 +122,18 @@ def parse_mass(text: str) -> float | None:
     return value
 
 
+# `5 kg/cm2 @150°`: the number after the @ is the temperature the pressure applies at.
+_AT_TEMPERATURE = re.compile(r"@\s*[-+]?\d[\d.,]*")
+# `4.- EXCEPT OTHERWISE...`: the number of a general note caught beside a label, not a value.
+_NOTE_NUMBER = re.compile(r"(?<![\d.,])\d{1,2}\.-")
+# No pressure vessel is designed outside this range: a number beyond it is not a temperature
+# (a drawing number or a code read beside the label).
+DESIGN_TEMPERATURE_RANGE_C = (-273.0, 1000.0)
+
+
 def parse_pressure(text: str) -> float | None:
     """Design pressure in barg; for `3.5 / FV` style values the positive pressure is kept."""
-    norm = normalize(text)
+    norm = _AT_TEMPERATURE.sub(" ", normalize(text))
     values = [v for v in numbers(norm) if v >= 0]
     if not values:
         return None
@@ -145,14 +154,15 @@ def parse_pressure(text: str) -> float | None:
 
 def parse_temperature(text: str) -> float | None:
     """Design temperature in degC; with `-29 / 180` the maximum is the design value."""
-    norm = normalize(text)
+    norm = _NOTE_NUMBER.sub(" ", normalize(text))
     values = numbers(norm)
     if not values:
         return None
     value = max(values)
     if re.search(r"°\s*F\b|\bDEG\s*F\b|\bF$", norm):
-        return round((value - 32) * 5 / 9, 1)
-    return value
+        value = round((value - 32) * 5 / 9, 1)
+    low, high = DESIGN_TEMPERATURE_RANGE_C
+    return value if low <= value <= high else None
 
 
 def parse_angle(text: str) -> float | None:
