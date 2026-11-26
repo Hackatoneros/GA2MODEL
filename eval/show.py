@@ -2,7 +2,7 @@
 
     uv run python -m eval.show --tag BF-C-0003                 # rules only, rev1
     uv run python -m eval.show --tag 80V01 --rev rev2
-    uv run python -m eval.show --tag BW-C-0001 --reader rules+local
+    uv run python -m eval.show --tag BW-C-0001 --reader rules        # rules only (default: auto)
     uv run python -m eval.show --tag BF-C-0003 --zooms 6           # 6 random zooms of the GA
     uv run python -m eval.show --random                            # random TAG, random zooms
     uv run python -m eval.show --tag BF-C-0003 --zooms 6 --seed 42 # the same zooms again
@@ -33,7 +33,7 @@ import pymupdf
 from ga2model.config import DATA_DIR, OUTPUTS_DIR, REVIEW_THRESHOLD
 from ga2model.ifc.mesh import tessellate
 from ga2model.ingest import Token, discover, load_pages
-from ga2model.pipeline import IFC_FILE, extract_revision, publish
+from ga2model.pipeline import IFC_FILE, extract_revision, publish, resolve_reader
 from ga2model.schema import Equipment, Value, iter_values
 
 OUT_DIR = OUTPUTS_DIR / "show"
@@ -315,7 +315,7 @@ def main(argv: list[str] | None = None) -> int:
     target.add_argument("--random", action="store_true", help="pick a random TAG")
     parser.add_argument("--rev", default="rev1")
     parser.add_argument("--data", type=Path, default=DATA_DIR / "tr")
-    parser.add_argument("--reader", choices=("rules", "rules+local"), default="rules")
+    parser.add_argument("--reader", choices=("auto", "rules", "rules+local"), default="auto")
     parser.add_argument("--out", type=Path, default=OUT_DIR)
     parser.add_argument("--zooms", type=int, default=DEFAULT_ZOOMS, help="random zooms of the GA")
     parser.add_argument("--seed", type=int, help="repeat the same TAG choice and zooms")
@@ -326,7 +326,8 @@ def main(argv: list[str] | None = None) -> int:
         tags = sorted(t for t, d in discover(args.data).items() if args.rev in d.ga)
         tag = random.Random(seed).choice(tags)
     print(f"{tag} {args.rev}, seed {seed}")
-    print(show(tag, args.rev, args.data, args.reader, args.out, args.zooms, seed))
+    reader = resolve_reader(args.reader)
+    print(show(tag, args.rev, args.data, reader, args.out, args.zooms, seed))
     return 0
 
 
