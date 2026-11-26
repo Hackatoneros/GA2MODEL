@@ -1,0 +1,13 @@
+/* Change view on the Delta tab (changes.js). */
+.cv-nav { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
+.cv-nav button:disabled { opacity: 0.4; cursor: default; }
+.cv-count { font-variant-numeric: tabular-nums; color: var(--muted); min-width: 52px; text-align: center; }
+.cv-title { display: flex; align-items: center; gap: 8px; margin: 4px 0 8px; }
+.cv-title h3 { margin: 0; font-size: 15px; }
+.cv-kind { font-size: 11px; font-weight: 600; border-radius: 10px; padding: 1px 8px; color: #fff; }
+#change-view td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+#change-view tr.row:not(.changed) { cursor: default; }
+#change-view tr.changed td { background: color-mix(in srgb, var(--changed) 14%, transparent); }
+#change-view tr.changed td:first-child { box-shadow: inset 3px 0 var(--changed); }
+.cv-diff { font-weight: 600; }
+.cv-hint { margin-top: 10px; font-size: 11px; }

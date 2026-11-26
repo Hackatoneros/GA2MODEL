@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { openChangeView } from "./changes.js";
 
 const REVIEW_THRESHOLD = 0.8;
 const ROLE_COLOURS = { SHELL: 0x9fb3c8, HEAD: 0x8aa4bf, SUPPORT: 0x7d8792, NOZZLE: 0x3d8bd9 };
@@ -262,12 +263,21 @@ function renderDelta() {
   $("tab-delta").querySelectorAll(".card").forEach((card) =>
     card.addEventListener("click", () => {
       const change = state.deltas[card.dataset.d].changes[card.dataset.i];
-      showChangeEvidence(change);
-      focusPart(partForPath(change.path));
+      openChangeView(changeContext(), state.deltas[card.dataset.d], change.path);
     }),
   );
   recolour();
 }
+// What the change view (changes.js) reads from here; showing a change keeps the old card click.
+const changeContext = () => ({
+  state, api, valuesOf, objectKey, objectLabel, objectRank, fmt, escapeHtml,
+  container: $("tab-delta"),
+  onShow: (change) => {
+    showChangeEvidence(change);
+    focusPart(partForPath(change.path));
+  },
+  onClose: renderDelta,
+});
 
 // ---------- 3D ----------
 const canvas = $("scene");
