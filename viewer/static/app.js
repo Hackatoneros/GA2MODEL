@@ -112,7 +112,9 @@ function origin(v) {
 function originChip(v) {
   const o = origin(v);
   const chip = o.key === "read" ? "" : `<span class="chip origin-${o.key}" title="${escapeHtml(o.why)}">${o.text}</span>`;
-  return chip + (v?.review === "approved" ? `<span class="chip origin-approved">✓ approved</span>` : "");
+  // "reviewed in rev1": the decision was taken in an earlier revision and the value has not changed.
+  const kept = (v?.checks ?? []).find((c) => c.startsWith("reviewed in "))?.replace("reviewed", "");
+  return chip + (v?.review === "approved" ? `<span class="chip origin-approved">✓ approved${escapeHtml(kept ?? "")}</span>` : "");
 }
 const escapeHtml = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
@@ -569,7 +571,7 @@ function reviewCard(path) {
       ? `<div class="error-note">Not saved: ${escapeHtml(state.reviewErrors.get(path))}</div>`
       : "";
   const body = isGuess(v) ? guessCard(path, v, off) : readCard(path, v, off);
-  const asked = (v?.checks ?? []).find((c) => c.startsWith("changed since approved"));
+  const asked = (v?.checks ?? []).find((c) => c.startsWith("changed since reviewed"));
   const again = asked ? `<div class="warn-note">↻ ${escapeHtml(cap(asked))}: check it again.</div>` : "";
   return `<div class="card${busy ? " saving" : ""}${isGuess(v) ? " guess" : ""}${isFlagged(path) ? " flagged" : ""}" data-path="${escapeHtml(path)}">${again}${body}${note}${v ? noteBox(path, "value", true) : ""}</div>`;
 }
@@ -1028,7 +1030,10 @@ function deltaRow(d, di, { c }) {
     : `<span class="delta-field">${escapeHtml(fieldName(c.path))}</span> ${escapeHtml(deltaValue(c.old))} → <b>${escapeHtml(deltaValue(c.new))}</b>`;
   const step = typeof c.delta === "number" && c.delta ? ` <span class="muted">(${c.delta > 0 ? "+" : "−"}${Math.abs(c.delta)}${c.unit ? " " + escapeHtml(c.unit) : ""})</span>` : "";
   const first = firstStated(c) ? ` <span class="chip" title="Not read in ${d.from_revision}: check before treating it as a design change">first stated</span>` : "";
-  return `<div class="delta-row" data-d="${di}" data-open="${escapeHtml(c.path)}" title="${escapeHtml(c.summary)}"><span class="swatch" style="background:${css(STATUS_VAR[c.kind])}"></span>${what}${whole ? "" : step}${first}</div>`;
+  // Reviewed in the earlier revision and different now: it is back in the Review queue.
+  const again = state.rev === d.to_revision && (valueAt(c.path)?.checks ?? []).some((ch) => ch.startsWith("changed since reviewed")) && valueAt(c.path).review === "draft";
+  const recheck = again ? ` <span class="chip missing" title="You reviewed this value in ${d.from_revision} and it changed: check it again in Review">↻ check again</span>` : "";
+  return `<div class="delta-row" data-d="${di}" data-open="${escapeHtml(c.path)}" title="${escapeHtml(c.summary)}"><span class="swatch" style="background:${css(STATUS_VAR[c.kind])}"></span>${what}${whole ? "" : step}${first}${recheck}</div>`;
 }
 function deltaGroup(d, di, key, items) {
   const kind = items.find(({ c }) => c.path === key && c.kind !== "modified")?.c.kind ?? "modified";

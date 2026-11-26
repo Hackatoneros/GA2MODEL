@@ -19,7 +19,8 @@ REQUIRED = {"shell.inner_diameter": "mm", "shell.tangent_length": "mm"}
 # Checks that send a value back to the engineer whatever its confidence: one they marked as
 # wrong without knowing the right value, and one approved in an earlier revision that changed.
 FLAG_CHECK = "flagged by engineer"
-RECHECK_CHECK = "changed since approved in"
+RECHECK_CHECK = "changed since reviewed in"
+KEPT_CHECK = "reviewed in"  # "reviewed in rev1": a decision carried over to an unchanged value
 ENGINEER_CHECKS = (FLAG_CHECK, RECHECK_CHECK)
 
 
@@ -101,6 +102,47 @@ def _flag(current: Value, decision: dict) -> Value:
         current.review = "draft"
         current.checks.append(f"{FLAG_CHECK}: {note}" if note else FLAG_CHECK)
     return current
+
+
+def _reading(value: Value) -> str | None:
+    """What the documents say for a value: the text of its first source that is not the engineer."""
+    return next((s.raw_text for s in value.sources if s.method != "human"), None)
+
+
+def inherit_review(eq: Equipment, previous: Equipment, decisions: dict[str, dict]) -> Equipment:
+    """Carry the engineer's work from the previous revision. A value they approved or corrected
+    there and that reads the same here keeps that decision; one that changed goes back to the
+    queue saying so. Decisions taken in this revision (`decisions`) are left alone."""
+    earlier = previous.revision or "the previous revision"
+    for path, old in iter_values(previous):
+        current = get_value(eq, path)
+        if old.review == "draft" or path in decisions or current is None:
+            continue
+        if current.review != "draft" or not current.known:
+            continue
+        same_value = current.value == old.value and current.unit == old.unit
+        same_reading = _reading(current) is not None and _reading(current) == _reading(old)
+        if same_value:
+            current.review = old.review
+            current.checks = [*current.checks, f"{KEPT_CHECK} {earlier}"]
+        elif old.review == "corrected" and same_reading:
+            # The drawing says the same as when the engineer corrected it: the correction stands.
+            human = [s for s in old.sources if s.method == "human"]
+            current = current.model_copy(
+                update={
+                    "value": old.value,
+                    "unit": old.unit,
+                    "confidence": 1.0,
+                    "review": "corrected",
+                    "sources": [*human, *current.sources],
+                    "checks": ["human correction", f"{KEPT_CHECK} {earlier}"],
+                }
+            )
+        elif not any(c.startswith(RECHECK_CHECK) for c in current.checks):
+            was = f"{old.value} {old.unit}" if old.unit else f"{old.value}"
+            current.checks = [*current.checks, f"{RECHECK_CHECK} {earlier}: it was {was}"]
+        set_value(eq, path, current)
+    return eq
 
 
 def apply_review(eq: Equipment, decisions: dict[str, dict]) -> Equipment:

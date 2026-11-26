@@ -38,7 +38,13 @@ from ga2model.geometry import build_parts
 from ga2model.ifc import validate_ifc, write_delta_ifc, write_ifc
 from ga2model.ingest import TagDocuments, discover, load_pages
 from ga2model.memory import MemoryStore, apply_memory
-from ga2model.review import apply_review, load_review, review_queue, reviewed_status
+from ga2model.review import (
+    apply_review,
+    inherit_review,
+    load_review,
+    review_queue,
+    reviewed_status,
+)
 from ga2model.schema import DocumentRef, Equipment, Finding, TextChange, get_value
 from ga2model.versioning import commit, commit_delta, last_commit
 
@@ -121,6 +127,8 @@ def publish(
         and ((current := get_value(eq, path)) is None or current.value != decision["value"])
         for path, decision in decisions.items()
     )
+    if previous is not None:
+        eq = inherit_review(eq, previous, decisions)
     eq = apply_review(eq, decisions)
     if corrected or remembered:
         eq = refresh_derived(eq)
