@@ -3,8 +3,9 @@ reads): the only thing the interpreter may produce, the only thing the knowledge
 
 A *card* is one of two kinds:
 - `directive`: a change for this equipment (or every equipment of a type) that code applies the
-  same way every time: `set` a value the engineer stated, `default` where nothing was read,
-  `carry_from_revision` what another revision of the equipment read;
+  same way every time: `set` a value the engineer stated, `add` an amount they stated to the
+  current value (code computes the result once and stores it as a `set`), `default` where
+  nothing was read, `carry_from_revision` what another revision of the equipment read;
 - `knowledge`: how drawings are written, of a fixed class, tied to the words that are printed
   (`triggers`), for the generaliser to read other drawings.
 
@@ -19,7 +20,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 CardKind = Literal["directive", "knowledge"]
-DirectiveOp = Literal["set", "default", "carry_from_revision"]
+DirectiveOp = Literal["set", "add", "default", "carry_from_revision"]
 KnowledgeClass = Literal[
     "label_alias",  # key: schema path; triggers: the label as printed ("P. DIS.")
     "header_alias",  # key: schedule column; triggers: the header as printed ("COTA EJE")
@@ -29,7 +30,7 @@ KnowledgeClass = Literal[
     "equipment_convention",  # key: equipment type; a convention of that type
 ]
 CardScope = Literal["this_revision", "this_equipment", "equipment_type"]
-DIRECTIVE_OPS = ("set", "default", "carry_from_revision")
+DIRECTIVE_OPS = ("set", "add", "default", "carry_from_revision")
 KNOWLEDGE_CLASSES = (
     "label_alias",
     "header_alias",
@@ -48,7 +49,7 @@ class Card(BaseModel):
     key: str  # schema path (`*` allowed in directives) or schedule column
     quote: str  # exact words of the engineer's message this card comes from
     scope: CardScope = "this_equipment"
-    value: str = ""  # directive set/default: the value as the engineer said it
+    value: str = ""  # directive set/add/default: the value (add: the amount) as said
     unit: str = ""
     from_revision: str = ""  # directive carry_from_revision
     triggers: list[str] = Field(default_factory=list)  # knowledge: words as printed

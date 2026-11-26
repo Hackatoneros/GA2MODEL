@@ -25,7 +25,7 @@ from pathlib import Path
 
 from ga2model.config import DATA_DIR, VLM_MODEL
 from ga2model.extract.layout import rows, text_of
-from ga2model.extract.readers.local_vlm import HTTP_BAD_REQUEST, _answer_text, _post
+from ga2model.extract.readers.local_vlm import _answer_text, _post
 from ga2model.extract.units import normalize
 from ga2model.ingest import discover, load_pages
 from ga2model.memory.contract import (
@@ -38,7 +38,7 @@ from ga2model.memory.contract import (
 from ga2model.memory.episodes import Directive, Scope
 from ga2model.memory.session import ChatTurn, Proposal, Session, build_preview
 from ga2model.memory.wiki import Evidence, Rejected, WikiEntry, check_form, check_grounded
-from ga2model.schema import Equipment, Nozzle, iter_values
+from ga2model.schema import Equipment, Nozzle, get_value, iter_values
 
 EQUIPMENT_FILE = "equipment.json"
 NOZZLE_FIELDS = sorted(set(Nozzle.model_fields) - {"mark"})
@@ -49,6 +49,13 @@ MAX_PREVIEW_LINES = 10
 MAX_ANSWER_TOKENS = 2048
 MIN_WORD_CHARS = 3
 SEPARATORS = re.compile(r"[\s.,']")
+TO_MM = {"mm": 1.0, "cm": 10.0, "m": 1000.0}
+ANSWER_FORMAT = (
+    "\n\n(Answer with only one JSON object, no other text, like:"
+    ' {"reply": "...", "question": "", "cards": [{"kind": "directive", "type": "add",'
+    ' "key": "support.height", "quote": "...", "scope": "this_equipment", "value": "5",'
+    ' "unit": "mm", "from_revision": "", "triggers": [], "statement": ""}]})'
+)
 
 SYSTEM = """You turn what an engineer says about the draft 3D model of one piece of equipment
 (vessel, column, tank) into cards. The model was reconstructed from its General Arrangement
@@ -57,6 +64,9 @@ drawing (GA) and data sheet. The engineer writes or speaks in Spanish or English
 A card is one of:
 - kind "directive": a change for this equipment. type:
   - "set": the engineer states the value of a field (value + unit as they said it);
+  - "add": the engineer states an amount to add to the current value ("súmale 5", "500 mm
+    más"); value is that amount, negative to subtract ("quítale 5" -> -5). Never compute the
+    result yourself;
   - "default": a value to use only where nothing was read;
   - "carry_from_revision": copy what another revision read (from_revision, e.g. "rev1").
   key: a path from VALID PATHS (`*` allowed for nozzles, e.g. nozzles.*.projection).
@@ -157,31 +167,27 @@ def _context(session: Session, rev_dir: Path, eq: Equipment, text: str) -> str:
 
 # ---------- one request ----------
 def _ask(system: str, messages: list[dict]) -> Interpretation:
-    schema = answer_schema()
+    """The Databricks endpoint refuses structured output for these models, so the schema goes in
+    the prompt, the format reminder at the end of the last message, and code validates."""
+    schema = json.dumps(answer_schema())
+    last = messages[-1] | {"content": messages[-1]["content"] + ANSWER_FORMAT}
     payload = {
         "model": VLM_MODEL,
-        "messages": [{"role": "system", "content": system}, *messages],
-        "temperature": 0,
+        "messages": [
+            {"role": "system", "content": f"{system}\n\nAnswer JSON schema:\n{schema}"},
+            *messages[:-1],
+            last,
+        ],
         "max_tokens": MAX_ANSWER_TOKENS,
-        "response_format": {
-            "type": "json_schema",
-            "json_schema": {"name": "cards", "schema": schema, "strict": True},
-        },
     }
+    choice = _post(payload)
+    text = _answer_text(choice)
     try:
-        choice = _post(payload)
-    except urllib.error.HTTPError as err:
-        if err.code != HTTP_BAD_REQUEST:
-            raise
-        plain = {k: v for k, v in payload.items() if k not in ("temperature", "response_format")}
-        plain["messages"][0] = {
-            "role": "system",
-            "content": system
-            + "\nReply with only a JSON object matching this JSON schema:\n"
-            + json.dumps(schema),
-        }
-        choice = _post(plain)
-    return Interpretation.model_validate_json(_answer_text(choice))
+        return Interpretation.model_validate_json(text)
+    except ValueError:
+        # The model answered in prose (it does so when it wants to ask): show it as a question,
+        # with no cards, so nothing can change on an answer the code could not check.
+        return Interpretation(reply="", question=text.strip() or "¿Puedes repetirlo?")
 
 
 # ---------- validation, by code ----------
@@ -222,15 +228,41 @@ def _scope(session: Session, eq: Equipment, card: Card) -> Scope:
     return Scope(tag=session.tag)
 
 
+def _number(text: str) -> float:
+    try:
+        return float(text.replace(",", "."))
+    except ValueError as err:
+        raise Rejected(f"{text!r} is not a number") from err
+
+
+def _added(card: Card, eq: Equipment) -> tuple[float, str | None]:
+    """`add`: the current value plus the stated amount, in the field's unit."""
+    current = get_value(eq, card.key)
+    if current is None or current.number is None:
+        raise Rejected(f"{card.key} has no number to add to")
+    amount = _number(card.value)
+    unit = current.unit
+    if card.unit and card.unit != unit:
+        if card.unit not in TO_MM or unit not in TO_MM:
+            raise Rejected(f"cannot add {card.unit} to a value in {unit}")
+        amount = amount * TO_MM[card.unit] / TO_MM[unit]
+    return round(current.number + amount, 6), unit
+
+
 def _directive(card: Card, session: Session, eq: Equipment, rev_dir: Path) -> Proposal:
     if card.type not in DIRECTIVE_OPS:
         raise Rejected(f"unknown operation {card.type!r}")
     if not _valid_path(eq, card.key):
         raise Rejected(f"{card.key} is not a field of this equipment")
+    op, unit = card.type, card.unit or None
     if card.type == "carry_from_revision":
         if card.from_revision not in _revisions(rev_dir):
             raise Rejected(f"there is no revision {card.from_revision!r}")
         value = None
+    elif card.type == "add":
+        if "*" in card.key or not _value_in_quote(card.value.lstrip("-+"), card.quote):
+            raise Rejected(f"the amount {card.value!r} is not in your words")
+        (value, unit), op = _added(card, eq), "set"
     else:
         if not card.value or not _value_in_quote(card.value, card.quote):
             raise Rejected(f"the value {card.value!r} is not in your words")
@@ -239,15 +271,17 @@ def _directive(card: Card, session: Session, eq: Equipment, rev_dir: Path) -> Pr
         except ValueError:
             value = card.value
     directive = Directive(
-        op=card.type,
+        op=op,
         path=card.key,
         value=value,
-        unit=card.unit or None,
+        unit=unit,
         from_revision=card.from_revision or None,
     )
+    said = card.value or card.from_revision
     return Proposal(
         kind="directive",
-        explanation=f"{card.type} {card.key} = {card.value or card.from_revision} {card.unit}",
+        explanation=f"{card.type} {card.key} {said} {card.unit}".strip()
+        + (f" -> {value} {unit or ''}" if card.type == "add" else ""),
         directive=directive,
         scope=_scope(session, eq, card),
         card=card,
