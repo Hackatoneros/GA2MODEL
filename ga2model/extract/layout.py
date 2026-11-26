@@ -151,6 +151,9 @@ def parse_field(spec: FieldSpec, text: str) -> tuple[float | str, str | None] | 
         r"\b(?:SA\s*-?\s*\d|ASTM|AISI|UNS|SS\s*\d|S\d{3}|CS\b|STAINLESS|CARBON STEEL)", norm
     ):
         return None
+    # An equipment tag carries a number (`BF-C-0003`, `62T02`): `EQUIPO: a presion.` is prose.
+    if spec.path == "tag" and not re.search(r"\d", norm):
+        return None
     if spec.path == "design.code" and not re.search(
         r"\b(?:ASME|API|(?:DIN\s*)?EN\s*\d|BS\s*\d|PD\s*\d)", norm
     ):

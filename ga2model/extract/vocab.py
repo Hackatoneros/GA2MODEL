@@ -220,6 +220,11 @@ def keyword_match(text: str, table: dict[str, tuple[str, ...]]) -> str | None:
     return None
 
 
+def keyword_matches(text: str, table: dict[str, tuple[str, ...]]) -> set[str]:
+    """Every key of `table` with a keyword in `text`."""
+    return {key for key in table if keyword_match(text, {key: table[key]})}
+
+
 def clean_mark(text: str) -> str:
     """One spelling per nozzle across documents: `N-1`, `N01` and `N1` are all `N1`."""
     return re.sub(r"(?<=[A-Z])0+(?=\d)", "", text.replace("-", ""))

@@ -23,7 +23,13 @@ from ga2model.extract.sides import side_candidates
 from ga2model.extract.tables import nozzle_table
 from ga2model.extract.units import normalize
 from ga2model.extract.vesor import read_plan_views
-from ga2model.extract.vocab import EQUIPMENT_TYPES, HEAD_KINDS, SUPPORT_KINDS, keyword_match
+from ga2model.extract.vocab import (
+    EQUIPMENT_TYPES,
+    HEAD_KINDS,
+    SUPPORT_KINDS,
+    keyword_match,
+    keyword_matches,
+)
 from ga2model.ingest import Page, Token
 from ga2model.schema import HORIZONTAL_VESSEL, Source
 
@@ -68,12 +74,18 @@ SADDLES_HORIZONTAL_BONUS = 0.1
 ORIENTATION = {"horizontal_vessel": "horizontal", "vertical_vessel": "vertical"}
 
 
+OPTIONS = re.compile(r"\b(?:OTHERS|OTROS|ETC)\b")
+
+
 def _keyword_reading(
     context: DrawingContext, path: str, table: dict[str, tuple[str, ...]], run: list[Token]
 ) -> Candidate | None:
     text = normalize(text_of(run))
     key = keyword_match(text, table)
     if key is None:
+        return None
+    # `SUPPORTS (Saddles, skirt, legs, brackets, others)`: a list of options, not a statement.
+    if path == "support.kind" and (len(keyword_matches(text, table)) > 1 or OPTIONS.search(text)):
         return None
     source = context.source(run)
     if path == "equipment_type" and source.component == "nozzle":
