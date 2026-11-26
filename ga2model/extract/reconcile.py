@@ -78,6 +78,7 @@ DEFAULT_PACKAGE_MM = {
 }
 PACKAGE_WIDTH_RATIO = 0.4  # of the length, when only the length is read
 SHAFT_HEIGHT_RATIO = 0.4  # of the machines' height over the base: where the shaft line runs
+TERMINAL_CLEARANCE_MM = 150.0  # the lowest terminal point stands at least this far above the base
 
 
 def _agree(a: float | str, b: float | str, relative: bool = True) -> bool:
@@ -821,10 +822,21 @@ def _derive_package(eq: Equipment) -> None:
     for field, value in defaults.items():
         _fill(eq, f"package.{field}", _default(value, "mm", f"typical {eq.equipment_type.value}"))
     base, height = eq.package.base_height, eq.package.height
-    if not eq.package.shaft_height.known and base.number is not None and height.number:
-        shaft = round(base.number + SHAFT_HEIGHT_RATIO * (height.number - base.number), 1)
-        note = f"{SHAFT_HEIGHT_RATIO} of the height over the base"
-        _fill(eq, "package.shaft_height", _derived(shaft, "mm", [base, height], note))
+    if eq.package.shaft_height.known or base.number is None or not height.number:
+        return
+    shaft = round(base.number + SHAFT_HEIGHT_RATIO * (height.number - base.number), 1)
+    note = f"{SHAFT_HEIGHT_RATIO} of the height over the base"
+    inputs = [base, height]
+    # Terminal points are measured from the shaft line: the lowest one is still on the package.
+    lowest = min((n.z for n in eq.nozzles if n.z.number is not None), key=lambda v: v.number,
+                 default=None)  # fmt: skip
+    if lowest is not None and -lowest.number + TERMINAL_CLEARANCE_MM > shaft:
+        shaft = -lowest.number + TERMINAL_CLEARANCE_MM
+        note = (
+            f"lowest terminal point {lowest.number:g} below the shaft + {TERMINAL_CLEARANCE_MM:g}"
+        )
+        inputs = [lowest]
+    _fill(eq, "package.shaft_height", _derived(shaft, "mm", inputs, note))
 
 
 def _to_base(eq: Equipment, cand: Candidate) -> Candidate:
