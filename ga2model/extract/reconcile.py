@@ -469,8 +469,46 @@ def _course_thickness(eq: Equipment) -> Value | None:
     return _derived(thickness, "mm", inputs, "shell courses: thickness of most of the length")
 
 
+def _course_diameters(eq: Equipment) -> tuple[Value, Value] | None:
+    """Inside diameters at the bottom and top tangent lines of a shell of several diameters."""
+    courses = eq.shell.courses
+    if not courses or any(c.inner_diameter.number is None for c in courses):
+        return None
+    last = courses[-1]
+    top = last.top_inner_diameter if last.top_inner_diameter.known else last.inner_diameter
+    return courses[0].inner_diameter, top
+
+
+def _main_diameter_from_courses(eq: Equipment) -> None:
+    """A shell of several diameters: its main inside diameter is the longest section's, the
+    same in every revision (a read `I.D. 2600` of the short bottom section, or a ring's
+    `I.D. 2846`, is not the shell's); the reading it replaces is reported."""
+    courses = [c for c in eq.shell.courses if c.inner_diameter.number and c.length.number]
+    if not courses or len(courses) != len(eq.shell.courses):
+        return
+    read = eq.shell.inner_diameter
+    longest = max(courses, key=lambda c: c.length.number)
+    if read.number and _agree(read.number, longest.inner_diameter.number):
+        return
+    note = "the longest shell section's inside diameter"
+    eq.shell.inner_diameter = _derived(
+        longest.inner_diameter.number, "mm", [longest.inner_diameter], note
+    )
+    if read.number:
+        eq.findings.append(
+            Finding(
+                path="shell.inner_diameter",
+                severity="conflict",
+                message=f"shell.inner_diameter: {read.number:g} mm read is not the main "
+                f"(longest) section's; {longest.inner_diameter.number:g} mm used",
+                sources=read.sources,
+            )
+        )
+
+
 def _derive(eq: Equipment) -> None:
     _derive_type(eq)
+    _main_diameter_from_courses(eq)
     if (from_courses := _course_thickness(eq)) is not None:
         _fill(eq, "shell.thickness", from_courses)
     _fill(eq, "shell.thickness", _default(DEFAULT_SHELL_THICKNESS_MM, "mm", "not found"))
@@ -483,8 +521,11 @@ def _derive(eq: Equipment) -> None:
                 note = "course material not stated: shell material"
                 derived = _derived(eq.design.material.value, None, [eq.design.material], note)
                 _fill(eq, f"shell.courses.{number}.material", derived)
-    diameter = eq.shell.inner_diameter
+    ends = _course_diameters(eq)  # a shell of several diameters: each head closes its own
     for position in ("top", "bottom"):
+        diameter = eq.shell.inner_diameter
+        if ends:
+            diameter = ends[0] if position == "bottom" else ends[1]
         head = find_head(eq, position)
         crown = head.crown_radius if head else Value()
         if crown.number and diameter.number and not _roof_sphere(crown.number, diameter.number):
@@ -559,8 +600,10 @@ def _face_past_head(nozzle: Nozzle, tls: tuple[float, float]) -> Value | None:
     line: its face stands the standout beyond it, along the axis."""
     projection = _read_projection(nozzle)
     where = nozzle.location.value
-    if projection is None or where not in ("top_head", "bottom_head") or not _was_read(
-        nozzle.location
+    if (
+        projection is None
+        or where not in ("top_head", "bottom_head")
+        or not _was_read(nozzle.location)
     ):
         return None
     top = where == "top_head"

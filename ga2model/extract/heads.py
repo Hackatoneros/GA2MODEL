@@ -92,7 +92,7 @@ def head_callouts(page: Page) -> list[HeadCallout]:
     return found
 
 
-def _end_marks(pages: list[Page]) -> dict[str, list[Token]]:
+def end_marks(pages: list[Page]) -> dict[str, list[Token]]:
     """The `T.T.L.` and `B.T.L.` marks at the tangent lines, not the pair a dimension's text
     names together (`34600 T.T.L. TO B.T.L.`)."""
     found = {
@@ -130,7 +130,7 @@ def head_thickness(pages: list[Page], horizontal: bool) -> list[Candidate]:
         callouts = head_callouts(page) if page.has_text else []
         if not callouts:
             continue
-        marks = _end_marks([page])
+        marks = end_marks([page])
         found = []
         for callout in callouts:
             others = [c for c in callouts if c is not callout]

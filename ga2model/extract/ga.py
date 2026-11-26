@@ -18,6 +18,7 @@ from ga2model.extract.layout import labelled_values, text_of
 from ga2model.extract.main_dims import main_dimensions
 from ga2model.extract.material import shell_material
 from ga2model.extract.nozzle_positions import nozzle_positions
+from ga2model.extract.sections import section_candidates, shell_sections
 from ga2model.extract.sides import side_candidates
 from ga2model.extract.tables import nozzle_table
 from ga2model.extract.units import normalize
@@ -204,13 +205,21 @@ def read_pages(pages: list[Page]) -> list[Candidate]:
     found += head_thickness(pages, _best(found, "equipment_type") == HORIZONTAL_VESSEL)
     rings = [ring for page in pages if page.has_text for ring in bom_rings(page)]
     rings = rings or [ring for page in pages if page.has_text for ring in chain_rings(page)]
+    length, height = (
+        _number(_best(found, "shell.tangent_length")),
+        _number(_best(found, "support.height")),
+    )
     if rings:
-        length, height = _best(found, "shell.tangent_length"), _best(found, "support.height")
         top_first = _best(found, "equipment_type") != HORIZONTAL_VESSEL
-        found += bom_courses(
-            rings,
-            length if isinstance(length, float) else None,
-            height if isinstance(height, float) else None,
-            top_first,
-        )
+        found += bom_courses(rings, length, height, top_first)
+    if not any(".courses." in c.path for c in found):
+        thickness = _number(_best(found, "shell.thickness"))
+        for page in pages:
+            if sections := shell_sections(page, length, thickness, height):
+                found += section_candidates(sections)
+                break
     return found
+
+
+def _number(value: float | str | None) -> float | None:
+    return float(value) if isinstance(value, int | float) else None
