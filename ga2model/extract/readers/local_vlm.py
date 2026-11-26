@@ -41,7 +41,7 @@ from ga2model.extract.tables import CELL_PARSERS
 from ga2model.extract.units import normalize, numbers, parse_length
 from ga2model.extract.vocab import FIELDS, NOZZLE_MARK, clean_mark
 from ga2model.ingest import Page, Token, render_png, union_bbox
-from ga2model.schema import BBox, Equipment, Source, get_value
+from ga2model.schema import BBox, Equipment, Source, Value, get_value
 
 PROMPT_VERSION = "v1"
 HTTP_BAD_REQUEST = 400
@@ -101,7 +101,14 @@ PACKAGE_HINTS = {
     "package.driver_end": "where the driver (motor, turbine) stands in the front view: left or "
     "right of the driven machine",
 }
-NOZZLE_KEYS = ("size", "rating", "facing", "service", "elevation", "orientation", "projection")
+NOZZLE_KEYS = (
+    "size", "rating", "facing", "service", "elevation", "orientation", "projection", "radius"
+)  # fmt: skip
+TO_TANGENT = re.compile(r"(?:TO|FROM|A LA)\s*(?:THE\s*)?T\.?\s?L")
+# Where a nozzle stands, as the model is asked to word it (a tank's roof is its top head). Only
+# a head is taken, for a nozzle without a written elevation: an elevation places it better.
+LOCATIONS = {"shell": None, "top head": "top_head", "bottom head": "bottom_head"}
+PLACE_FIELDS = ("location", "elevation", "orientation", "offset")
 
 
 def _open(request: urllib.request.Request, timeout: float) -> dict:
@@ -197,6 +204,7 @@ def gaps(eq: Equipment) -> list[str]:
 
 def _schema(paths: list[str]) -> dict:
     nozzle_props = {key: {"type": "string"} for key in ("mark", *NOZZLE_KEYS)}
+    nozzle_props["location"] = {"type": "string", "enum": list(LOCATIONS)}
     return {
         "type": "object",
         "properties": {
@@ -222,7 +230,25 @@ def _schema(paths: list[str]) -> dict:
     }
 
 
-def _prompt(paths: list[str], want_nozzles: bool, mechanical: bool = False) -> str:
+def _read(value: Value) -> bool:
+    return bool(value.sources) and value.sources[0].method != "default"
+
+
+def open_positions(eq: Equipment) -> dict[str, set[str]]:
+    """The nozzles the rules gave no elevation, each with the position fields they left unread:
+    the model is asked where the drawing puts them."""
+    return {
+        n.mark: {f for f in PLACE_FIELDS if not _read(getattr(n, f))}
+        for n in eq.nozzles
+        if n.state.value != "deleted"
+        and n.kind.value != "surface_sensor"
+        and not _read(n.elevation)
+    }
+
+
+def _prompt(
+    paths: list[str], want_nozzles: bool, mechanical: bool = False, unplaced: tuple[str, ...] = ()
+) -> str:
     subject = (
         "machine packages (a pump or compressor with its driver on a baseplate)"
         if mechanical
@@ -247,6 +273,18 @@ def _prompt(paths: list[str], want_nozzles: bool, mechanical: bool = False) -> s
             "List every row of the nozzle schedule: mark (N1, N2...), size, rating, facing, "
             "service, elevation, orientation (angle), projection, each copied exactly."
         )
+        if unplaced:
+            lines.append(
+                "Above all find where the drawing places these nozzles: "
+                + ", ".join(unplaced)
+                + ". For each give: the elevation exactly as written next to its mark or in its "
+                "table row (`EL. +1300`, `+8340 TO T.L.`, `Elv.+475`); its orientation angle from "
+                "the plan view or the table (`287°`); its location, `shell`, `top head` (a roof "
+                "is the top head) or `bottom head`, from the view or table section it is drawn "
+                "in (none for a nozzle inside the vessel, on an internal floating roof); and, on "
+                "a head or roof, its radius from the vessel axis (`R7550`). Leave out what is "
+                "not written."
+            )
     else:
         lines.append("Return an empty `nozzles` list.")
     return "\n".join(lines)
@@ -456,12 +494,21 @@ def _read_answer(page: Page, tile: BBox, answer: dict) -> list[Candidate]:
         mark = clean_mark(normalize(row.get("mark", "")))
         if not NOZZLE_MARK.match(mark):
             continue
+        where = LOCATIONS.get(str(row.get("location", "")).strip().lower())
+        if where and CELL_PARSERS["elevation"][0](row.get("elevation") or "") is None:
+            path = f"nozzles.{mark}.location"
+            found.append(_candidate(path, where, None, page, tile, row["location"]))
         for key in NOZZLE_KEYS:
             text = row.get(key) or ""
             parser, unit, field = CELL_PARSERS[key]
             value = parser(text) if text else None
-            if value is not None:
-                found.append(_candidate(f"nozzles.{mark}.{field}", value, unit, page, tile, text))
+            if value is None:
+                continue
+            cand = _candidate(f"nozzles.{mark}.{field}", value, unit, page, tile, text)
+            if key == "elevation" and TO_TANGENT.search(normalize(text)):
+                # `+8340 TO T.L.`: measured from the bottom tangent line, not the base
+                cand.source.reference, cand.source.datum = "tangent", "bottom_tl"
+            found.append(cand)
     return found
 
 
@@ -481,15 +528,50 @@ def read_gaps(pages: list[Page], eq: Equipment, model: str) -> list[Candidate]:
         paths = list(PACKAGE_HINTS)
     else:
         paths = [*KEY_FIELDS, *(p for p in gaps(eq) if p not in KEY_FIELDS)]
-    want_nozzles = not eq.nozzles
+    unplaced = {} if eq.mechanical else open_positions(eq)
+    want_nozzles = not eq.nozzles or bool(unplaced)
     if not paths and not want_nozzles:
         return []
-    prompt, schema = _prompt(paths, want_nozzles, eq.mechanical), _schema(paths)
+    prompt = _prompt(paths, want_nozzles, eq.mechanical, tuple(unplaced))
+    schema = _schema(paths)
     found: list[Candidate] = []
     for page in pages:
         for tile in tiles(page):
             found += _read_answer(page, tile, _ask(page, tile, prompt, schema, model))
-    return _package_majority(found) if eq.mechanical else found
+    if eq.mechanical:
+        return _package_majority(found)
+    if eq.nozzles:  # the schedule was read: only where the unplaced nozzles stand is wanted
+        found = [c for c in found if _wanted(c.path, unplaced)]
+    frames = _elevation_frames(eq)
+    for cand in found:
+        frame = frames.get((cand.source.document, cand.source.page))
+        if cand.path.endswith(".elevation") and cand.source.datum is None and frame:
+            cand.source.reference, cand.source.datum = frame
+    return found
+
+
+def _elevation_frames(eq: Equipment) -> dict[tuple[str, int | None], tuple[str, str]]:
+    """Per page, where the rules found its elevations measured from, when not the base: the
+    model copies a callout (`EL. 29200`) as written, in the same frame as its neighbours."""
+    seen: dict[tuple[str, int | None], Counter] = defaultdict(Counter)
+    for nozzle in eq.nozzles:
+        source = nozzle.elevation.sources[0] if nozzle.elevation.sources else None
+        if source is None or source.method in {"default", "derived", "model"}:
+            continue
+        seen[(source.document, source.page)][(source.reference, source.datum)] += 1
+    frames = {}
+    for page, counts in seen.items():
+        (reference, datum), _ = counts.most_common(1)[0]
+        if datum is not None:
+            frames[page] = (reference, datum)
+    return frames
+
+
+def _wanted(path: str, unplaced: dict[str, set[str]]) -> bool:
+    if not path.startswith("nozzles."):
+        return True
+    _, mark, field = path.split(".", 2)
+    return field in unplaced.get(mark, ())
 
 
 def _answer_key(value: float | str) -> float | str:
