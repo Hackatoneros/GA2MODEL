@@ -87,8 +87,12 @@ EQUIPMENT_TYPES: dict[str, tuple[str, ...]] = {
 NOZZLE_COLUMNS: dict[str, tuple[str, ...]] = {
     "mark": ("MARK", "MARCA", "NOZZLE", "TOBERA", "BOQUILLA", "CONEXION", "ITEM", "REF", "POS"),
     "size": ("SIZE", "NOMINAL", "TAMANO", "DIAMETRO", "DIAM", "DN", "NPS"),
-    "rating": ("RATING", "CLASS", "CLASE", "SERIE"),
-    "facing": ("FACING", "FACE", "CARA", "TYPE", "TIPO"),
+    "rating": ("RATING", "CLASS", "CLASE", "SERIE", "PN"),
+    "facing": ("FACING", "FACE", "CARA"),
+    "flange_type": ("TYPE", "TIPO"),
+    "schedule": ("SCHEDULE", "SCHED", "SCH", "THICKNESS", "ESPESOR", "WALL"),
+    "standard": ("STANDARD", "NORMA"),
+    "remarks": ("REMARKS", "OBSERVACIONES", "NOTES", "NOTAS", "COMMENTS", "COMENTARIOS"),
     "service": ("SERVICE", "SERVICIO", "DESCRIPTION", "DESCRIPCION", "DENOMINACION", "DESIGNATION"),
     "elevation": (
         "ELEVATION",
@@ -157,12 +161,8 @@ def column_for(header_word: str, *, ocr: bool = False) -> str | None:
     if word in {
         "WEIGHT",
         "LENGTH",
-        "THICKNESS",
         "QUANTITY",
-        "SCHEDULE",
-        "STANDARD",
         "FLANGE",
-        "REMARKS",
         "PIECE",
     }:
         return None
