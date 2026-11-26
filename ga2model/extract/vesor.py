@@ -13,10 +13,13 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Callable
 
 from ga2model.extract.candidates import Candidate
+from ga2model.extract.dims import Dimension, find_dimensions
 from ga2model.extract.units import normalize
 from ga2model.extract.vocab import NOZZLE_MARK, clean_mark
+from ga2model.geometry.standards import pipe
 from ga2model.ingest import Circle, Page, Segment, Token, union_bbox
 from ga2model.schema import Source
 
@@ -55,6 +58,16 @@ TIP_TOL = (1.5, 0.15)  # leader tip off the flange rim: at most max(pt, share of
 HEAD_NOZZLE_RING = 0.9  # a head nozzle's flange lies within this share of the vessel radius
 MIN_FLANGE_PT = 2.0  # smaller circles are bolt holes or dots
 ON_AXIS_SHARE = 0.05  # a nozzle this close to the centre sits on the axis: it has no angle
+# Side outlets (a gooseneck over the top head): in plan, a pipe drawn from the axis out past
+# the vessel to a flange, with the dimension from the centre to that flange's face.
+OUTLET_CENTRE = 0.1  # the pipe and its dimension start this close to the centre, in radii
+OUTLET_PARALLEL_DEG = 2.0  # lines along (or square to) the direction within this angle
+OUTLET_EDGE_PT = 0.5  # pipe edge pieces this close across the direction are one edge
+OUTLET_JOIN_PT = 2.0  # and one line when their ends are this close along it
+OUTLET_RUN = 0.5  # the pipe edges are drawn at least this share of the way to the face
+OUTLET_FACE = (1.5, 0.02)  # the dimension ends on the face within max(pt, share of its length)
+OUTLET_FACE_SPAN = 0.8  # the face line covers at least this share of the pipe width
+OUTLET_OD_MATCH = 0.15  # measured pipe OD within this share of a mark's nominal OD names it
 
 
 def _bearing(circle: Circle, x: float, y: float) -> float:
@@ -429,8 +442,177 @@ def _beside_candidate(
     )
 
 
-def read_plan_views(page: Page, allowed_marks: set[str] | None = None) -> list[Candidate]:
-    """Read each labelled plan/section on a GA independently."""
+def _view_box(circle: Circle) -> tuple[float, float, float, float]:
+    return (
+        circle.cx - 2 * circle.r,
+        circle.cy - 2 * circle.r,
+        circle.cx + 2 * circle.r,
+        circle.cy + 2 * circle.r,
+    )
+
+
+Local = Callable[[float, float], tuple[float, float]]
+
+
+def _ray(circle: Circle, bearing: float) -> Local:
+    """Page point -> (along, across) the direction `bearing` from the view centre."""
+    rad = math.radians(bearing)
+    ux, uy, vx, vy = math.sin(rad), -math.cos(rad), math.cos(rad), math.sin(rad)
+
+    def local(x: float, y: float) -> tuple[float, float]:
+        dx, dy = x - circle.cx, y - circle.cy
+        return dx * ux + dy * uy, dx * vx + dy * vy
+
+    return local
+
+
+def _square(main: float, side: float) -> bool:
+    """A line whose extent is `main` one way and `side` the other runs that first way."""
+    return abs(main) > OUTLET_EDGE_PT and abs(side) <= abs(main) * math.tan(
+        math.radians(OUTLET_PARALLEL_DEG)
+    )
+
+
+def _drawn_from(spans: list[tuple[float, float]], start: float, end: float) -> bool:
+    """The pieces of one edge, joined, run unbroken from `start` (or before) to `end`."""
+    spans = sorted(spans)
+    if spans[0][0] > start:
+        return False
+    reach = spans[0][1]
+    for low, high in spans[1:]:
+        if low > reach + OUTLET_JOIN_PT:
+            break
+        reach = max(reach, high)
+    return reach >= end
+
+
+def _pipe_across(
+    segments: list[Segment], local: Local, start: float, face: float, radius: float
+) -> tuple[float, float] | None:
+    """(width, middle across) of the narrowest pipe drawn along the direction from the centre
+    at `start`: two edges either side of it, both drawn from the centre most of the way to the
+    face. A nozzle on the shell starts at the shell, and one standing on the head is a circle."""
+    near = OUTLET_CENTRE * radius
+    pieces = []
+    for seg in segments:
+        (a0, c0), (a1, c1) = local(seg.x0, seg.y0), local(seg.x1, seg.y1)
+        low, high = sorted((a0, a1))
+        if _square(a1 - a0, c1 - c0) and low >= start - near and high <= face + near:
+            pieces.append(((c0 + c1) / 2, low, high))
+    pieces.sort()
+    edges: list[list[tuple[float, float, float]]] = []
+    for piece in pieces:
+        if edges and piece[0] - edges[-1][-1][0] <= OUTLET_EDGE_PT:
+            edges[-1].append(piece)
+        else:
+            edges.append([piece])
+    run_to = start + OUTLET_RUN * (face - start)
+    drawn = [
+        sum(p[0] for p in edge) / len(edge)
+        for edge in edges
+        if _drawn_from([(low, high) for _, low, high in edge], start + near, run_to)
+    ]
+    pipes = [
+        (left - right, (left + right) / 2)
+        for left in drawn
+        for right in drawn
+        if right < left and abs(left + right) / 2 <= near and right < 0 < left
+    ]
+    return min(pipes) if pipes else None
+
+
+def _face_at(
+    segments: list[Segment], local: Local, face: float, length: float, width: float, middle: float
+) -> bool:
+    """A flange face drawn square to the direction where the dimension ends, across the pipe."""
+    tol = max(OUTLET_FACE[0], OUTLET_FACE[1] * length)
+    half = OUTLET_FACE_SPAN * width / 2
+    for seg in segments:
+        (a0, c0), (a1, c1) = local(seg.x0, seg.y0), local(seg.x1, seg.y1)
+        if not _square(c1 - c0, a1 - a0) or abs((a0 + a1) / 2 - face) > tol:
+            continue
+        if min(c0, c1) <= middle - half and max(c0, c1) >= middle + half:
+            return True
+    return False
+
+
+def _side_outlet(
+    page: Page, circle: Circle, bearing: float, dims: list[Dimension]
+) -> tuple[Dimension, float] | None:
+    """(dimension, pipe OD in mm) of a side outlet drawn in the direction `bearing`: a pipe from
+    the vessel axis out past the vessel to a flange, measured by a dimension from the centre to
+    that flange's face. The dimension also gives the view's scale, which sizes the pipe."""
+    local = _ray(circle, bearing)
+    for dim in dims:
+        seg = dim.segment
+        (a0, c0), (a1, c1) = local(seg.x0, seg.y0), local(seg.x1, seg.y1)
+        start, face = sorted((a0, a1))
+        if not _square(a1 - a0, c1 - c0) or abs(start) > OUTLET_CENTRE * circle.r:
+            continue
+        if face - start <= circle.r or dim.value_mm <= 0:
+            continue
+        pipe = _pipe_across(page.segments, local, start, face, circle.r)
+        if pipe is None:
+            continue
+        width, middle = pipe
+        if _face_at(page.segments, local, face, face - start, width, middle):
+            return dim, width * dim.value_mm / (face - start)
+    return None
+
+
+def _od_mismatch(measured: float, dn: float) -> float:
+    nominal = pipe(dn).outside_diameter
+    return abs(measured - nominal) / nominal
+
+
+def _side_outlet_candidates(
+    page: Page, named: list[tuple[Circle, str, float]], sizes: dict[str, float]
+) -> list[Candidate]:
+    """A side outlet found in a direction belongs to the mark of that direction whose pipe size
+    matches the pipe drawn: the marks of one angle are stacked together (`V1 L1 B1 L4` at
+    180°), and only the gooseneck is drawn from the axis."""
+    by_direction: dict[tuple[Circle, int], list[str]] = {}
+    for circle, mark, bearing in named:
+        if mark in sizes:
+            by_direction.setdefault((circle, round(bearing) % 360), []).append(mark)
+    if not by_direction:
+        return []
+    dims = find_dimensions(page, all_axes=True)
+    found = []
+    for (circle, bearing), marks in by_direction.items():
+        outlet = _side_outlet(page, circle, bearing, dims)
+        if outlet is None:
+            continue
+        dim, measured = outlet
+        mark = min(marks, key=lambda m: _od_mismatch(measured, sizes[m]))
+        if _od_mismatch(measured, sizes[mark]) > OUTLET_OD_MATCH:
+            continue
+        source = Source(
+            document=page.document,
+            page=page.number,
+            bbox=dim.token.bbox,
+            raw_text=(
+                f"{mark}: pipe drawn in plan from the axis to a flange {dim.token.text} out "
+                f"(OD {measured:.0f} mm at the dimension's scale): it turns out level"
+            ),
+            method="vector",
+            component="nozzle",
+            region_kind="drawing",
+            reference="axis",
+            view_bbox=_view_box(circle),
+        )
+        found += [
+            Candidate(f"nozzles.{mark}.outlet", "side", None, source, "dimension"),
+            Candidate(f"nozzles.{mark}.projection", dim.value_mm, "mm", source, "dimension"),
+        ]
+    return found
+
+
+def read_plan_views(
+    page: Page, allowed_marks: set[str] | None = None, sizes: dict[str, float] | None = None
+) -> list[Candidate]:
+    """Read each labelled plan/section on a GA independently. `sizes` (mark -> DN, from the
+    nozzle schedule) tells which mark a side outlet drawn in the plan belongs to."""
     from ga2model.extract.nozzle_positions import nozzle_marks
 
     circles = []
@@ -452,6 +634,7 @@ def read_plan_views(page: Page, allowed_marks: set[str] | None = None) -> list[C
             circles.append(circle)
     views = [(circle, _stubs(circle, page.segments)) for circle in circles]
     found = []
+    named: list[tuple[Circle, str, float]] = []  # (view, mark, page bearing of its direction)
     for mark, token in nozzle_marks(page, allowed_marks):
         inside = [i for i, c in enumerate(circles) if _distance(c, token.cx, token.cy) < c.r]
         if inside:
@@ -474,8 +657,11 @@ def read_plan_views(page: Page, allowed_marks: set[str] | None = None) -> list[C
             beside = _beside_written_angle(page, circle, token)
             if beside is not None:
                 found.append(_beside_candidate(page, circle, mark, token, *beside))
+                zero, sense = _frame(circle, page.tokens)
+                named.append((circle, mark, (zero + beside[0] * sense) % 360))
             continue
         bearing, bonus = hit
+        named.append((circle, mark, bearing))
         zero, sense = _frame(circle, page.tokens)
         angle = round(((bearing - zero) * sense) % 360, 1) % 360
         raw_angle = angle
@@ -507,4 +693,4 @@ def read_plan_views(page: Page, allowed_marks: set[str] | None = None) -> list[C
         found.append(
             Candidate(f"nozzles.{mark}.orientation", angle, "deg", source, "plan_angle", bonus)
         )
-    return found
+    return found + _side_outlet_candidates(page, named, sizes or {})

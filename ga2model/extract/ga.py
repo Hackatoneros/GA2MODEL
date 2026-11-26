@@ -155,6 +155,11 @@ def read_page(page: Page) -> list[Candidate]:
         return []
     schedule = nozzle_table(page) + nozzle_bubbles(page)
     marks = {c.path.split(".")[1] for c in schedule}
+    sizes = {
+        c.path.split(".")[1]: float(c.value)
+        for c in schedule
+        if c.path.endswith(".size_dn") and isinstance(c.value, int | float)
+    }
     positions = [
         c
         for c in nozzle_positions(page, marks or None)
@@ -167,7 +172,7 @@ def read_page(page: Page) -> list[Candidate]:
         + main_dimensions(page)
         + schedule
         + positions
-        + read_plan_views(page, marks or None)
+        + read_plan_views(page, marks or None, sizes)
         + dimension_candidates(page)
         + frame_candidates(page)
         + _keyword_candidates(page)
