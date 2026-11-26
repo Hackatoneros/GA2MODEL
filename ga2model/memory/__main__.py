@@ -40,9 +40,7 @@ def _wiki(show_all: bool) -> None:
 def _retire(item: str) -> None:
     wiki, store = Wiki(), MemoryStore()
     if item in wiki.entries():
-        entry = wiki.entries()[item]
-        entry.status = "retired"
-        wiki.save(entry)
+        wiki.set_status(item, "retired", "retired by hand")
     elif item in store.episodes():
         episode = store.get(item)
         episode.status = "rejected"
