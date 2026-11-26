@@ -1,10 +1,20 @@
 // Change view on the Delta tab: one changed object at a time (a nozzle, the support...), with
-// every value it has in both revisions side by side and the changed ones highlighted.
+// every value it has in both revisions side by side and the changed ones highlighted, and the
+// 3D scene isolated on that object: the older revision see-through, the newer one solid.
 // app.js passes what it needs in `ctx`; this module keeps no state between openings.
+import * as THREE from "three";
 
 const KIND_VAR = { added: "--added", modified: "--changed", removed: "--removed" };
+const OLD_OPACITY = 0.3; // the object as it was: see-through, so a move shows both places
+const REMOVED_OPACITY = 0.55; // a removed object only exists as it was: keep it visible
+const CONTEXT_OPACITY = 0.07; // the rest of the equipment, only to tell where the object sits
+const ZOOM_SIZES = 3; // camera distance, in diagonals of the object's box
+const MIN_DISTANCE_MM = 2500; // small nozzles: keep some of the shell around them in view
+const FLY_MS = 400;
 
 let view = null; // { ctx, delta, keys, index, before, after }
+// The isolated scene while the view is open, and what to put back when it closes.
+let stage = null; // { group, saved, blockClick, observer, flight }
 
 // The objects a delta touches, in the order the Review tab lists them.
 function changedObjects(ctx, delta) {
@@ -34,6 +44,119 @@ function diffText(change) {
   if (change.delta === null || change.delta === undefined) return "changed";
   const sign = change.delta > 0 ? "+" : "";
   return `${sign}${change.delta}${change.unit ? " " + change.unit : ""}`;
+}
+
+// ---------- 3D ----------
+const cssColour = (name) => new THREE.Color(getComputedStyle(document.body).getPropertyValue(name).trim());
+
+// Hide the normal scene and draw copies in a group of our own, so nothing of app.js's colouring
+// (recolour, ghosts, outlines) has to know about this view.
+function enterStage(ctx) {
+  const { camera, controls, model, ghosts, canvas, scene } = ctx;
+  const group = new THREE.Group();
+  scene.add(group);
+  // The canvas click of app.js would pick the hidden parts: swallow clicks while the view is open.
+  const blockClick = (event) => event.stopImmediatePropagation();
+  canvas.addEventListener("click", blockClick, { capture: true });
+  // A redraw of the Delta tab (new revision, a review decision) drops the view: put the scene back.
+  const observer = new MutationObserver(() => {
+    if (document.getElementById("change-view")) return;
+    view = null;
+    leaveStage(ctx);
+  });
+  observer.observe(ctx.container, { childList: true });
+  stage = {
+    group,
+    blockClick,
+    observer,
+    flight: 0,
+    saved: {
+      position: camera.position.clone(),
+      target: controls.target.clone(),
+      near: camera.near,
+      far: camera.far,
+      model: model.visible,
+      ghosts: ghosts.visible,
+    },
+  };
+  model.visible = false;
+  ghosts.visible = false;
+}
+
+function clearStage() {
+  for (const mesh of stage.group.children) mesh.material.dispose(); // geometry is app.js's
+  stage.group.clear();
+}
+
+function leaveStage(ctx) {
+  if (!stage) return;
+  const { camera, controls, model, ghosts, canvas, scene } = ctx;
+  clearStage();
+  scene.remove(stage.group);
+  canvas.removeEventListener("click", stage.blockClick, { capture: true });
+  stage.observer.disconnect();
+  const { saved } = stage;
+  camera.position.copy(saved.position);
+  controls.target.copy(saved.target);
+  camera.near = saved.near;
+  camera.far = saved.far;
+  camera.updateProjectionMatrix();
+  model.visible = saved.model;
+  ghosts.visible = saved.ghosts;
+  stage = null;
+}
+
+// The object in both revisions plus a faint outline of the rest; returns the object's copies.
+function showObject(ctx, key, kind) {
+  clearStage();
+  const newer = ctx.state.rev === view.delta.to_revision;
+  const [after, before] = newer ? [ctx.model, ctx.ghosts] : [ctx.ghosts, ctx.model];
+  const colour = cssColour(KIND_VAR[kind]);
+  const ofObject = (group) => group.children.filter((m) => ctx.partKey(m.userData) === key);
+  const add = (source, material) => {
+    const copy = new THREE.Mesh(source.geometry, material);
+    stage.group.add(copy);
+    return copy;
+  };
+  const see = (opacity, tint) =>
+    new THREE.MeshBasicMaterial({ color: tint, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide });
+  const parts = [
+    ...ofObject(after).map((m) =>
+      add(m, new THREE.MeshStandardMaterial({ color: colour, metalness: 0.25, roughness: 0.55, side: THREE.DoubleSide })),
+    ),
+    ...ofObject(before).map((m) => add(m, see(kind === "removed" ? REMOVED_OPACITY : OLD_OPACITY, colour))),
+  ];
+  const around = after.children.length ? after : before;
+  const faded = cssColour("--faded");
+  for (const m of around.children) if (ctx.partKey(m.userData) !== key) add(m, see(CONTEXT_OPACITY, faded));
+  return parts;
+}
+
+// Turn and move the camera onto the meshes, keeping the direction it looks from.
+function fly(ctx, meshes) {
+  const { camera, controls } = ctx;
+  const box = new THREE.Box3();
+  for (const m of meshes) box.expandByObject(m);
+  if (box.isEmpty()) return;
+  const centre = box.getCenter(new THREE.Vector3());
+  const distance = Math.max(box.getSize(new THREE.Vector3()).length() * ZOOM_SIZES, MIN_DISTANCE_MM);
+  const direction = camera.position.clone().sub(controls.target).normalize();
+  const to = centre.clone().addScaledVector(direction, distance);
+  const from = { position: camera.position.clone(), target: controls.target.clone() };
+  camera.near = distance / 100;
+  camera.far = distance * 1000;
+  camera.updateProjectionMatrix();
+  const flight = ++stage.flight; // a newer flight (fast ▶ ▶) stops this one
+  const start = performance.now();
+  const step = (now) => {
+    if (!stage || stage.flight !== flight) return;
+    const t = Math.min(1, (now - start) / FLY_MS);
+    const eased = t * (2 - t);
+    camera.position.lerpVectors(from.position, to, eased);
+    controls.target.lerpVectors(from.target, centre, eased);
+    if (t < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
 }
 
 function render() {
@@ -74,6 +197,8 @@ function render() {
   ctx.container.querySelectorAll("tr.changed").forEach((tr) =>
     tr.addEventListener("click", () => ctx.onShow(changeAt(tr.dataset.path))),
   );
+  const parts = showObject(ctx, key, kind);
+  fly(ctx, parts.length ? parts : stage.group.children); // no 3D part: frame the whole equipment
   ctx.onShow(changes[0]);
 }
 
@@ -87,6 +212,7 @@ function go(step) {
 function close() {
   const { ctx } = view;
   view = null;
+  leaveStage(ctx);
   ctx.onClose();
 }
 
@@ -96,6 +222,7 @@ export async function openChangeView(ctx, delta, path) {
   const [before, after] = await Promise.all([load(delta.from_revision), load(delta.to_revision)]);
   const keys = changedObjects(ctx, delta);
   view = { ctx, delta, keys, index: Math.max(0, keys.indexOf(ctx.objectKey(path))), before, after };
+  if (!stage) enterStage(ctx);
   render();
 }
 
@@ -109,4 +236,10 @@ document.addEventListener("keydown", (event) => {
   else if (event.key === "Escape") close();
   else return;
   event.preventDefault();
+});
+
+// Leaving the Delta tab closes the view, so the other tabs get the normal scene back.
+document.addEventListener("click", (event) => {
+  const tab = event.target.closest("nav button[data-tab]");
+  if (view && tab && tab.dataset.tab !== "delta") close();
 });

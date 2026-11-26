@@ -268,14 +268,12 @@ function renderDelta() {
   );
   recolour();
 }
-// What the change view (changes.js) reads from here; showing a change keeps the old card click.
+// What the change view (changes.js) reads from here; it isolates the object in 3D on its own.
 const changeContext = () => ({
-  state, api, valuesOf, objectKey, objectLabel, objectRank, fmt, escapeHtml,
+  state, api, valuesOf, objectKey, objectLabel, objectRank, fmt, escapeHtml, partKey,
+  scene, camera, controls, model, ghosts, canvas,
   container: $("tab-delta"),
-  onShow: (change) => {
-    showChangeEvidence(change);
-    focusPart(partForPath(change.path));
-  },
+  onShow: showChangeEvidence,
   onClose: renderDelta,
 });
 
