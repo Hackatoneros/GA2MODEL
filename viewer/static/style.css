@@ -459,7 +459,9 @@ tr.row.highlight td:first-child { box-shadow: inset 3px 0 var(--accent); }
 .selection-actions button { flex: 0 1 150px; min-width: 0; padding: 5px 14px; font-size: var(--fs-sm); }
 #selection > b { display: block; padding-right: 24px; text-align: center; font-family: var(--font-display); font-size: var(--fs-lg); font-weight: var(--fw-regular); color: var(--text-strong); }
 #selection table { margin-top: 10px; }
-#selection td, #selection th { padding: 6px 10px; }
+#selection td, #selection th { padding: 5px 9px; }
+/* A disagreement is long: on its own line it no longer widens the panel past its slot. */
+#selection .warn-mark { display: block; margin: 2px 0 0; white-space: normal; }
 #selection td:first-child, #selection th:first-child { text-align: left; }
 #selection td:last-child, #selection th:last-child { text-align: right; }
 #evidence {
@@ -783,17 +785,23 @@ nav button.done .step-n::after { content: "✓"; font-size: var(--fs-xs); }
 #viewDock { position: absolute; right: 12px; bottom: var(--bottom-line); z-index: 6; display: flex; align-items: center; gap: 10px; }
 /* With the drawer open the dock steps to its left edge, so the button still closes it. */
 #view:has(.chat-panel:not(.hidden)) #viewDock { right: calc(12px + var(--aside, 0px)); }
-/* A narrow window with the chat open leaves no room on the bottom line: the panel moves one
-   step up rather than sit on the view buttons. */
-@media (max-width: 1500px) {
-  #view:has(.chat-panel:not(.hidden)) #selection,
-  #view:has(.chat-panel:not(.hidden)) #evidence { bottom: 58px; }
+/* With the drawer open the free width is no longer enough for the panel on the buttons' line,
+   so it rises one step and keeps the width its values need. */
+#view:has(.chat-panel:not(.hidden)) #selection,
+#view:has(.chat-panel:not(.hidden)) #evidence {
+  bottom: 64px;
+  max-width: max(300px, min(520px, calc(100% - var(--aside, 0px) - 24px)));
 }
 #view:has(.chat-panel:not(.hidden)) #scaleBar { display: none; }
 #viewTools button { padding: 4px 12px; min-height: 32px; font-size: var(--fs-sm); }
 #scaleBar { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-xs); color: var(--text); }
 #scaleBar i { display: block; height: 6px; border: 1px solid var(--text); border-top: none; }
 header #tag { max-width: 250px; }
+/* On a narrow screen the longer equipment name is what pushes the header onto a second row:
+   there it gets the shorter box, so the header stays one line. */
+@media (max-width: 1320px) {
+  header #tag { max-width: 200px; }
+}
 /* Language: two labels and a thumb that slides. Theme: one button, two states. */
 .seg { position: relative; display: inline-flex; align-items: center; padding: 2px; border: 1px solid var(--border-strong); border-radius: var(--radius-pill); background: var(--surface); }
 .seg .thumb { position: absolute; top: 2px; bottom: 2px; left: 2px; width: calc(50% - 2px); border-radius: var(--radius-pill); background: var(--accent-tint); border: 1px solid var(--accent); transition: left 160ms ease; }
