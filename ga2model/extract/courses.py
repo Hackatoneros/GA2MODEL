@@ -40,6 +40,14 @@ BOM_RING_CIRC = re.compile(
     r"(?P<thk>\d{1,3}(?:[.,]\d+)?)\s*THK\.?\s*X\s*C(?:RI|IR)C\.?\s*(?P<width>\d{4,6})\s*X\s*"
     r"(?P<len>\d{3,5})\s*LG"
 )
+# A course length dimensioned over its plate thickness (`5460` over `THK./ESP.= 14 + 3 CLAD.`,
+# the `+` sometimes drawn as lines).
+CHAIN_THICKNESS = re.compile(
+    r"(?:THK|ESP)\S*\s*=\s*(?P<thk>\d{1,3}(?:[.,]\d+)?)\s*\+?\s*(?P<clad>\d{1,2}(?:[.,]\d+)?)?"
+    r"\s*CLAD"
+)
+CHAIN_ABOVE = 2.0  # text heights between a course length and the thickness under it
+MIN_COURSE_MM = 300.0
 SAME_RING_ROWS = 2.5  # text heights: a bilingual row (ESP. then THK.) is one ring
 RING_DIAMETER_TOL = 0.05  # rings of one vessel: inside diameters within this share
 STRAIGHT_FLANGE_SHARE = 0.02  # shell rings may stop short of TL-TL by the heads' straight flanges
@@ -216,6 +224,35 @@ def bom_rings(page: Page) -> list[Ring]:
                     continue
                 found.append((ring, lang, tokens[0].cx, tokens[0].cy))
     return [ring for ring, *_ in found]
+
+
+def chain_rings(page: Page) -> list[Ring]:
+    """Courses dimensioned along the vessel, each length over its plate thickness, in the
+    order they are drawn (left to right)."""
+    found = []
+    for row in rows(page.tokens):
+        for match, tokens in _spans(row, CHAIN_THICKNESS):
+            thickness = to_float(match["thk"])
+            clad = to_float(match["clad"]) if match["clad"] else 0.0
+            plate = next((t for t in tokens if normalize(t.text) == match["thk"]), None)
+            if not thickness or plate is None:
+                continue
+            height = plate.text_height
+            above = [
+                (plate.cy - t.cy, value, t)
+                for t in page.tokens
+                if not t.vertical
+                and 0 < plate.cy - t.cy <= CHAIN_ABOVE * height
+                and abs(t.cx - plate.cx) <= height
+                and (value := to_float(t.text)) is not None
+                and value >= MIN_COURSE_MM
+            ]
+            if not above:
+                continue
+            _, length, token = min(above, key=lambda a: a[0])
+            source = _source(page, [token, *tokens], "shell")
+            found.append((plate.cx, Ring(thickness + (clad or 0.0), length, 0.0, None, source)))
+    return [ring for _, ring in sorted(found, key=lambda f: f[0])]
 
 
 def _fits(rings: list[Ring], total: float, short: float) -> bool:
