@@ -14,7 +14,7 @@ import math
 from dataclasses import dataclass, field
 
 from ga2model.geometry import standards
-from ga2model.schema import Course, Equipment, Head, Nozzle, Value
+from ga2model.schema import Course, Equipment, Head, Nozzle, Value, find_head
 
 Vec3 = tuple[float, float, float]
 UP: Vec3 = (0.0, 0.0, 1.0)
@@ -45,6 +45,8 @@ SKIRT_THICKNESS_RATIO = 1.0  # skirt plate = shell thickness
 COURSE_FIT = 0.01  # courses are drawn only when they add up to their part within this share
 SADDLE_WIDTH = 250.0  # along the vessel axis
 SADDLE_SPAN_RATIO = 0.7  # across the vessel, of the shell outer diameter
+SADDLE_ARC_SEGMENTS = 16
+HEAD_SEGMENTS = 16  # points along a head's outline
 FOUNDATION_DEPTH_MM = 200.0
 FOUNDATION_MARGIN_MM = 200.0
 HEAD_LOCATIONS = ("top_head", "bottom_head")
@@ -63,13 +65,16 @@ class Cylinder:
 
 @dataclass(frozen=True)
 class HeadSolid:
-    """Revolved head profile: `base` is the centre of the tangent line, `axis` points outwards."""
+    """Revolved head profile: `base` is the centre of the tangent line, `axis` points outwards.
+    `radius` and `depth` are outside sizes; a `wall` makes it a dished plate (hollow) instead
+    of a solid body, so volumes, weights and clashes see a head as it is built."""
 
     base: Vec3
     axis: Vec3
     radius: float
     depth: float
     kind: str
+    wall: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -94,7 +99,17 @@ class Bend:
     inner_radius: float | None = None
 
 
-Solid = Cylinder | HeadSolid | Box | Bend
+@dataclass(frozen=True)
+class Prism:
+    """A profile in the section across a horizontal vessel (`points` as (Y, Z)), extruded
+    along +X from `start_x` for `length`: a saddle whose top follows the shell."""
+
+    points: tuple[tuple[float, float], ...]
+    start_x: float
+    length: float
+
+
+Solid = Cylinder | HeadSolid | Box | Bend | Prism
 
 
 @dataclass
@@ -252,6 +267,33 @@ def _head_depth(frame: Frame, head: Head) -> float:
     return (head.depth.number or 0.0) + thickness
 
 
+def _meridian(kind: str, r: float, d: float) -> list[tuple[float, float]]:
+    """Points of a head's outline from the tangent line (r, 0) to its crown (0, d)."""
+    if kind == "conical":
+        return [(r, 0.0), (0.0, d)]
+    if kind == "dome":  # spherical cap through the rim and the crown (storage tank roofs)
+        sphere = (r**2 + d**2) / (2 * d)
+        start = math.asin(min(1.0, r / sphere))
+        angles = [start * (1 - i / HEAD_SEGMENTS) for i in range(HEAD_SEGMENTS + 1)]
+        return [(sphere * math.sin(a), d - sphere + sphere * math.cos(a)) for a in angles]
+    angles = [math.pi / 2 * i / HEAD_SEGMENTS for i in range(HEAD_SEGMENTS + 1)]
+    return [(r * math.cos(a), d * math.sin(a)) for a in angles]
+
+
+def head_profile(solid: HeadSolid) -> list[tuple[float, float]]:
+    """Closed outline (radial, axial) a head is revolved from: a dished plate `wall` thick, or
+    a solid body for flat plates and heads without a wall."""
+    r, d = solid.radius, solid.depth
+    if solid.kind == "flat" or d <= 0:
+        top = max(d, 1.0)
+        return [(0.0, 0.0), (r, 0.0), (r, top), (0.0, top)]
+    outer = _meridian(solid.kind, r, d)
+    if solid.wall <= 0 or solid.wall >= min(r, d):
+        return [(0.0, 0.0), *outer]
+    inner = _meridian(solid.kind, r - solid.wall, d - solid.wall)
+    return [*outer, *reversed(inner)]
+
+
 def _head(frame: Frame, head: Head) -> Part:
     tl, axis = _head_end(frame, head.position == "top")
     pos = head.position
@@ -272,25 +314,37 @@ def _head(frame: Frame, head: Head) -> Part:
         frame.inner_radius + thickness,
         _head_depth(frame, head),
         str(head.kind.value),
+        thickness,
     )
     if head.thickness.known:
         paths.append(f"heads.{pos}.thickness")
     return Part(f"Head {pos}", "head", [solid], paths)
 
 
+def _saddle_profile(frame: Frame) -> tuple[tuple[float, float], ...]:
+    """Section of a saddle: flat on the base, its top following the shell's underside between
+    the horns (a saddle cradles the shell, it never cuts into it)."""
+    r = frame.outer_radius
+    half = SADDLE_SPAN_RATIO * r
+    ys = [half - 2 * half * i / SADDLE_ARC_SEGMENTS for i in range(SADDLE_ARC_SEGMENTS + 1)]
+    top = tuple((y, frame.support_height - math.sqrt(r**2 - y**2)) for y in ys)
+    return ((-half, 0.0), (half, 0.0), *top)
+
+
 def _saddles(frame: Frame, eq: Equipment) -> Part:
-    """Two blocks under the shell, centred on it, tall enough to touch the shell at their edges."""
+    """Two saddles under the shell, centred on it, `support.spacing` apart."""
     paths = ["support.kind", "support.height", "support.spacing"]
     spacing = _num(eq.support.spacing.number, "support.spacing")
-    span = SADDLE_SPAN_RATIO * 2 * frame.outer_radius
-    touch = math.sqrt(frame.outer_radius**2 - (span / 2) ** 2)
-    height = frame.support_height - touch
+    if frame.support_height <= frame.outer_radius:
+        note = "the axis is lower than the shell radius: no room for saddles, check both"
+        return Part("Support saddles", "support", [], paths, [note])
     middle = frame.tangent_length / 2
-    blocks = [
-        Box((middle + side * spacing / 2, 0.0, height / 2), (SADDLE_WIDTH, span, height))
+    profile = _saddle_profile(frame)
+    saddles: list[Solid] = [
+        Prism(profile, middle + side * spacing / 2 - SADDLE_WIDTH / 2, SADDLE_WIDTH)
         for side in (-1, 1)
     ]
-    return Part("Support saddles", "support", blocks, paths)
+    return Part("Support saddles", "support", saddles, paths)
 
 
 def _legs(frame: Frame, first: float) -> list[Solid]:
@@ -322,8 +376,13 @@ def _support(frame: Frame, eq: Equipment) -> Part:
     if frame.horizontal:
         return _saddles(frame, eq)
     if kind == "foundation":
+        # A flat bottom plate lies under the shell (Z = 0 is the shell's base): the slab is
+        # under the plate, not through it.
+        bottom = find_head(eq, "bottom")
+        under = _head_depth(frame, bottom) if bottom and bottom.kind.value == "flat" else 0.0
         width = 2 * frame.outer_radius + FOUNDATION_MARGIN_MM
-        slab = Box((0.0, 0.0, -FOUNDATION_DEPTH_MM / 2), (width, width, FOUNDATION_DEPTH_MM))
+        centre = (0.0, 0.0, -under - FOUNDATION_DEPTH_MM / 2)
+        slab = Box(centre, (width, width, FOUNDATION_DEPTH_MM))
         return Part(
             "Foundation", "support", [slab], paths, ["foundation shown as a simplified slab"]
         )

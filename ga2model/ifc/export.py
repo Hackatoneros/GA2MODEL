@@ -22,7 +22,8 @@ from pathlib import Path
 import ifcopenshell
 import ifcopenshell.guid
 
-from ga2model.geometry import Bend, Box, Cylinder, HeadSolid, Part
+from ga2model.geometry import Bend, Box, Cylinder, HeadSolid, Part, Prism
+from ga2model.geometry.model import head_profile
 from ga2model.schema import (
     Change,
     Delta,
@@ -34,7 +35,6 @@ from ga2model.schema import (
     iter_values,
 )
 
-HEAD_PROFILE_SEGMENTS = 16
 BLIND_COVER = "blind_flange"  # nozzle.cover when a blind flange closes the nozzle
 PART_CLASS = {"nozzle": "IfcPipeFitting"}
 DEFAULT_PART_CLASS = "IfcBuildingElementProxy"
@@ -202,17 +202,7 @@ class _Writer:
         )
 
     def head(self, solid: HeadSolid):
-        r, d = solid.radius, solid.depth
-        if solid.kind == "conical":
-            pts = [(0, 0), (r, 0), (0, d)]
-        elif solid.kind == "flat" or d <= 0:
-            pts = [(0, 0), (r, 0), (r, max(d, 1.0)), (0, max(d, 1.0))]
-        else:
-            angles = [
-                math.pi / 2 * i / HEAD_PROFILE_SEGMENTS for i in range(HEAD_PROFILE_SEGMENTS + 1)
-            ]
-            arc = [(r * math.cos(a), d * math.sin(a)) for a in angles]
-            pts = [(0, 0)] + arc[:-1] + [(0, d)]
+        pts = head_profile(solid)
         pts.append(pts[0])
         curve = self.f.create_entity("IfcPolyline", Points=[self.point(p) for p in pts])
         profile = self.f.create_entity(
@@ -258,6 +248,21 @@ class _Writer:
             Angle=math.pi / 2,
         )
 
+    def prism(self, solid: Prism):
+        """A section across the vessel axis extruded along +X: profile X -> Y, profile Y -> Z."""
+        pts = [*solid.points, solid.points[0]]
+        curve = self.f.create_entity("IfcPolyline", Points=[self.point(p) for p in pts])
+        profile = self.f.create_entity(
+            "IfcArbitraryClosedProfileDef", ProfileType="AREA", OuterCurve=curve
+        )
+        return self.f.create_entity(
+            "IfcExtrudedAreaSolid",
+            SweptArea=profile,
+            Position=self._placement3d((solid.start_x, 0.0, 0.0), (1, 0, 0), (0, 1, 0)),
+            ExtrudedDirection=self.direction((0, 0, 1)),
+            Depth=solid.length,
+        )
+
     def shape(self, part: Part):
         items = []
         for solid in part.solids:
@@ -269,6 +274,8 @@ class _Writer:
                 items.append(self.head(solid))
             elif isinstance(solid, Bend):
                 items.append(self.bend(solid))
+            elif isinstance(solid, Prism):
+                items.append(self.prism(solid))
         rep = self.f.create_entity(
             "IfcShapeRepresentation",
             ContextOfItems=self.body,
