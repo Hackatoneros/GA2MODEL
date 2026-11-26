@@ -37,6 +37,10 @@ MIN_IMAGE_AREA_PT2 = 10000.0
 GRID_COVERAGE = 0.65
 TESSDATA_DIR = Path(os.environ.get("GA2MODEL_TESSDATA", CACHE_DIR / "tessdata"))
 MEASUREMENT = re.compile(r"^(?:[Øø]|[A-Z.]{0,5})?[-+]?\d[\d.,]*(?:MM|M|°|\")?$")
+# Tangent-line labels (`T.L.`, `B.T.L.`, `T.T.L.`, `L.T.I.`, `B.T.L./L.T.I.`): they say what the
+# elevations next to them (`EL.+0`) are measured from, so they survive with the measurements.
+_TANGENT_PART = r"(?:[BT]\.?)?T\.?L\.?|L\.?T\.?(?:[IS]\.?)?"
+TANGENT_WORD = re.compile(rf"^(?:{_TANGENT_PART})(?:/(?:{_TANGENT_PART}))?$")
 DIMENSION_WORDS = {
     "Ø",
     "O",
@@ -333,11 +337,13 @@ def keep_digital(text: str, box: BBox, regions: list[BBox], garbled: list[BBox])
 
     Vector text that decodes cleanly is exact, so it is kept wherever its font reads well
     (a raster table with a text overlay, a sparse page). In a region of garbled text only
-    readable measurements are kept: they remain more precise than OCR, including rotated ones."""
+    readable measurements and the tangent-line labels that frame them are kept: they remain more
+    precise than OCR, including rotated ones."""
     if not _inside(box, regions):
         return True
     if _bad_characters(text):
         return False
     if not _inside(box, garbled):
         return True
-    return bool(MEASUREMENT.fullmatch(text.upper())) or text.upper() in DIMENSION_WORDS
+    word = text.upper()
+    return bool(MEASUREMENT.fullmatch(word) or TANGENT_WORD.match(word)) or word in DIMENSION_WORDS

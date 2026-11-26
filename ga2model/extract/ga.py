@@ -9,19 +9,23 @@ from ga2model.config import TAG_TYPE_CODES
 from ga2model.extract.bubbles import nozzle_bubbles
 from ga2model.extract.candidates import Candidate
 from ga2model.extract.context import DrawingContext
-from ga2model.extract.courses import course_candidates
-from ga2model.extract.dims import dimension_candidates
+from ga2model.extract.courses import bom_courses, bom_rings, chain_rings, course_candidates
+from ga2model.extract.covers import cover_candidates
+from ga2model.extract.dims import dimension_candidates, leg_layout_candidates
 from ga2model.extract.frames import frame_candidates
+from ga2model.extract.heads import head_thickness
 from ga2model.extract.layout import labelled_values, text_of
 from ga2model.extract.main_dims import main_dimensions
 from ga2model.extract.material import shell_material
 from ga2model.extract.nozzle_positions import nozzle_positions
+from ga2model.extract.sections import section_candidates, shell_sections
+from ga2model.extract.sides import side_candidates
 from ga2model.extract.tables import nozzle_table
 from ga2model.extract.units import normalize
 from ga2model.extract.vesor import read_plan_views
 from ga2model.extract.vocab import EQUIPMENT_TYPES, HEAD_KINDS, SUPPORT_KINDS, keyword_match
 from ga2model.ingest import Page, Token
-from ga2model.schema import Source
+from ga2model.schema import HORIZONTAL_VESSEL, Source
 
 KEYWORD_FIELDS = (
     ("equipment_type", EQUIPMENT_TYPES),
@@ -87,6 +91,11 @@ def _keyword_reading(
         return None
     if path == "support.kind" and text in {"PER SADDLE", "POR SILLETA"}:
         return None
+    # A tank's `flat-bottom` says nothing of its roof, and a roof nothing of its bottom.
+    if path == "heads.top.kind" and re.search(r"BOTTOM|\bBASE\b|FONDO PLANO", text):
+        return None
+    if path == "heads.bottom.kind" and re.search(r"\bROOF|\bTECHO", text):
+        return None
     if (
         path.startswith("heads.")
         and source.component in {"top_head", "bottom_head"}
@@ -112,6 +121,9 @@ def _without_options(path: str, readings: list[Candidate], template: bool) -> li
     the supports are options too, since each support belongs to one orientation."""
     if path == "support.kind" and (template or len({c.value for c in readings}) > 1):
         return []
+    roofs = [c for c in readings if "ROOF" in normalize(c.source.raw_text)]
+    if path.startswith("heads.") and len({c.value for c in roofs}) > 1:  # `Cone roof  Dome roof`
+        return [c for c in readings if c not in roofs]
     if path == "equipment_type" and template:
         return [c for c in readings if c.value not in ORIENTATION]
     return readings
@@ -155,11 +167,17 @@ def read_page(page: Page) -> list[Candidate]:
         return []
     schedule = nozzle_table(page) + nozzle_bubbles(page)
     marks = {c.path.split(".")[1] for c in schedule}
+    sizes = {
+        c.path.split(".")[1]: float(c.value)
+        for c in schedule
+        if c.path.endswith(".size_dn") and isinstance(c.value, int | float)
+    }
     positions = [
         c
         for c in nozzle_positions(page, marks or None)
         if not marks or c.path.split(".")[1] in marks
     ]
+    plan = read_plan_views(page, marks or None, sizes)
     return (
         labelled_values(page)
         + shell_material(page)
@@ -167,12 +185,41 @@ def read_page(page: Page) -> list[Candidate]:
         + main_dimensions(page)
         + schedule
         + positions
-        + read_plan_views(page, marks or None)
+        + plan
+        + side_candidates(page, schedule, positions, plan)
         + dimension_candidates(page)
+        + leg_layout_candidates(page)
+        + cover_candidates(page)
         + frame_candidates(page)
         + _keyword_candidates(page)
     )
 
 
+def _best(found: list[Candidate], path: str) -> float | str | None:
+    readings = [c for c in found if c.path == path]
+    return max(readings, key=lambda c: c.score).value if readings else None
+
+
 def read_pages(pages: list[Page]) -> list[Candidate]:
-    return [c for page in pages for c in read_page(page)]
+    found = [c for page in pages for c in read_page(page)]
+    found += head_thickness(pages, _best(found, "equipment_type") == HORIZONTAL_VESSEL)
+    rings = [ring for page in pages if page.has_text for ring in bom_rings(page)]
+    rings = rings or [ring for page in pages if page.has_text for ring in chain_rings(page)]
+    length, height = (
+        _number(_best(found, "shell.tangent_length")),
+        _number(_best(found, "support.height")),
+    )
+    if rings:
+        top_first = _best(found, "equipment_type") != HORIZONTAL_VESSEL
+        found += bom_courses(rings, length, height, top_first)
+    if not any(".courses." in c.path for c in found):
+        thickness = _number(_best(found, "shell.thickness"))
+        for page in pages:
+            if sections := shell_sections(page, length, thickness, height):
+                found += section_candidates(sections)
+                break
+    return found
+
+
+def _number(value: float | str | None) -> float | None:
+    return float(value) if isinstance(value, int | float) else None
