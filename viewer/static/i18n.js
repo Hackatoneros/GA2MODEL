@@ -28,6 +28,7 @@ const EXACT = {
   "✓ Progress saved on the record": "✓ Avance guardado en el registro",
   "your name": "tu nombre",
   "Draft made by the program from the GA drawing and the data sheet. Check the amber parts in": "Borrador hecho por el programa a partir del plano general y la hoja de datos. Revisa las piezas en ámbar en",
+  "Draft read from the drawing and the data sheet: check the amber values, then sign off.": "Borrador leído del plano y la hoja de datos: revisa los valores en ámbar y firma.",
   ", then sign off.": " y después firma.",
   "Changed after the sign-off": "Cambiado después de la firma",
   "Checked and signed off": "Revisado y firmado",
