@@ -177,7 +177,7 @@ class _Writer:
         return self.f.create_entity(
             "IfcExtrudedAreaSolid",
             SweptArea=profile,
-            Position=self._placement3d(base, (0, 0, 1), (1, 0, 0)),
+            Position=self._placement3d(base, (0, 0, 1), solid.x_axis),
             ExtrudedDirection=self.direction((0, 0, 1)),
             Depth=solid.size[2],
         )

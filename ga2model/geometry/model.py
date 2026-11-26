@@ -30,9 +30,14 @@ HEAD_NOZZLE_STANDOUT = 200.0  # flange face above the head when the elevation is
 SAME_DIRECTION_DEG = 1.0  # a head nozzle in a side outlet's direction can stand on its run
 LONG_RADIUS_ELBOW = 1.5  # elbow centreline radius / nominal size (B16.9 long radius)
 MM_PER_INCH = 25.4
-LEG_SIZE = 200.0
+# Legs: angle profiles welded on the shell, on square base plates (typical sizes, not read).
 LEG_COUNT = 4
+LEG_FIRST_DEG = 45.0  # plan angle of the first leg, the others every 90 deg
 LEG_OVERLAP = 300.0  # legs run this far up the shell
+LEG_PROFILE = 100.0  # angle flange width
+LEG_THICKNESS = 10.0  # angle flange thickness
+BASE_PLATE = 200.0  # square side
+BASE_PLATE_THICKNESS = 20.0
 SKIRT_THICKNESS_RATIO = 1.0  # skirt plate = shell thickness
 COURSE_FIT = 0.01  # courses are drawn only when they add up to their part within this share
 SADDLE_WIDTH = 250.0  # along the vessel axis
@@ -63,8 +68,11 @@ class HeadSolid:
 
 @dataclass(frozen=True)
 class Box:
+    """`size` along (x_axis, the plan direction square to it, Z), centred on `centre`."""
+
     centre: Vec3
     size: Vec3
+    x_axis: Vec3 = EAST
 
 
 @dataclass(frozen=True)
@@ -249,6 +257,29 @@ def _saddles(frame: Frame, eq: Equipment) -> Part:
     return Part("Support saddles", "support", blocks, paths)
 
 
+def _legs(frame: Frame) -> list[Solid]:
+    """Each leg an angle with its heel outwards and its two flanges opening inwards, 45 deg
+    either side of the radial, their toes welded on the shell; under it a square base plate
+    centred on the shell wall with its sides along the flanges (the drawings' leg section)."""
+    height = frame.support_height + LEG_OVERLAP
+    # Heel radius that puts both toes on the shell's outer surface.
+    root = math.sqrt(4 * frame.outer_radius**2 - 2 * LEG_PROFILE**2)
+    heel_radius = (math.sqrt(2) * LEG_PROFILE + root) / 2
+    solids: list[Solid] = []
+    for i in range(LEG_COUNT):
+        angle = LEG_FIRST_DEG + 90 * i
+        heel = _scaled(plan_direction(angle), heel_radius)
+        flanges = [plan_direction(angle + 135), plan_direction(angle - 135)]
+        for along, inside in (flanges, flanges[::-1]):
+            centre = _add(_add(heel, along, LEG_PROFILE / 2), inside, LEG_THICKNESS / 2)
+            size = (LEG_PROFILE, LEG_THICKNESS, height)
+            solids.append(Box((centre[0], centre[1], height / 2), size, along))
+        plate = _scaled(plan_direction(angle), frame.outer_radius)
+        size = (BASE_PLATE, BASE_PLATE, BASE_PLATE_THICKNESS)
+        solids.append(Box((plate[0], plate[1], BASE_PLATE_THICKNESS / 2), size, flanges[0]))
+    return solids
+
+
 def _support(frame: Frame, eq: Equipment) -> Part:
     kind = str(eq.support.kind.value)
     paths = ["support.kind", "support.height"]
@@ -261,16 +292,8 @@ def _support(frame: Frame, eq: Equipment) -> Part:
             "Foundation", "support", [slab], paths, ["foundation shown as a simplified slab"]
         )
     if kind == "legs":
-        radius = frame.outer_radius  # welded on the shell: centred on its outer surface
-        height = frame.support_height + LEG_OVERLAP
-        legs = [
-            Box(
-                _add((0, 0, height / 2), plan_direction(45 + 90 * i), radius),
-                (LEG_SIZE,) * 2 + (height,),
-            )
-            for i in range(LEG_COUNT)
-        ]
-        return Part("Support legs", "support", legs, paths)
+        note = "legs drawn as typical 100x100x10 angles on 200x200 base plates"
+        return Part("Support legs", "support", _legs(frame), paths, [note])
     notes = [] if kind == "skirt" else [f"support '{kind}' modelled as a skirt"]
     rings = _fitting_courses(eq.support.courses, frame.support_height)
     if rings:
