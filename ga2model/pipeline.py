@@ -25,8 +25,10 @@ from pathlib import Path
 from ga2model.config import DATA_DIR, OUTPUTS_DIR, VLM_URL
 from ga2model.delta import compare, page_text_diff, to_markdown, write_report
 from ga2model.extract.candidates import Candidate
+from ga2model.extract.classify import classification_candidates, classify
 from ga2model.extract.ga import read_pages, tag_from_filename, tag_type_candidates
 from ga2model.extract.hdm import read_hdm
+from ga2model.extract.mechanical import read_package
 from ga2model.extract.readers import local_vlm, word_reader
 from ga2model.extract.reconcile import assemble, refresh_derived, trace
 from ga2model.extract.vesor import read_vesor
@@ -52,10 +54,14 @@ def extract_revision(
     """`readings`, when given, receives every candidate read, for the trace."""
     ga_path = docs.ga[revision]
     ga_pages = load_pages(ga_path)
+    # The equipment class comes first: it decides which readings and which model apply.
+    kind = classify(docs.tag, ga_path, ga_pages)
     candidates = [
         tag_from_filename(ga_path, docs.tag),
+        *classification_candidates(kind, ga_path),
         *tag_type_candidates(ga_path, docs.tag),
         *read_pages(ga_pages),
+        *(read_package(ga_pages) if kind.mechanical else []),
     ]
     documents = [DocumentRef(kind="GA", name=ga_path.name, pages=len(ga_pages))]
     hdm = docs.hdm_for(revision)

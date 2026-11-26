@@ -17,6 +17,7 @@ from ga2model.extract.candidates import Candidate
 from ga2model.extract.units import STANDARD_DN, normalize
 from ga2model.schema import (
     HORIZONTAL_VESSEL,
+    MECHANICAL_TYPES,
     DocumentRef,
     Equipment,
     Finding,
@@ -57,6 +58,14 @@ DEFAULT_SADDLE_SPACING_RATIO = 0.6  # of TL-TL: saddles about 0.2 L in from each
 DEFAULT_PROJECTION_OUTSIDE_MM = 200.0  # flange face beyond the shell outer surface
 HEAD_NOZZLE_OFFSET_RATIO = 0.5  # of the outer radius
 DEFAULT_CONFIDENCE = 0.2
+# Machine packages: readings of vessel parts on their drawings (a motor's Ø, a "head" note) are
+# noise, and the envelope defaults below only stand until the drawing gives the real size.
+VESSEL_ONLY_PATHS = ("shell.", "heads.", "support.")
+DEFAULT_PACKAGE_MM = {
+    "pump": {"length": 3000.0, "width": 1200.0, "height": 1500.0, "base_height": 300.0},
+    "compressor": {"length": 6000.0, "width": 3000.0, "height": 3500.0, "base_height": 500.0},
+}
+PACKAGE_WIDTH_RATIO = 0.4  # of the length, when only the length is read
 
 
 def _agree(a: float | str, b: float | str) -> bool:
@@ -497,7 +506,36 @@ def refresh_derived(eq: Equipment) -> Equipment:
         "weights.test",
     }
     eq.findings = [f for f in eq.findings if f.severity != "warning" or f.path not in checked]
-    _derive(eq)
+    if eq.mechanical:
+        _derive_package(eq)
+    else:
+        _derive(eq)
+    _run_checks(eq)
+    return eq
+
+
+def _derive_package(eq: Equipment) -> None:
+    """Envelope of a machine package: what the drawing gave, flagged defaults for the rest."""
+    length = eq.package.length
+    if length.number is not None and not eq.package.width.known:
+        width = round(length.number * PACKAGE_WIDTH_RATIO, 1)
+        note = f"{PACKAGE_WIDTH_RATIO} x package length"
+        _fill(eq, "package.width", _derived(width, "mm", [length], note))
+    defaults = DEFAULT_PACKAGE_MM.get(str(eq.equipment_type.value), DEFAULT_PACKAGE_MM["pump"])
+    for field, value in defaults.items():
+        _fill(eq, f"package.{field}", _default(value, "mm", f"typical {eq.equipment_type.value}"))
+
+
+def _assemble_mechanical(eq: Equipment, by_path: dict[str, list[Candidate]], tag: str) -> Equipment:
+    """A machine package: its connections are read like nozzles, without the vessel frame."""
+    for path in sorted(p for p in by_path if p.startswith("nozzles.")):
+        value, finding = resolve(path, by_path[path])
+        set_value(eq, path, value)
+        if finding:
+            eq.findings.append(finding)
+    if not eq.tag.known:
+        eq.tag = _default(tag, None, "from file name")
+    _derive_package(eq)
     _run_checks(eq)
     return eq
 
@@ -521,11 +559,16 @@ def assemble(
         ):
             continue
         by_path[cand.path].append(cand)
+    types = by_path.get("equipment_type")
+    if types and resolve("equipment_type", types)[0].value in MECHANICAL_TYPES:
+        by_path = {p: c for p, c in by_path.items() if not p.startswith(VESSEL_ONLY_PATHS)}
     for path in sorted(p for p in by_path if not p.startswith("nozzles.")):
         value, finding = resolve(path, by_path[path])
         set_value(eq, path, value)
         if finding:
             eq.findings.append(finding)
+    if eq.mechanical:
+        return _assemble_mechanical(eq, by_path, tag)
     _derive_type(eq)
     _derive_support(eq)
     for path in sorted(p for p in by_path if p.startswith("nozzles.")):
