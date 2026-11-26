@@ -11,11 +11,11 @@ const chat = { session: null, busy: false };
 // Docked side by side with the model: a third column of <main>, open by default.
 document.querySelector("header .spacer").insertAdjacentHTML(
   "afterend",
-  `<button id="chatOpen" class="chat-open" title="Show or hide the chat: tell the assistant what is wrong and it shows a preview before saving">Chat</button>`,
+  `<button id="chatOpen" class="chat-open" aria-expanded="false" title="Show or hide the chat: tell the assistant what is wrong and it shows a preview before saving">Chat</button>`,
 );
 document.querySelector("main").insertAdjacentHTML(
   "beforeend",
-  `<aside id="chatPanel" class="chat-panel" aria-label="Chat with the assistant">
+  `<aside id="chatPanel" class="chat-panel hidden" aria-label="Chat with the assistant">
     <header><strong>Fix the model by chat</strong><button id="chatClose" title="Close">×</button></header>
     <div id="chatLog" class="chat-log"><p class="muted">Say what is wrong in the model or the data, in your own words. You get a preview first: nothing is saved until you press Confirm.</p></div>
     <div id="chatPending" class="chat-pending hidden"></div>
@@ -99,8 +99,16 @@ async function send(text) {
   }
 }
 
-$("chatOpen").addEventListener("click", () => $("chatPanel").classList.toggle("hidden"));
-$("chatClose").addEventListener("click", () => $("chatPanel").classList.add("hidden"));
+$("chatOpen").addEventListener("click", () => {
+  const open = $("chatPanel").classList.toggle("hidden");
+  $("chatOpen").classList.toggle("active", !open);
+  $("chatOpen").setAttribute("aria-expanded", String(!open));
+});
+$("chatClose").addEventListener("click", () => {
+  $("chatPanel").classList.add("hidden");
+  $("chatOpen").classList.remove("active");
+  $("chatOpen").setAttribute("aria-expanded", "false");
+});
 $("chatForm").addEventListener("submit", (e) => {
   e.preventDefault();
   const text = $("chatInput").value;
