@@ -12,6 +12,7 @@ import numpy as np
 import pymupdf
 
 from ga2model.config import RENDER_DPI
+from ga2model.ingest.bubble_marks import bubble_marks
 from ga2model.ingest.glyphs import read_unmapped
 from ga2model.ingest.ocr import WordBounds, keep_digital, preferred_words, recover
 from ga2model.schema import BBox
@@ -391,6 +392,11 @@ def load_pages(path: Path) -> list[Page]:
                         )
                     )
                     bounds.add(word.bbox)
+                    next_id += 1
+            if is_pdf:
+                next_id = max((t.id for t in tokens), default=-1) + 1
+                for mark, box in bubble_marks(page, path, segments, [t.bbox for t in tokens]):
+                    tokens.append(Token(id=next_id, text=mark, bbox=box, method="ocr"))
                     next_id += 1
             pages.append(
                 Page(

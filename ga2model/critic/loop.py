@@ -36,6 +36,23 @@ from ga2model.schema.models import Course, Head, Nozzle
 from ga2model.schema.paths import iter_values, set_value
 
 VERDICTS = ("accept", "reject")
+# Sizes the 3D is built from: zero or negative cannot be drawn in the model's frame.
+POSITIVE = re.compile(
+    r"^(support\.height|shell\.(inner_diameter|tangent_length|thickness)|heads\.\w+\.thickness"
+    r"|shell\.courses\.\d+\.(length|inner_diameter|top_inner_diameter|thickness)"
+    r"|package\.(length|width|height|base_height))$"
+)
+
+
+def _not_positive(path: str, value: object) -> bool:
+    if not POSITIVE.match(path):
+        return False
+    try:
+        return float(str(value).replace(",", ".")) <= 0
+    except ValueError:
+        return False
+
+
 AGENTS_ORIGIN = "critic / reviewer agents"
 
 
@@ -238,6 +255,10 @@ def _propose_tool(
                 continue
             if action == "set" and item.get("value") in (None, ""):
                 problems.append(f"{path}: set needs a value")
+                continue
+            if action == "set" and _not_positive(path, item["value"]):
+                problems.append(f"{path}: must be > 0 (the model's base is the bottom of the "
+                                "support, Z = 0, below the vessel)")  # fmt: skip
                 continue
             doc = by_name.get(item.get("document", ""))
             ids = [x for x in item.get("line_ids") or [] if doc and x in doc.lines]
