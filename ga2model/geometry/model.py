@@ -273,7 +273,8 @@ def _shell_nozzle(frame: Frame, nozzle: Nozzle, dn: float) -> tuple[list[Solid],
 def _head_nozzle(frame: Frame, eq: Equipment, nozzle: Nozzle, dn: float) -> list[Solid]:
     top = nozzle.location.value == "top_head"
     head = next(h for h in eq.heads if h.position == ("top" if top else "bottom"))
-    depth = (head.depth.number or 0.0) + frame.thickness
+    thickness = head.thickness.number if head.thickness.known else frame.thickness
+    depth = (head.depth.number or 0.0) + thickness
     tl, axis = _head_end(frame, top)
     face = nozzle.elevation.number
     if face is None:
