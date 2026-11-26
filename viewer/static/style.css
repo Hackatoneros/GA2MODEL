@@ -1,6 +1,22 @@
-/* Técnicas Reunidas look: Kanit for headings and controls, Open Sans for data (both from the TR site).
-   Without network the system font takes over and nothing else changes. */
-@import url("https://fonts.googleapis.com/css2?family=Kanit:wght@400;500;600&family=Open+Sans:wght@400;600;700&display=swap");
+/* Técnicas Reunidas look, in Lexend for headings, controls and data. Served from this repo, not from
+   Google: the demo machine may be offline. Without the file the system font takes over and nothing
+   else changes. */
+@font-face {
+  font-family: "Lexend";
+  font-style: normal;
+  font-weight: 300 700;
+  font-display: swap;
+  src: url("/static/vendor/fonts/lexend-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Lexend";
+  font-style: normal;
+  font-weight: 300 700;
+  font-display: swap;
+  src: url("/static/vendor/fonts/lexend-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
 
 /* ---------- Design tokens ----------
    1. Brand: colours read from tecnicasreunidas.es (logo, buttons, footer, text).
@@ -25,23 +41,25 @@
   --tr-grey-400: #959595;     /* body text on the site: too light for data, used only for decoration */
   --tr-grey-100: #ececec;     /* inputs on the site */
 
-  /* Typography */
-  --font-display: "Kanit", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --font-body: "Open Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
+  /* Typography: Lexend sets a wider and shorter-x-height rhythm than the previous pair, so the scale
+     is one step down and the tracking slightly negative: same line count, same box sizes. */
+  --font-display: "Lexend", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-body: "Lexend", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: ui-monospace, "Cascadia Mono", Consolas, SFMono-Regular, Menlo, monospace;
-  --fs-2xs: 10px;
-  --fs-xs: 11px;
-  --fs-sm: 12px;
-  --fs-base: 13px;
-  --fs-md: 14px;
-  --fs-lg: 16px;
-  --fs-xl: 20px;
+  --fs-2xs: 9.5px;
+  --fs-xs: 10.5px;
+  --fs-sm: 11.5px;
+  --fs-base: 12.5px;
+  --fs-md: 13.5px;
+  --fs-lg: 15px;
+  --fs-xl: 19px;
   --fw-regular: 400;
   --fw-medium: 500;
   --fw-semibold: 600;
   --fw-bold: 700;
-  --lh: 1.45;
-  --tracking-caps: 0.06em;
+  --lh: 1.4;
+  --tracking: -0.008em;
+  --tracking-caps: 0.05em;
 
   /* Shape, depth, motion: TR is flat and square, with pill buttons */
   --radius-xs: 2px;
@@ -55,7 +73,6 @@
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
-  --header-band: 3px;
 
   /* 2. Semantic, light */
   --bg: #f3f5f7;
@@ -67,7 +84,6 @@
   --border: #dde2e8;
   --border-strong: #c3cbd4;
   --brand: var(--tr-slate-700); /* logo slate darkened to 6.2:1 for text */
-  --band: var(--tr-cyan);
   --primary: var(--tr-slate-700);
   --primary-hover: var(--tr-slate-800);
   --on-primary: #ffffff;
@@ -88,43 +104,50 @@
   --mark-strong: #c4161c;
   --scrim: rgb(24 27 32 / 0.78);
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #1b1d22;
-    --surface: #24262c;
-    --surface-2: #2a2d34;
-    --text: #e6e9ed;
-    --text-strong: #ffffff;
-    --muted: #a3abb6;
-    --border: #363a43;
-    --border-strong: #4a4f5a;
-    --brand: #a9bfd6;
-    --band: var(--tr-cyan);
-    --primary: var(--tr-cyan);
-    --primary-hover: #9adfea;
-    --on-primary: #14161a;
-    --accent: var(--tr-cyan);
+/* Dark is a choice (the switch in the header), not only the system's: data-theme on <html>. */
+:root[data-theme="dark"] {
+  --bg: #1b1d22;
+  --surface: #24262c;
+  --surface-2: #2a2d34;
+  --text: #e6e9ed;
+  --text-strong: #ffffff;
+  --muted: #a3abb6;
+  --border: #363a43;
+  --border-strong: #4a4f5a;
+  --brand: #a9bfd6;
+  --primary: var(--tr-cyan);
+  --primary-hover: #9adfea;
+  --on-primary: #14161a;
+  --accent: var(--tr-cyan);
     --accent-tint: color-mix(in srgb, var(--tr-cyan) 16%, transparent);
     --focus: 0 0 0 3px color-mix(in srgb, var(--tr-cyan) 50%, transparent);
-    --ok: #6fd08c;
-    --warn: #e9b05c;
-    --bad: #ff8a80;
-    --on-status: #14161a;
-    --scene-bg: #1f2228;
-    --changed: #f5a25d;
-    --added: #6fd08c;
-    --removed: #ff8a80;
-    --faded: #4a5563;
-    --review-draft: #e3a33a;
-    --scrim: rgb(0 0 0 / 0.8);
-  }
+  --ok: #6fd08c;
+  --warn: #e9b05c;
+  --bad: #ff8a80;
+  --on-status: #14161a;
+  --scene-bg: #1f2228;
+  --changed: #f5a25d;
+  --added: #6fd08c;
+  --removed: #ff8a80;
+  --faded: #4a5563;
+  --review-draft: #e3a33a;
+  --scrim: rgb(0 0 0 / 0.8);
 }
+
+/* ---------- Scrollbars: thin, in the palette, invisible when idle ---------- */
+* { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: var(--radius-pill); border: 3px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-thumb:hover { background: var(--muted); background-clip: content-box; }
+::-webkit-scrollbar-corner { background: transparent; }
 
 /* ---------- Base ---------- */
 * { box-sizing: border-box; }
 body {
   margin: 0;
   font: var(--fw-regular) var(--fs-base) / var(--lh) var(--font-body);
+  letter-spacing: var(--tracking);
   background: var(--bg);
   color: var(--text);
   height: 100vh;
@@ -137,25 +160,25 @@ a { color: var(--accent); }
 ::selection { background: color-mix(in srgb, var(--tr-cyan) 45%, transparent); }
 :focus-visible { outline: none; box-shadow: var(--focus); }
 
-/* ---------- Header: white bar, slate wordmark, TR cyan band underneath ---------- */
+/* ---------- Header: one flat bar, wordmark and controls ---------- */
 header {
   display: flex;
   align-items: center;
-  gap: var(--space-3) var(--space-4);
-  padding: 10px 20px;
+  gap: 6px var(--space-2);
+  padding: 7px 12px;
   background: var(--surface);
-  border-bottom: var(--header-band) solid var(--band);
+  border-bottom: 1px solid var(--border);
   flex-wrap: wrap;
 }
 header h1 {
-  font-size: var(--fs-xl);
+  font-size: var(--fs-lg);
   font-weight: var(--fw-semibold);
   color: var(--brand);
   margin: 0 var(--space-3) 0 0;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.03em;
   line-height: 1;
 }
-header label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: var(--fs-sm); }
+header label { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: var(--fs-sm); white-space: nowrap; }
 header label.toggle { color: var(--text); font-size: var(--fs-base); cursor: pointer; }
 header #counts { font-size: var(--fs-sm); }
 
@@ -172,10 +195,76 @@ header select { font-family: var(--font-display); font-weight: var(--fw-regular)
 select:hover, input[type="text"]:hover { border-color: var(--muted); }
 select:focus-visible, input[type="text"]:focus-visible { border-color: var(--accent); box-shadow: var(--focus); }
 input[type="text"]::placeholder { color: var(--muted); opacity: 1; }
-input[type="checkbox"] { accent-color: var(--primary); width: 15px; height: 15px; margin: 0; }
+/* Marks and Confidence: a switch, not a native checkbox. The input keeps its id and wiring. */
+input[type="checkbox"] {
+  appearance: none;
+  position: relative;
+  width: 30px;
+  height: 17px;
+  margin: 0;
+  border-radius: var(--radius-pill);
+  background: var(--border-strong);
+  cursor: pointer;
+  transition: background-color var(--ease);
+  flex: 0 0 auto;
+}
+input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--surface);
+  transition: transform var(--ease);
+}
+input[type="checkbox"]:checked { background: var(--accent); }
+input[type="checkbox"]:checked::after { transform: translateX(13px); }
+input[type="checkbox"]:focus-visible { box-shadow: var(--focus); }
 input:disabled, select:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .spacer { flex: 1; }
+
+/* Export: one button, a short menu. The extension is a hint, not a second sentence. */
+.export { position: relative; }
+.export .caret { font-size: var(--fs-2xs); opacity: 0.8; }
+.export-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 20;
+  min-width: 210px;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-overlay);
+}
+.export-menu.hidden { display: none; }
+.export-menu a, .export-menu button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-body);
+  font-size: var(--fs-base);
+  font-weight: var(--fw-regular);
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+.export-menu a:hover, .export-menu button:hover,
+.export-menu a:focus-visible, .export-menu button:focus-visible { background: var(--accent-tint); color: var(--text-strong); }
+.export-menu .ext { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--muted); }
 .muted { color: var(--muted); }
 
 /* ---------- Buttons: TR pills. Primary slate, secondary outlined ---------- */
@@ -269,8 +358,8 @@ nav button {
   box-shadow: inset 0 -3px 0 transparent;
 }
 nav button:hover { background: var(--surface-2); color: var(--text-strong); }
-nav button.active { background: transparent; color: var(--text-strong); font-weight: var(--fw-medium); box-shadow: inset 0 -3px 0 var(--band); }
-nav button:focus-visible { box-shadow: inset 0 -3px 0 var(--band), var(--focus); }
+nav button.active { background: var(--surface-2); color: var(--text-strong); font-weight: var(--fw-semibold); border-radius: var(--radius-sm) var(--radius-sm) 0 0; }
+nav button:focus-visible { box-shadow: var(--focus); }
 nav button:active { transform: none; }
 .tab { display: none; overflow: auto; flex: 1; padding: var(--space-3); }
 .tab.active { display: block; }
@@ -335,25 +424,61 @@ tr.row.highlight td:first-child { box-shadow: inset 3px 0 var(--accent); }
 }
 
 /* ---------- 3D view and floating panels ---------- */
-#view { flex: 1; position: relative; min-width: 0; }
+/* --aside: the chat drawer's width, 0 when it is closed. --bottom-line: how far the buttons,
+   the dock and the panels sit from the bottom edge. --row-sides: the wider of the two bottom
+   clusters (the view buttons), so a centred panel shrinks before it reaches them. */
+#view { flex: 1; position: relative; min-width: 0; --aside: 0px; --bottom-line: 12px; --row-sides: 232px; }
+#view:has(.chat-panel:not(.hidden)) { --aside: min(380px, 46%); }
 #scene { width: 100%; height: 100%; display: block; }
 .overlay {
   position: absolute;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-top: var(--header-band) solid var(--band);
   border-radius: var(--radius-sm);
   padding: 10px 12px;
   box-shadow: var(--shadow-overlay);
 }
-#selection { left: 12px; top: 12px; max-width: 380px; max-height: 45%; overflow: auto; }
-#selection > b { font-family: var(--font-display); font-size: var(--fs-lg); font-weight: var(--fw-regular); color: var(--text-strong); }
-#selection table { margin-top: 6px; }
-#evidence { right: 12px; bottom: 12px; max-width: 520px; max-height: 60%; overflow: auto; }
+/* The part panel is centred on the bottom of the 3D, above the buttons: the model keeps its
+   middle free and the panel never runs into the chat. The evidence of one value takes the same
+   slot (a drill-down, not a second window), and the note on a boxed package goes top-left. */
+#selection {
+  left: calc((100% - var(--aside, 0px)) / 2);
+  bottom: var(--bottom-line);
+  top: auto;
+  transform: translateX(-50%);
+  width: max-content;
+  min-width: min(260px, 100%);
+  max-width: max(280px, min(560px, calc(100% - var(--aside, 0px) - 2 * var(--row-sides) - 24px)));
+  max-height: 44%;
+  overflow: auto;
+  padding: 14px 18px 12px;
+  text-align: center;
+}
+/* Under the label of the part: the two things worth doing next, in a row. */
+.selection-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; justify-content: center; }
+.selection-actions button { flex: 0 1 150px; min-width: 0; padding: 5px 14px; font-size: var(--fs-sm); }
+#selection > b { display: block; padding-right: 24px; text-align: center; font-family: var(--font-display); font-size: var(--fs-lg); font-weight: var(--fw-regular); color: var(--text-strong); }
+#selection table { margin-top: 10px; }
+#selection td, #selection th { padding: 5px 9px; }
+/* A disagreement is long: on its own line it no longer widens the panel past its slot. */
+#selection .warn-mark { display: block; margin: 2px 0 0; white-space: normal; }
+#selection td:first-child, #selection th:first-child { text-align: left; }
+#selection td:last-child, #selection th:last-child { text-align: right; }
+#evidence {
+  left: calc((100% - var(--aside, 0px)) / 2);
+  bottom: var(--bottom-line);
+  top: auto;
+  transform: translateX(-50%);
+  max-width: max(260px, min(600px, calc(100% - var(--aside, 0px) - 2 * var(--row-sides) - 24px)));
+  max-height: 56%;
+  overflow: auto;
+}
+/* One panel at a time in that slot: the evidence of the row sits over the values of the part. */
+#view:has(#evidence:not(.hidden)) #selection { display: none; }
 #evidence img { max-width: 100%; display: block; margin-top: 6px; background: #fff; border-radius: var(--radius-xs); border: 1px solid var(--border); }
 .evidence-pair { display: flex; gap: 8px; }
 .evidence-pair > div { flex: 1; min-width: 0; }
-#legend { right: 12px; top: 12px; max-width: 300px; font-size: var(--fs-base); }
+#legend { right: calc(12px + var(--aside, 0px)); top: 12px; max-width: 300px; font-size: var(--fs-base); }
 #legend > b { font-family: var(--font-display); font-weight: var(--fw-regular); color: var(--text-strong); }
 .swatch { display: inline-block; width: 12px; height: 12px; border-radius: var(--radius-xs); margin-right: 6px; vertical-align: -1px; }
 .swatch.scale { width: 40px; } /* the orange-to-green confidence scale */
@@ -410,8 +535,15 @@ button.validate:disabled { opacity: 0.5; cursor: not-allowed; }
 .obj-state.draft { background: color-mix(in srgb, var(--warn) 12%, var(--surface)); color: var(--warn); }
 .obj-state.done { background: color-mix(in srgb, var(--ok) 12%, var(--surface)); color: var(--ok); margin-left: auto; }
 .card.guess { border-left: 4px solid var(--warn); }
+/* A glyph chip carries one word in a table row: the word is in the title and the aria-label. */
+.chip.glyph { width: 16px; padding: 0; text-align: center; margin-right: 3px; font-family: var(--font-mono); font-weight: var(--fw-regular); }
+/* One key per screen for those glyphs, instead of the words on every row. */
+
 .chip.missing { color: var(--warn); border-color: var(--warn); }
 .chip.needed { color: var(--bad); border-color: var(--bad); }
+/* A dot instead of a word when the row next to it already says the same thing. */
+.dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; }
+.dot.draft { background: var(--review-draft); }
 .obj-flag { font-family: var(--font-body); font-size: var(--fs-xs); color: var(--muted); border: 1px dashed var(--border-strong); border-radius: var(--radius-pill); padding: 0 7px; }
 
 /* Loading / saving states */
@@ -550,6 +682,15 @@ button.secondary.flag { color: var(--bad); border-color: var(--bad); }
 .delta-row { padding: 4px 6px; border-radius: 4px; cursor: pointer; }
 .delta-row:hover { background: var(--accent-tint); }
 .delta-row .swatch { margin-right: 6px; }
+/* The revision pair, drawn: rev1 → rev2 with the counts of each kind of change. */
+.delta-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 2px 0 12px; }
+.delta-head .rev { font-family: var(--font-display); font-size: var(--fs-sm); font-weight: var(--fw-semibold); color: var(--muted); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); padding: 1px 8px; }
+.delta-head .rev.to { color: var(--text-strong); border-color: var(--text-strong); }
+.delta-head .arrow { color: var(--muted); font-size: var(--fs-md); line-height: 1; }
+.delta-kinds { display: inline-flex; gap: 6px; margin-left: auto; }
+.delta-kind { font-size: var(--fs-xs); border: 1px solid; border-radius: var(--radius-pill); padding: 0 7px; font-variant-numeric: tabular-nums; }
+.delta-kind b { font-weight: var(--fw-semibold); }
+.first-stated summary .obj-name { color: var(--muted); font-weight: var(--fw-regular); }
 .delta-field { text-transform: capitalize; }
 .delta-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; }
 .delta-foot button { margin-left: auto; padding: 2px 8px; font-size: var(--fs-xs, 12px); }
@@ -565,7 +706,7 @@ details.why > summary { cursor: pointer; color: var(--accent); font-family: var(
 .why-reading.kept { border-left-color: var(--ok); }
 
 /* ---------- Record window (save progress, sign off) and the saved note ---------- */
-#recordDialog { border: 1px solid var(--border-strong); border-top: var(--header-band) solid var(--band); border-radius: var(--radius-sm); padding: 16px 20px; width: min(460px, 90vw); background: var(--surface); color: var(--text); box-shadow: var(--shadow-overlay); }
+#recordDialog { border: 1px solid var(--border-strong); border-radius: var(--radius-sm); padding: 16px 20px; width: min(460px, 90vw); background: var(--surface); color: var(--text); box-shadow: var(--shadow-overlay); }
 #recordDialog::backdrop { background: rgb(0 0 0 / 0.35); }
 #recordDialog h3 { margin: 0 0 10px; font-weight: var(--fw-regular); color: var(--text-strong); }
 #recordDialog table { width: 100%; margin-bottom: 12px; font-size: var(--fs-sm); }
@@ -580,7 +721,6 @@ details.why > summary { cursor: pointer; color: var(--accent); font-family: var(
 /* The names on the 3D stay under the panels, and with the chat docked the part panel and the
    legend each keep to their half of the view. */
 #labels { z-index: 0; }
-#selection { max-width: min(380px, 52%); }
 #legend { max-width: min(300px, 42%); }
 .decided-note { color: var(--ok); margin-bottom: 4px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .decided-note .undo { padding: 0 8px; min-height: 20px; font-size: var(--fs-xs); }
@@ -589,16 +729,17 @@ details.why > summary { cursor: pointer; color: var(--accent); font-family: var(
 #view.with-drawing #scene, #view.with-drawing #labels { width: 38%; }
 #view.with-drawing #labels { right: auto; }
 #view.with-drawing #drawing { left: calc(38% + 6px); }
-#view.with-drawing #selection, #view.with-drawing #legend { display: none; }
+#view.with-drawing #selection, #view.with-drawing #legend, #view.with-drawing #viewDock { display: none; }
 /* The drawing needs the room: the chat column steps aside while it is open, and comes back after. */
 main:has(#view.with-drawing) #chatPanel { display: none; }
 
 /* ---------- Tab hint, Data legend, keyboard hint, empty state ---------- */
-.tab-hint { margin: 0; padding: 6px 12px; font-size: var(--fs-sm); color: var(--muted); background: var(--surface-2); border-bottom: 1px solid var(--border); }
-.tab-hint:empty { display: none; }
-.data-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; font-size: var(--fs-xs); color: var(--muted); margin: 2px 0 10px; }
-.data-legend b { color: var(--text-strong); font-weight: var(--fw-semibold); }
-.data-legend .swatch { margin-right: 4px; }
+/* Confidence, centred and short: a dot and a range, and the words stay in the tooltip. */
+.data-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; justify-content: center; font-size: var(--fs-xs); color: var(--text); margin: 4px 0 12px; }
+.data-legend b { color: var(--muted); font-weight: var(--fw-medium); letter-spacing: var(--tracking-caps); text-transform: uppercase; font-size: var(--fs-2xs); }
+.conf-key { display: inline-flex; align-items: center; gap: 5px; font-variant-numeric: tabular-nums; cursor: help; }
+.conf-key i { width: 9px; height: 9px; border-radius: 50%; flex: 0 0 auto; }
+.conf-key i.assumed { background: none; box-shadow: inset 0 0 0 1.5px var(--bad); }
 #tab-data details.obj th { text-align: left; font-size: var(--fs-xs); font-weight: var(--fw-semibold); letter-spacing: var(--tracking-caps); text-transform: uppercase; color: var(--muted); padding: 4px 6px; }
 .conf { white-space: nowrap; }
 .keys-hint { margin: -4px 0 10px; font-size: var(--fs-xs); color: var(--muted); }
@@ -608,9 +749,20 @@ pre.command { margin: 6px 0; padding: 8px 10px; background: var(--surface-2); bo
 
 /* ---------- Steps of the review, search and filters, card explanations, view tools ---------- */
 nav { flex-wrap: wrap; align-items: stretch; }
-nav .steps, nav .more-tabs { display: flex; gap: 2px; }
-nav .more-tabs { margin-left: auto; }
-nav .more-tabs button { color: var(--muted); font-size: var(--fs-sm); }
+#panel nav:not(.more-tabs) { justify-content: center; }
+nav .steps { display: flex; gap: 2px; }
+/* Delta and Record were two grey words in the corner: now a row of two buttons with their count. */
+nav.more-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 6px var(--space-2); background: var(--surface-2); border-bottom: 1px solid var(--border); }
+nav.more-tabs button { justify-content: center; min-height: 30px; font-size: var(--fs-sm); color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); }
+nav.more-tabs button:hover { border-color: var(--accent); color: var(--accent); background: var(--surface); }
+nav.more-tabs button.active { background: var(--accent-tint); border-color: var(--accent); color: var(--text-strong); font-weight: var(--fw-semibold); }
+nav.more-tabs .pill { margin-left: 6px; background: var(--surface-2); }
+nav.more-tabs .pill:empty { display: none; }
+/* The four steps must not break a label in two: they shrink their padding first. */
+nav button { white-space: nowrap; }
+nav .steps { flex-wrap: nowrap; }
+nav .steps button { padding: 5px 8px; }
+nav .more-tabs button { padding: 5px 8px; }
 .step-n { display: inline-flex; align-items: center; justify-content: center; width: 17px; height: 17px; margin-right: 5px; border-radius: 50%; font-size: var(--fs-xs); font-weight: var(--fw-semibold); background: var(--surface-2); border: 1px solid var(--border-strong); color: var(--muted); }
 nav button.active .step-n { background: var(--accent); border-color: var(--accent); color: #fff; }
 nav button.done .step-n { background: var(--ok); border-color: var(--ok); color: #fff; font-size: 0; }
@@ -621,12 +773,42 @@ nav button.done .step-n::after { content: "✓"; font-size: var(--fs-xs); }
 .filter-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 6px 12px; border-bottom: 1px solid var(--border); background: var(--surface); }
 .filter-bar input { flex: 1; min-width: 150px; min-height: 26px; font: inherit; font-size: var(--fs-sm); padding: 2px 8px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); }
 .filter-bar button { padding: 1px 9px; min-height: 22px; font-size: var(--fs-xs); }
+/* All / Doubtful / Nozzles only: three separate chips, not one grey sentence. */
+#filterKinds { display: inline-flex; gap: 6px; flex-wrap: wrap; }
 .filter-bar button.active { border-color: var(--accent); color: var(--accent); background: var(--accent-tint); }
 #filterCount { font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
 .queue-why { font-size: var(--fs-xs); color: var(--warn); margin: 2px 0 6px; }
 .implies { font-size: var(--fs-xs); color: var(--muted); margin-top: 6px; }
-#viewTools { position: absolute; left: 12px; bottom: 12px; display: flex; align-items: center; gap: 4px; }
-#viewTools button { padding: 2px 10px; min-height: 24px; font-size: var(--fs-xs); }
-#scaleBar { display: inline-flex; align-items: center; gap: 6px; margin-left: 10px; font-size: var(--fs-xs); color: var(--text); }
+#viewTools { position: absolute; left: 12px; bottom: var(--bottom-line); display: flex; align-items: center; gap: 6px; }
+/* The chat button and the scale share the right corner: the button first in importance, the
+   scale to its left, and the scale steps aside while the chat is open. */
+#viewDock { position: absolute; right: 12px; bottom: var(--bottom-line); z-index: 6; display: flex; align-items: center; gap: 10px; }
+/* With the drawer open the dock steps to its left edge, so the button still closes it. */
+#view:has(.chat-panel:not(.hidden)) #viewDock { right: calc(12px + var(--aside, 0px)); }
+/* With the drawer open the free width is no longer enough for the panel on the buttons' line,
+   so it rises one step and keeps the width its values need. */
+#view:has(.chat-panel:not(.hidden)) #selection,
+#view:has(.chat-panel:not(.hidden)) #evidence {
+  bottom: 64px;
+  max-width: max(300px, min(520px, calc(100% - var(--aside, 0px) - 24px)));
+}
+#view:has(.chat-panel:not(.hidden)) #scaleBar { display: none; }
+#viewTools button { padding: 4px 12px; min-height: 32px; font-size: var(--fs-sm); }
+#scaleBar { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-xs); color: var(--text); }
 #scaleBar i { display: block; height: 6px; border: 1px solid var(--text); border-top: none; }
 header #tag { max-width: 250px; }
+/* On a narrow screen the longer equipment name is what pushes the header onto a second row:
+   there it gets the shorter box, so the header stays one line. */
+@media (max-width: 1320px) {
+  header #tag { max-width: 200px; }
+}
+/* Language: two labels and a thumb that slides. Theme: one button, two states. */
+.seg { position: relative; display: inline-flex; align-items: center; padding: 2px; border: 1px solid var(--border-strong); border-radius: var(--radius-pill); background: var(--surface); }
+.seg .thumb { position: absolute; top: 2px; bottom: 2px; left: 2px; width: calc(50% - 2px); border-radius: var(--radius-pill); background: var(--accent-tint); border: 1px solid var(--accent); transition: left 160ms ease; }
+.seg[data-lang="es"] .thumb { left: 50%; }
+.seg button { position: relative; z-index: 1; min-height: 22px; padding: 0 9px; border: none; border-radius: var(--radius-pill); background: none; color: var(--muted); font-size: var(--fs-xs); font-weight: var(--fw-medium); letter-spacing: 0.02em; }
+.seg button:hover { background: none; color: var(--text-strong); }
+.seg button.on { color: var(--text-strong); }
+.theme-toggle { width: 30px; min-height: 26px; padding: 0; border-radius: var(--radius-pill); background: var(--surface); color: var(--text-strong); border: 1px solid var(--border-strong); font-size: 13px; line-height: 1; }
+.theme-toggle:hover { border-color: var(--accent); color: var(--accent); background: var(--surface); }
+

@@ -53,6 +53,9 @@ PLAIN_NUMBER = re.compile(r"\d[\d.,]*")
 # An outside diameter in the same text means the I.D. describes a ring, plate or nozzle part,
 # not the shell: `O.D. 5112 x I.D. 4752`, or the Spanish `ØEXT.892; ØINT.825` / `D.E.`.
 OUTSIDE_DIAMETER = re.compile(r"\bO\.?\s?D\.?(?![A-Z])|\bD\.\s?E\.|(?:Ø\s?|\b)EXT(?:\.|ERIOR\b)")
+# A label that names another part is that part's diameter (`Ø 2246 BASE RING I.D.`, rotated
+# words of two such labels read together as `I.D. 2846 RING`), never the shell's.
+OTHER_PART = re.compile(r"\b(?:RING|BASE|SKIRT|B\.?\s?C\.?\s?D\.?|ANILLO|FALDON|FALDÓN)\b")
 
 
 def _candidate(
@@ -68,7 +71,7 @@ def _candidate(
 
 
 def _diameter(text: str) -> float | None:
-    if OUTSIDE_DIAMETER.search(text):
+    if OUTSIDE_DIAMETER.search(text) or OTHER_PART.search(text):
         return None
     for pattern in ID_PATTERNS:
         for match in pattern.finditer(text):
