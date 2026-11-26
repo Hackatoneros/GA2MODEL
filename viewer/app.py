@@ -138,18 +138,16 @@ def _coerce(current, text: str | None):
     return text
 
 
-@app.post("/api/{tag}/{rev}/review")
-def review(tag: str, rev: str, decision: Decision) -> dict:
-    out = _rev_dir(tag, rev)
-    eq = load_equipment(out)
-    if decision.action not in ("approve", "correct"):
-        raise HTTPException(400, "action must be approve or correct")
+def _docs(tag: str):
     docs = discover(DATA_DIR).get(tag)
     if docs is None:
         raise HTTPException(404, f"no source documents for {tag}")
-    value = _coerce(get_value(eq, decision.path), decision.value)
+    return docs
+
+
+def _regenerate(tag: str, rev: str, out: Path, eq, docs) -> dict:
+    """Publish this revision with its decisions, the later ones against it, and every delta."""
     revs = _revisions(out.parent)
-    record_decision(out, decision.path, decision.action, value)
     index = revs.index(rev)
     previous = load_equipment(out.parent / revs[index - 1]) if index else None
     publish(eq, out, previous)
@@ -163,3 +161,43 @@ def review(tag: str, rev: str, decision: Decision) -> dict:
     for old_rev, new_rev in zip(revs, revs[1:], strict=False):
         write_delta(out.parent, old_rev, new_rev, docs)
     return equipment(tag, rev)
+
+
+@app.post("/api/{tag}/{rev}/review")
+def review(tag: str, rev: str, decision: Decision) -> dict:
+    out = _rev_dir(tag, rev)
+    eq = load_equipment(out)
+    if decision.action not in ("approve", "correct"):
+        raise HTTPException(400, "action must be approve or correct")
+    docs = _docs(tag)
+    value = _coerce(get_value(eq, decision.path), decision.value)
+    record_decision(out, decision.path, decision.action, value)
+    return _regenerate(tag, rev, out, eq, docs)
+
+
+def _guessed(value) -> bool:
+    """Missing, or a default the pipeline assumed: nothing was read, so it must be filled in."""
+    if value is None or not value.known:
+        return True
+    return bool(value.sources) and value.sources[0].method == "default"
+
+
+class Validation(BaseModel):
+    paths: list[str]
+
+
+@app.post("/api/{tag}/{rev}/review/validate")
+def validate(tag: str, rev: str, validation: Validation) -> dict:
+    """Approve every value of one object at once, regenerating once. Only values that were read:
+    a missing value has nothing to approve and still has to be filled in."""
+    out = _rev_dir(tag, rev)
+    eq = load_equipment(out)
+    if not validation.paths:
+        raise HTTPException(400, "no values to validate")
+    unread = [p for p in validation.paths if _guessed(get_value(eq, p))]
+    if unread:
+        raise HTTPException(400, f"nothing read to approve for {', '.join(unread)}: fill it in")
+    docs = _docs(tag)
+    for path in validation.paths:
+        record_decision(out, path, "approve", None)
+    return _regenerate(tag, rev, out, eq, docs)

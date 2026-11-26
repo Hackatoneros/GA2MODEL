@@ -211,37 +211,48 @@ function reviewCard(path) {
 // Decisions go to the server one at a time: each one rewrites review.json and the outputs, so two
 // at once could lose one. The card shows it is queued or saving; the rest of the list stays usable.
 let decisions = Promise.resolve();
-function decide(path, action, value) {
+// Decisions go one request at a time, in order: each regenerates the JSON, the IFC and the deltas.
+function send(paths, url, body) {
   const { tag, rev } = state;
-  state.reviewErrors.delete(path);
-  state.saving.set(path, "queued");
+  paths.forEach((path) => {
+    state.reviewErrors.delete(path);
+    state.saving.set(path, "queued");
+  });
   renderReview();
   // The user may switch equipment or revision while this waits: then it must not touch the new one.
   const stillHere = () => state.tag === tag && state.rev === rev;
   decisions = decisions.then(async () => {
     if (!stillHere()) return;
-    state.saving.set(path, "saving");
+    paths.forEach((path) => state.saving.set(path, "saving"));
     renderReview();
     try {
-      const res = await api(`/api/${tag}/${rev}/review`, {
+      const res = await api(`/api/${tag}/${rev}/${url}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path, action, value }),
+        body: JSON.stringify(body),
       });
       if (!stillHere()) return;
-      state.saving.delete(path);
+      paths.forEach((path) => state.saving.delete(path));
       await applyEquipment(res);
       const [deltas] = await Promise.all([api(`/api/${tag}/deltas`), loadMeshes()]);
       state.deltas = deltas;
       renderDelta();
     } catch (err) {
       if (!stillHere()) return;
-      state.saving.delete(path);
-      state.reviewErrors.set(path, err.message);
+      paths.forEach((path) => {
+        state.saving.delete(path);
+        state.reviewErrors.set(path, err.message);
+      });
       renderReview();
     }
   });
 }
+
+const decide = (path, action, value) => send([path], "review", { path, action, value });
+
+// Validate object: approve at once every value of the object that was read. Missing or assumed
+// values have nothing to approve and stay, waiting for Fill in.
+const validateObject = (paths) => send(paths, "review/validate", { paths });
 
 const reviewTabOpen = () => document.querySelector('nav button[data-tab="review"]').classList.contains("active");
 const reviewGroup = (key) => $("tab-review").querySelector(`details.obj[data-key="${CSS.escape(key)}"]`);
@@ -264,6 +275,20 @@ function revealGroup(key) {
   setTimeout(() => group.classList.remove("flash"), 1200);
 }
 
+const readPaths = (pending) => pending.filter((p) => !isGuess(valueAt(p)));
+
+// One button per object: approves what was read, says how many values are left to fill in.
+function validateBar(key, pending, missing) {
+  const reads = readPaths(pending);
+  if (!reads.length) return "";
+  const busy = reads.some((p) => state.saving.has(p));
+  const rest = missing ? `<span class="muted">${missing} to fill in below</span>` : "";
+  const error = state.reviewErrors.get(`object:${key}`);
+  return `<div class="obj-actions"><button class="validate" data-key="${escapeHtml(key)}"${busy ? " disabled" : ""}>
+    Validate ${reads.length} read value${reads.length > 1 ? "s" : ""}</button>${rest}
+    ${error ? `<div class="error-note">${escapeHtml(error)}</div>` : ""}</div>`;
+}
+
 function renderReview() {
   const objects = reviewObjects();
   const open = objects.filter((o) => o.pending.length).length;
@@ -274,7 +299,7 @@ function renderReview() {
     const noPart = state.meshKeys && !state.meshKeys.has(key) ? `<span class="obj-flag">${noPartReason(key)}</span>` : "";
     return `<details class="obj" data-key="${escapeHtml(key)}"${state.openGroups.has(key) && pending.length ? " open" : ""}>
       <summary><span class="obj-name">${escapeHtml(objectLabel(key))}</span>${noPart}<span class="obj-count muted">${count}</span>${status}</summary>
-      ${pending.map(reviewCard).join("")}</details>`;
+      ${validateBar(key, pending, missing)}${pending.map(reviewCard).join("")}</details>`;
   });
   const summary = state.queue.length
     ? `<p class="obj-summary"><b>${open} of ${objects.length} objects</b> still have values to review (${state.queue.length} values).</p>`
@@ -303,6 +328,23 @@ function renderReview() {
     });
   });
   markSelectedGroup();
+  $("tab-review").querySelectorAll("button.validate").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.key;
+      const reads = readPaths(reviewObjects().find((o) => o.key === key)?.pending ?? []);
+      // Validate keeps the values that were read: a box edited in this object would be thrown away.
+      const edited = [...reviewGroup(key).querySelectorAll(".card")].filter((card) => {
+        if (!reads.includes(card.dataset.path)) return false;
+        return card.querySelector("input").value.trim() !== String(valueAt(card.dataset.path)?.value ?? "");
+      });
+      if (edited.length) {
+        state.reviewErrors.set(`object:${key}`, `you changed ${edited.length} box${edited.length > 1 ? "es" : ""}: press Correct on it first, or put the value back`);
+        return renderReview();
+      }
+      state.reviewErrors.delete(`object:${key}`);
+      validateObject(reads);
+    }),
+  );
   $("tab-review").querySelectorAll(".card").forEach((card) => {
     card.querySelectorAll("button").forEach((btn) =>
       btn.addEventListener("click", () => {

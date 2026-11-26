@@ -143,6 +143,9 @@ details.obj > summary::before { content: "▸"; color: var(--muted); width: 10px
 details.obj[open] > summary::before { content: "▾"; }
 details.obj[open] > summary { border-bottom: 1px solid var(--border); }
 details.obj > .card { margin: 8px; }
+.obj-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 8px 8px 0; }
+.obj-actions .error-note { flex-basis: 100%; margin-top: 0; }
+button.validate:disabled { opacity: 0.5; cursor: default; }
 .obj-name { font-weight: 600; }
 .obj-count { margin-left: auto; font-size: 12px; }
 .obj-state { font-size: 11px; font-weight: 600; border-radius: 10px; padding: 1px 8px; }
