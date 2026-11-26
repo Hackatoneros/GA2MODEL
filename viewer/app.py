@@ -144,6 +144,9 @@ def review(tag: str, rev: str, decision: Decision) -> dict:
     eq = load_equipment(out)
     if decision.action not in ("approve", "correct"):
         raise HTTPException(400, "action must be approve or correct")
+    docs = discover(DATA_DIR).get(tag)
+    if docs is None:
+        raise HTTPException(404, f"no source documents for {tag}")
     value = _coerce(get_value(eq, decision.path), decision.value)
     revs = _revisions(out.parent)
     docs = discover(DATA_DIR).get(tag)
