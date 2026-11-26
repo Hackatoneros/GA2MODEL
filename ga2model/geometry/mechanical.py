@@ -41,7 +41,7 @@ GEAR_WIDTH = 0.5  # of the base width
 FOOT_WIDTH = 1.4  # of a radius: the feet and pedestals under a machine
 COOLER_LENGTH = 0.8  # of the driver: the housing over a large motor when the height says so
 TERMINAL_BOX = 0.35  # of the driver radius
-MIN_HOUSING_MM = 100.0  # a top housing smaller than this is not drawn
+MIN_HOUSING = 0.5  # of the driver radius: less height over it is a flange or a box, not a housing
 STANDOUT_MM = 300.0  # flange face beyond the surface a connection leaves
 EDGE_MM = 300.0  # a terminal point this close to the base outline faces out of the base
 AUX_RISE_MM = 150.0  # auxiliary connections run this far above the base
@@ -223,7 +223,7 @@ def _driver(lay: Layout, span: tuple[float, float]) -> Part:
     top = lay.shaft_z + radius
     housing = lay.height - top
     if (
-        lay.height_read and housing >= MIN_HOUSING_MM
+        lay.height_read and housing >= MIN_HOUSING * radius
     ):  # a large motor's cooler or enclosure up to the read height
         size = (COOLER_LENGTH * length, FOOT_WIDTH * radius, housing + radius / 2)
         solids.append(Box((x_mid, lay.shaft_y, top - radius / 4 + housing / 2), size))
