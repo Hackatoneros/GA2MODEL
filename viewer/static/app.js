@@ -633,8 +633,11 @@ function wireSubgroups(root) {
   root.querySelectorAll("details.sub").forEach((block) => {
     block.addEventListener("toggle", () => (block.open ? openSubs.add(block.dataset.sub) : openSubs.delete(block.dataset.sub)));
     // Opening a block turns the 3D to its object, as opening a section does.
+    // One block open at a time, like the sections: the one before closes with what it had open.
     block.querySelector("summary").addEventListener("click", () => {
-      if (!block.open) showObject(block.dataset.path);
+      if (block.open) return;
+      root.querySelectorAll("details.sub[open]").forEach((other) => (other.open = false));
+      showObject(block.dataset.path);
     });
   });
 }
@@ -1272,6 +1275,7 @@ function renderReview() {
     card.addEventListener("click", (e) => {
       // The picture is a tight crop: a click opens the whole drawing beside the 3D, centred on where
       // the value was read with the drawing around it, and the card stays here to confirm it.
+      if (e.target.closest("img")) leavePrevious(card.dataset.path);
       if (e.target.closest("img")) return openDrawing(valueName(card.dataset.path), [card.dataset.path], valueAt(card.dataset.path)?.sources[0]);
       if (!e.target.closest("button, input, summary")) showObject(card.dataset.path);
     });
@@ -2101,6 +2105,7 @@ function partForPath(path) {
 // A section with one part flies to it; one with several (all nozzles, both heads) frames them all and
 // singles out none, because there is no single part to point at.
 function focusSection(key) {
+  leavePrevious(`section ${key}`);
   const meshes = model.children.filter((m) => covers(partKey(m.userData), key));
   if (!meshes.length) {
     state.selected = null;
@@ -2122,7 +2127,18 @@ function focusSection(key) {
 
 // Any click on something that belongs to an object (a Data group or row, a Finding, a part in 3D)
 // brings that object in front of the camera. One with no 3D part shows the whole equipment.
+// Picking something else puts away what belonged to the one before: the card of its value with the
+// picture, and its drawing. `what` names the thing picked (a value, a section, a part); picking the
+// same one again closes nothing. A part picked in the 3D keeps the drawing: it changes to that part.
+function leavePrevious(what, keepDrawing = false) {
+  if (state.picked === what) return;
+  state.picked = what;
+  closeEvidence();
+  state.evidencePath = null;
+  if (!keepDrawing && drawingOpen()) closeDrawing();
+}
 function showObject(path) {
+  leavePrevious(path);
   const mesh = partForPath(objectKey(path));
   if (mesh) focusPart(mesh);
   else {
@@ -2291,7 +2307,8 @@ canvas.addEventListener("click", (event) => {
   if (!hit) {
     hidePartPanels();
     if (drawingOpen()) closeDrawing();
-  }
+    state.picked = null;
+  } else leavePrevious(partKey(hit.object.userData), true);
   if (hit && model.children.includes(hit.object)) focusPart(hit.object);
   recolour();
   renderData();
