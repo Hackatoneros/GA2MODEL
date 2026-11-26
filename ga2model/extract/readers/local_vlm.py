@@ -89,12 +89,14 @@ FIELD_HINTS = {
 # the model read grounds the reading.
 PACKAGE_HINTS = {
     "package.length": "length of the baseplate / base frame along the shaft, in mm",
-    "package.width": "width of the baseplate / base frame across the shaft, in mm",
-    "package.height": "overall height from the bottom of the baseplate to the top of the "
-    "tallest machine standing on it (usually the motor), in mm",
+    "package.width": "width of the baseplate / base frame itself across the shaft (not over "
+    "lifting lugs, anchor bolts or the foundation), in mm",
+    "package.height": "overall height of the package: from the bottom of the baseplate to its "
+    "highest point (a nozzle flange or the top of the motor), in mm",
     "package.base_height": "height of the baseplate / base frame itself, in mm",
     "package.shaft_height": "height of the shaft centreline above the BOTTOM of the baseplate, "
-    "in mm (add the baseplate height when the drawing measures from its top)",
+    "as dimensioned on the elevation view, in mm (when the drawing only gives it from the top "
+    "of the baseplate, add the baseplate height)",
     "package.driver_end": "where the driver (motor, turbine) stands in the front view: left or "
     "right of the driven machine",
 }
