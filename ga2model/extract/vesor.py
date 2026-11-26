@@ -30,6 +30,7 @@ MIN_VIEW_RADIUS = 0.25  # the vessel circle is at least this fraction of the lab
 MARK_RING = (1.0, 6.0)  # bubbles naming nozzles of the view sit this far out, in radii
 BUBBLE_SNAP_DEG = 25.0  # a bubble names the stub nearest in angle within this tolerance
 BUBBLE_PENALTY = -0.25  # named by direction only, not by a leader to the stub
+GA_ANGLE_ROUNDING_DEG = 0.25
 
 
 def _bearing(circle: Circle, x: float, y: float) -> float:
@@ -51,9 +52,11 @@ def _stubs(circle: Circle, segments: list[Segment]) -> list[tuple[float, float, 
             continue
         if _distance(circle, ox, oy) <= circle.r * (1 + RIM_TOL):
             continue
-        inner, outer = _bearing(circle, ix, iy), _bearing(circle, ox, oy)
-        if abs((outer - inner + 180) % 360 - 180) <= RADIAL_TOL_DEG:
-            stubs.append((outer, ox, oy))
+        outer = _bearing(circle, ox, oy)
+        direction = math.degrees(math.atan2(ox - ix, iy - oy)) % 360
+        # Pipe edges are offset from the axis; their direction gives the nozzle angle.
+        if abs((outer - direction + 180) % 360 - 180) <= RADIAL_TOL_DEG:
+            stubs.append((direction, ox, oy))
     return stubs
 
 
@@ -142,3 +145,68 @@ def read_page(page: Page) -> list[Candidate]:
 
 def read_vesor(pages: list[Page]) -> list[Candidate]:
     return [c for page in pages for c in read_page(page)]
+
+
+def read_plan_views(page: Page, allowed_marks: set[str] | None = None) -> list[Candidate]:
+    """Read each labelled plan/section on a GA independently."""
+    from ga2model.extract.nozzle_positions import nozzle_marks
+
+    circles = []
+    for circle in sorted(page.circles, key=lambda c: -c.r):
+        if any(
+            math.hypot(circle.cx - old.cx, circle.cy - old.cy) < RIM_TOL * old.r for old in circles
+        ):
+            continue
+        labels = {
+            normalize(t.text)
+            for t in page.tokens
+            if normalize(t.text) in ANGLE_LABELS
+            and LABEL_RING[0] <= _distance(circle, t.cx, t.cy) / circle.r <= LABEL_RING[1]
+        }
+        if len(labels) >= 3:
+            circles.append(circle)
+    views = [(circle, _stubs(circle, page.segments)) for circle in circles]
+    found = []
+    for mark, token in nozzle_marks(page, allowed_marks):
+        nearby = [
+            (circle, stubs)
+            for circle, stubs in views
+            if stubs
+            and MARK_RING[0] <= _distance(circle, token.cx, token.cy) / circle.r <= MARK_RING[1]
+        ]
+        if not nearby:
+            continue
+        circle, stubs = min(nearby, key=lambda v: _distance(v[0], token.cx, token.cy) / v[0].r)
+        hit = _stub_for(circle, stubs, token)
+        if hit is None:
+            continue
+        bearing, bonus = hit
+        zero, sense = _frame(circle, page.tokens)
+        angle = round(((bearing - zero) * sense) % 360, 1) % 360
+        raw_angle = angle
+        if _angle_gap(angle, round(angle)) <= GA_ANGLE_ROUNDING_DEG:
+            angle = round(angle) % 360
+            if angle != raw_angle:
+                bonus -= 0.1
+        source = Source(
+            document=page.document,
+            page=page.number,
+            bbox=token.bbox,
+            raw_text=f"{mark}: {angle:g}° from radial stub and labelled view axes",
+            method="vector",
+            component="nozzle",
+            region_kind="drawing",
+            reference="plan_zero",
+            original_value=raw_angle,
+            original_unit="deg",
+            view_bbox=(
+                circle.cx - 2 * circle.r,
+                circle.cy - 2 * circle.r,
+                circle.cx + 2 * circle.r,
+                circle.cy + 2 * circle.r,
+            ),
+        )
+        found.append(
+            Candidate(f"nozzles.{mark}.orientation", angle, "deg", source, "plan_angle", bonus)
+        )
+    return found

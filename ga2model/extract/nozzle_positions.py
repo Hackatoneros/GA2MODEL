@@ -41,7 +41,7 @@ BUBBLE_ROW_TOL = 0.75
 # this band above the callout's line, over its width, all share that elevation.
 ABOVE_BAND = (0.75, 1.5)  # text heights above the callout
 
-PLAIN_NUMBER = re.compile(r"\d[\d.,]*")
+PLAIN_NUMBER = re.compile(r"[+-]?\d[\d.,]*")
 # `EL.±0.00`, `EL 0.00`, `+0,00`, `0.00` written next to a T.L. mark: elevations are from it.
 ZERO_LEVEL = re.compile(r"^(?:EL\.?)?\s*[±+]?\s*0[.,]00$")
 ZERO_NEAR_HEIGHTS = 3.0
@@ -53,6 +53,7 @@ CALLOUT = re.compile(
     r"(?:EL\.?\s*([+-])\s*(\d[\d.,]*))"
     r"|(?:([+-])\s*(\d[\d.,]*)\s*(?:MM\s*)?(?:TO|A LA|FROM)\s*(?:THE\s*)?T\.?\s?L)"
 )
+EXPLICIT_ANGLE = re.compile(r"([+-]?\d+(?:[.,]\d+)?)°")
 
 
 def _source(page: Page, token: Token, raw: str) -> Source:
@@ -68,7 +69,7 @@ def _source(page: Page, token: Token, raw: str) -> Source:
     )
 
 
-def _mark_tokens(page: Page, allowed_marks: set[str] | None = None) -> list[tuple[str, Token]]:
+def nozzle_marks(page: Page, allowed_marks: set[str] | None = None) -> list[tuple[str, Token]]:
     out = []
     context = DrawingContext(page)
     for token in page.tokens:
@@ -162,8 +163,8 @@ def _mark_groups(marks: list[tuple[str, Token]]) -> list[list[tuple[str, Token]]
         for i, group in enumerate(groups):
             for j in range(i + 1, len(groups)):
                 if any(
-                    abs(a.cx - b.cx) <= 3 * max(a.text_height, b.text_height)
-                    and abs(a.cy - b.cy) <= 2.5 * max(a.text_height, b.text_height)
+                    abs(a.cx - b.cx) <= 4 * max(a.text_height, b.text_height)
+                    and abs(a.cy - b.cy) <= 3.5 * max(a.text_height, b.text_height)
                     for _, a in group
                     for _, b in groups[j]
                 ):
@@ -258,6 +259,11 @@ def _callout_candidates(page: Page, marks: list[tuple[str, Token]]) -> list[Cand
     groups = _mark_groups(marks)
     context = DrawingContext(page)
     tangent_zero = _tangent_zero(context) or _tl_at_zero(page)
+    primary = [
+        (value, _adjacent_callout_marks(run, marks))
+        for run in context.runs
+        if (value := _callout_value(normalize(text_of(run)))) is not None
+    ]
     for row in context.rows:
         for phrase in phrases(row):
             raw = text_of(phrase)
@@ -265,8 +271,13 @@ def _callout_candidates(page: Page, marks: list[tuple[str, Token]]) -> list[Cand
             if value is None:
                 continue
             adjacent = _adjacent_callout_marks(phrase, marks)
-            group = [(mark, token) for mark, token in marks if mark in adjacent]
-            bonus = 0.0
+            eligible = [g for g in groups if any(mark in adjacent for mark, _ in g)]
+            group, bonus = _callout_marks(phrase, eligible)
+            levels = {v for v, ids in primary if any(mark in ids for mark, _ in group)}
+            if len(levels) > 1:
+                group = [(mark, token) for mark, token in group if mark in adjacent]
+            if len(group) > 1:
+                bonus -= 0.15
             if not group:
                 group, bonus = _callout_marks(phrase, groups)
             if not group:
@@ -290,7 +301,33 @@ def _callout_candidates(page: Page, marks: list[tuple[str, Token]]) -> list[Cand
 
 
 def nozzle_positions(page: Page, allowed_marks: set[str] | None = None) -> list[Candidate]:
-    marks = _mark_tokens(page, allowed_marks)
+    marks = nozzle_marks(page, allowed_marks)
     if not marks:
         return []
-    return _chain_candidates(page, marks) + _callout_candidates(page, marks)
+    return (
+        _chain_candidates(page, marks)
+        + _callout_candidates(page, marks)
+        + _orientation_candidates(page, marks)
+    )
+
+
+def _orientation_candidates(page: Page, marks: list[tuple[str, Token]]) -> list[Candidate]:
+    context = DrawingContext(page)
+    found = []
+    for run in context.runs:
+        ids = {mark for mark, token in marks if token in run}
+        if not ids:
+            continue
+        angles = [
+            to_float(match.group(1))
+            for token in run
+            if (match := EXPLICIT_ANGLE.fullmatch(normalize(token.text)))
+        ]
+        if len(angles) != 1 or angles[0] is None:
+            continue
+        source = context.source(run, component="nozzle", reference="plan_zero")
+        for mark in ids:
+            found.append(
+                Candidate(f"nozzles.{mark}.orientation", angles[0] % 360, "deg", source, "label")
+            )
+    return found

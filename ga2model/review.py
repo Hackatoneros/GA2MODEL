@@ -24,7 +24,7 @@ def review_queue(eq: Equipment) -> list[str]:
         f"nozzles.{n.mark}.{field}"
         for n in eq.nozzles
         if n.state.value != "deleted" and n.kind.value != "surface_sensor"
-        for field in ("size_dn", "elevation", "orientation")
+        for field in ("size_dn", "elevation", "orientation", "state")
         if not getattr(n, field).known
     ]
     weak = [

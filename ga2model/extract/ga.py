@@ -6,14 +6,17 @@ import re
 from pathlib import Path
 
 from ga2model.config import TAG_TYPE_CODES
+from ga2model.extract.bubbles import nozzle_bubbles
 from ga2model.extract.candidates import Candidate
+from ga2model.extract.context import DrawingContext
 from ga2model.extract.dims import dimension_candidates
 from ga2model.extract.frames import frame_candidates
-from ga2model.extract.layout import labelled_values
+from ga2model.extract.layout import labelled_values, text_of
 from ga2model.extract.main_dims import main_dimensions
 from ga2model.extract.nozzle_positions import nozzle_positions
 from ga2model.extract.tables import nozzle_table
 from ga2model.extract.units import normalize
+from ga2model.extract.vesor import read_plan_views
 from ga2model.extract.vocab import EQUIPMENT_TYPES, HEAD_KINDS, SUPPORT_KINDS, keyword_match
 from ga2model.ingest import Page
 from ga2model.schema import Source
@@ -60,20 +63,37 @@ SADDLES_HORIZONTAL_BONUS = 0.1
 def _keyword_candidates(page: Page) -> list[Candidate]:
     """Weak evidence: a keyword anywhere on the page (e.g. `SKIRT` drawn as a callout)."""
     found = []
+    context = DrawingContext(page)
     for path, table in KEYWORD_FIELDS:
-        for token in page.tokens:
-            key = keyword_match(normalize(token.text), table)
+        for run in context.runs:
+            text = normalize(text_of(run))
+            key = keyword_match(text, table)
             if key is None:
                 continue
-            source = Source(
-                document=page.document,
-                page=page.number,
-                bbox=token.bbox,
-                raw_text=token.text,
-                method="pdf_text",
-            )
+            source = context.source(run)
+            if path == "equipment_type" and source.component == "nozzle":
+                continue
+            if path.startswith(("heads.", "support.")) and re.search(
+                r"\bSHALL\b|\bWILL\b|\bALL\b|\bPROVIDED\b|TRANSPORT|SHIPPING|TEMPORARY", text
+            ):
+                continue
+            if path.startswith("heads.") and source.component not in {
+                None,
+                "head",
+                "top_head",
+                "bottom_head",
+            }:
+                continue
+            if path == "support.kind" and text in {"PER SADDLE", "POR SILLETA"}:
+                continue
+            if (
+                path.startswith("heads.")
+                and source.component in {"top_head", "bottom_head"}
+                and not path.startswith(f"heads.{source.component.split('_')[0]}.")
+            ):
+                continue
             generic = path == "equipment_type" and keyword_match(
-                normalize(token.text), {"generic": GENERIC_TYPE_WORDS}
+                text, {"generic": GENERIC_TYPE_WORDS}
             )
             bonus = GENERIC_TYPE_PENALTY if generic else 0.0
             found.append(Candidate(path, key, None, source, "keyword", bonus))
@@ -95,7 +115,7 @@ def _keyword_candidates(page: Page) -> list[Candidate]:
 def read_page(page: Page) -> list[Candidate]:
     if not page.has_text:
         return []
-    schedule = nozzle_table(page)
+    schedule = nozzle_table(page) + nozzle_bubbles(page)
     marks = {c.path.split(".")[1] for c in schedule}
     positions = [
         c
@@ -107,6 +127,7 @@ def read_page(page: Page) -> list[Candidate]:
         + main_dimensions(page)
         + schedule
         + positions
+        + read_plan_views(page, marks or None)
         + dimension_candidates(page)
         + frame_candidates(page)
         + _keyword_candidates(page)
