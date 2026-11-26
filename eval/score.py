@@ -23,6 +23,8 @@ from ga2model.pipeline import EQUIPMENT_FILE, IFC_FILE, load_equipment
 from ga2model.schema import Delta, Equipment, get_value
 
 CALIBRATION_BINS = 5
+NOZZLE_MATCH_MM = 200.0  # reference flange vs our nozzle: largest elevation gap still paired
+HEAD_NOZZLE_RADIUS_MM = 400.0  # closer to the axis than this: a head nozzle, no azimuth
 # Numeric match: within 1 unit or 0.2 %, whichever is smaller, never below 0.01.
 SCORE_TOL_ABS = 1.0
 SCORE_TOL_REL = 0.002
@@ -163,46 +165,129 @@ def score_geometry(ours: Path, reference: Path) -> dict:
             return None
         return round(abs(a - b) / b * 100, 2)
 
-    nozzle_errors = {}
-    for name, centre in ref.nozzles.items():
-        if name in mine.nozzles:
-            nozzle_errors[name] = round(math.dist(centre, mine.nozzles[name]), 1)
     result = {
+        "reference_kind": "vessel" if ref.vessel_height else "structure only",
         "height_error_pct": rel(mine.height, ref.height),
         "width_error_pct": rel(mine.width, ref.width),
         "shell_diameter_error_pct": rel(mine.shell_diameter, ref.shell_diameter),
         "shell_length_error_pct": rel(mine.shell_length, ref.shell_length),
-        "nozzles_matched": f"{len(nozzle_errors)}/{len(ref.nozzles)}",
-        "nozzle_position_error_mm": nozzle_errors,
     }
-    if not ref.nozzles and ref.nozzle_parts:
-        result.update(_nozzle_part_errors(mine, ref))
+    if ref.vessel_height:
+        result["vessel"] = {
+            "height_error_pct": rel(mine.height, ref.vessel_height),
+            "diameter_error_pct": rel(mine.shell_diameter, ref.vessel_diameter),
+            "length_error_pct": rel(mine.shell_length, ref.vessel_length),
+            "reference": {
+                "height": round(ref.vessel_height, 1),
+                "diameter": round(ref.vessel_diameter or 0, 1),
+                "length": round(ref.vessel_length or 0, 1),
+            },
+            "ours": {
+                "height": round(mine.height, 1),
+                "diameter": round(mine.shell_diameter or 0, 1),
+                "length": round(mine.shell_length or 0, 1),
+            },
+        }
+    if ref.flanges:
+        result["nozzles"] = match_nozzles(mine, ref)
     return result
 
 
-def _nozzle_part_errors(mine, ref) -> dict:
-    """Reference without nozzle names (fabrication detail): compare elevations only.
+def _azimuth(centre, axis) -> float:
+    """Degrees clockwise from +Y, the schema convention (see geometry/model.plan_direction)."""
+    return math.degrees(math.atan2(centre[0] - axis[0], centre[1] - axis[1])) % 360.0
 
-    Each nozzle's height above the model's lowest point is order-stable, so pairing the
-    sorted elevations approximates the nozzle correspondence; azimuth cannot be compared
-    until the reference 0-deg direction is recovered (#16)."""
 
-    def heights(summary):
-        base = summary.origin[2] if summary.origin else 0.0
-        centres = list(summary.nozzles.values()) + list(summary.nozzle_parts)
-        return sorted(c[2] - base for c in centres)
+def _angle_delta(a: float, b: float) -> float:
+    return (a - b + 180.0) % 360.0 - 180.0
 
-    mine_z, ref_z = heights(mine), heights(ref)
-    pairs = [(abs(a - b), a, b) for a, b in zip(mine_z, ref_z, strict=False)]
-    errors = sorted(e for e, _, _ in pairs)
+
+def match_nozzles(mine, ref) -> dict:
+    """Pair the reference flanges with our nozzles and measure where they differ.
+
+    The reference has no documented 0-deg direction, so the constant rotation between the two
+    frames is fitted first (median) and only the residual counts. Head nozzles sit on the axis:
+    they are paired by elevation, and have no azimuth to compare."""
+    axis_m = mine.vessel_centre or (0.0, 0.0)
+    axis_r = ref.vessel_centre or (0.0, 0.0)
+    base_m = mine.origin[2] if mine.origin else 0.0
+    base_r = ref.origin[2] if ref.origin else 0.0
+
+    def elevation(centre: tuple[float, float, float], base: float) -> tuple:
+        """Above the model's own lowest point: the two files need not share an absolute datum."""
+        return (centre[0], centre[1], centre[2] - base)
+
+    ours = [
+        {
+            "name": name,
+            "centre": elevation(centre, base_m),
+            "radius": math.hypot(centre[0] - axis_m[0], centre[1] - axis_m[1]),
+            "azimuth": _azimuth(centre, axis_m),
+        }
+        for name, centre in mine.nozzles.items()
+    ]
+    theirs = [
+        {
+            "centre": elevation(tuple(flange["centre"]), base_r),
+            "dn": flange["dn"],
+            "radius": math.hypot(flange["centre"][0] - axis_r[0], flange["centre"][1] - axis_r[1]),
+            "azimuth": _azimuth(flange["centre"], axis_r),
+        }
+        for flange in ref.flanges
+    ]
+    pairs = []
+    for i, flange in enumerate(theirs):
+        head = flange["radius"] < HEAD_NOZZLE_RADIUS_MM
+        for j, nozzle in enumerate(ours):
+            dz = abs(flange["centre"][2] - nozzle["centre"][2])
+            if dz > NOZZLE_MATCH_MM:
+                continue
+            turn = 0.0 if head else _angle_delta(nozzle["azimuth"], flange["azimuth"])
+            arc = math.radians(turn) * flange["radius"]
+            pairs.append((math.hypot(dz, arc), i, j, dz, turn, head, flange["radius"]))
+    pairs.sort()
+    used_ref, used_ours, matched = set(), set(), []
+    for _, i, j, dz, turn, head, radius in pairs:
+        if i in used_ref or j in used_ours:
+            continue
+        used_ref.add(i)
+        used_ours.add(j)
+        matched.append(
+            {"ref": i, "ours": j, "elevation": dz, "turn": turn, "head": head, "radius": radius}
+        )
+    turns = [m["turn"] for m in matched if not m["head"]]
+    offset = statistics.median(turns) if turns else 0.0
+    for match in matched:
+        residual = 0.0 if match["head"] else _angle_delta(match["turn"], offset)
+        match["arc"] = abs(math.radians(residual)) * match["radius"]
+        match["position"] = math.hypot(match["elevation"], match["arc"])
+
+    def summary(key):
+        values = sorted(m[key] for m in matched)
+        if not values:
+            return None
+        return {"median": round(statistics.median(values), 1), "max": round(values[-1], 1)}
+
+    worst = sorted(matched, key=lambda m: m["position"], reverse=True)[:5]
     return {
-        "ref_nozzle_parts": len(ref.nozzle_parts),
-        "nozzle_elevation_error_mm": {
-            "ours": len(mine_z),
-            "ref": len(ref_z),
-            "median": round(statistics.median(errors), 1) if errors else None,
-            "max": round(max(errors), 1) if errors else None,
-        },
+        "reference_flanges": len(theirs),
+        "our_nozzles": len(ours),
+        "matched": len(matched),
+        "unmatched_reference": len(theirs) - len(matched),
+        "unmatched_ours": len(ours) - len(matched),
+        "azimuth_offset_deg": round(offset, 1),
+        "elevation_error_mm": summary("elevation"),
+        "position_error_mm": summary("position"),
+        "worst": [
+            {
+                "ours": ours[m["ours"]]["name"],
+                "ref_dn": theirs[m["ref"]]["dn"],
+                "ref_elevation": round(theirs[m["ref"]]["centre"][2], 1),
+                "elevation_mm": round(m["elevation"], 1),
+                "azimuth_mm": round(m["arc"], 1),
+            }
+            for m in worst
+        ],
     }
 
 

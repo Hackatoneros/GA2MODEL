@@ -31,9 +31,16 @@ SHELL_HINTS = ("SHELL", "CARCASA", "ENVOLVENTE", "VIROLA")
 PART_TYPE_KEY = "ProjectName"  # unnamed pset key holding the TR part label
 SHELL_PART = "VIROLA"  # shell courses in the fabrication-detail reference
 NOZZLE_FLANGE_MARK = "BRIDA"  # flange labels; nozzle necks are "BRIDA LWN RF"
-NOZZLE_NECK_MARK = "LWN"  # long weld neck: a nozzle, not an internal pipe flange
+NOZZLE_NECK_MARKS = ("LWN", "WN")  # long / weld neck: a nozzle flange, not an internal pipe
 BLIND_FLANGE_MARK = "CIEGA"  # blind flanges are not nozzles
-CACHE_VERSION = "2"  # summary fields changed -> old cache entries are stale
+DN_IN_LABEL = re.compile(r'(\d+)"')  # flange labels carry the size in inches
+# TR part codes in the fabrication-detail reference: V01.. = shell courses, F01A/F02B = heads
+# (FONDO), ANILLO BASE = skirt base ring. Platform / ladder / piping parts fall outside.
+VESSEL_COURSE_CODE = re.compile(r"^(V\d{2}|CONO|ANILLO BASE)$")
+VESSEL_HEAD_CODE = re.compile(r"^F\d{2}")
+SHELL_COURSE_CODE = re.compile(r"^V\d{2}$")  # courses between the tangent lines set the diameter
+VESSEL_MARKS = ("VIROLA", "CONO", "ANILLO BASE")
+CACHE_VERSION = "6"  # summary fields changed -> old cache entries are stale
 
 
 @dataclass
@@ -48,6 +55,13 @@ class GeometrySummary:
     element_counts: dict[str, int] = field(default_factory=dict)
     part_types: dict[str, int] = field(default_factory=dict)
     nozzle_parts: list[tuple[float, float, float]] = field(default_factory=list)
+    # Vessel envelope only: the reference also carries platforms, ladders and piping, so its
+    # overall height/width are not the equipment being scored. None when the file has no vessel.
+    vessel_height: float | None = None
+    vessel_diameter: float | None = None
+    vessel_length: float | None = None
+    vessel_centre: tuple[float, float] | None = None
+    flanges: list[dict] = field(default_factory=list)  # nozzle flanges: centre + DN
 
 
 def _is_shell(mesh: Mesh) -> bool:
@@ -109,10 +123,52 @@ def _part_extents(
 
 
 def _is_nozzle_part(label: str) -> bool:
-    """Nozzle flange in the reference: a long-weld-neck flange, not a blind one."""
+    """Nozzle flange in the reference: a weld-neck flange, not a blind one."""
     return (
-        NOZZLE_FLANGE_MARK in label and NOZZLE_NECK_MARK in label and BLIND_FLANGE_MARK not in label
+        NOZZLE_FLANGE_MARK in label
+        and any(mark in label for mark in NOZZLE_NECK_MARKS)
+        and BLIND_FLANGE_MARK not in label
     )
+
+
+def _is_vessel_part(label: str) -> bool:
+    """Shell course, head or skirt base ring: the equipment, not the steel around it."""
+    return bool(VESSEL_COURSE_CODE.match(label) or VESSEL_HEAD_CODE.match(label)) or any(
+        label.startswith(mark) for mark in VESSEL_MARKS
+    )
+
+
+def _flange(label: str, mesh: Mesh) -> dict:
+    dn = DN_IN_LABEL.search(label)
+    return {"centre": list(mesh.centre), "dn": float(dn.group(1)) if dn else None}
+
+
+def _vessel(
+    meshes: list[Mesh], part_labels: dict[str, str]
+) -> tuple[float | None, float | None, float | None, tuple[float, float] | None]:
+    """(height, diameter, tangent-to-tangent length, axis centre) of the vessel alone."""
+    vessel = [m for m in meshes if _is_vessel_part(part_labels.get(m.guid, ""))]
+    if not vessel:
+        return None, None, None, None
+    lo, hi = _part_extents(vessel)
+    centre = tuple((lo[i] + hi[i]) / 2 for i in (0, 1))
+    heads = [m for m in vessel if VESSEL_HEAD_CODE.match(part_labels.get(m.guid, ""))]
+    mid_z = (lo[2] + hi[2]) / 2
+    top = [m for m in heads if m.centre[2] > mid_z]
+    bottom = [m for m in heads if m.centre[2] <= mid_z]
+    length = None
+    if top and bottom:  # the tangent line is where a head meets the courses
+        length = min(m.bbox[0][2] for m in top) - max(m.bbox[1][2] for m in bottom)
+    courses = [
+        m for m in vessel if SHELL_COURSE_CODE.match(part_labels.get(m.guid, ""))
+    ]  # V01.. are the courses; the file also labels stiffener bands VIROLA
+    if top and bottom:  # the skirt courses are outside the shell: keep the tangent lines only
+        low, high = max(m.bbox[1][2] for m in bottom), min(m.bbox[0][2] for m in top)
+        inside = [m for m in courses if m.bbox[0][2] >= low - 1 and m.bbox[1][2] <= high + 1]
+        courses = inside or courses
+    section = courses or vessel  # a cone or a head is not the shell diameter
+    diameter = max(max(m.bbox[1][i] - m.bbox[0][i] for i in (0, 1)) for m in section)
+    return hi[2] - lo[2], diameter, length, centre
 
 
 def _from_meshes(meshes: list[Mesh], part_labels: dict[str, str] | None = None) -> GeometrySummary:
@@ -128,17 +184,25 @@ def _from_meshes(meshes: list[Mesh], part_labels: dict[str, str] | None = None) 
     diameter = length = None
     if shell is not None:
         diameter, length = _cylinder_size(shell)
-    nozzle_parts = []
+    summary = GeometrySummary(height, width, diameter, length, origin=origin)
+    summary.nozzles = {m.name.upper().replace("-", ""): m.centre for m in meshes if _is_nozzle(m)}
     if part_labels:
-        shell_parts = [m for m in meshes if part_labels.get(m.guid) == SHELL_PART]
-        if shell_parts and diameter is None:
-            lo, hi = _part_extents(shell_parts)
-            extents = sorted(hi[i] - lo[i] for i in range(3))
-            diameter, length = extents[1], extents[2]
-        nozzle_parts = [m.centre for m in meshes if _is_nozzle_part(part_labels.get(m.guid, ""))]
-    nozzles = {m.name.upper().replace("-", ""): m.centre for m in meshes if _is_nozzle(m)}
-    summary = GeometrySummary(height, width, diameter, length, nozzles, origin=origin)
-    summary.nozzle_parts = nozzle_parts
+        vessel_height, vessel_diameter, vessel_length, vessel_centre = _vessel(meshes, part_labels)
+        summary.vessel_height = vessel_height
+        summary.vessel_diameter = vessel_diameter
+        summary.vessel_length = vessel_length
+        summary.vessel_centre = vessel_centre
+        if vessel_diameter is not None:  # the courses, not one face band of them
+            summary.shell_diameter = vessel_diameter
+            summary.shell_length = vessel_length
+        summary.nozzle_parts = [
+            m.centre for m in meshes if _is_nozzle_part(part_labels.get(m.guid, ""))
+        ]
+        summary.flanges = [
+            _flange(part_labels.get(m.guid, ""), m)
+            for m in meshes
+            if _is_nozzle_part(part_labels.get(m.guid, ""))
+        ]
     return summary
 
 
@@ -156,6 +220,8 @@ def summarize(path: Path) -> GeometrySummary:
         if data.get("origin") is not None:
             data["origin"] = tuple(data["origin"])
         data["nozzle_parts"] = [tuple(v) for v in data.get("nozzle_parts", [])]
+        if data.get("vessel_centre") is not None:
+            data["vessel_centre"] = tuple(data["vessel_centre"])
         return GeometrySummary(**data)
     model = ifcopenshell.open(str(path))
     summary = _from_meshes(tessellate(path), _part_labels(model))
