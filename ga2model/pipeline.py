@@ -75,7 +75,7 @@ def extract_revision(
             extra = local_vlm.read_gaps(ga_pages, eq, model)
         else:
             hdm_pages = load_pages(hdm) if hdm and hdm.suffix.lower() == PDF_SUFFIX else []
-            extra = word_reader.read_pages([*ga_pages, *hdm_pages], model)
+            extra = word_reader.read_pages([*ga_pages, *hdm_pages], eq, model)
         if extra:
             candidates += extra
             eq = assemble(docs.tag, revision, candidates, documents)

@@ -110,6 +110,7 @@ MIN_HEADER_COLUMNS = 3
 
 NOZZLE_MARK = re.compile(r"^[A-Z]{1,3}-?\d{1,3}[A-Z]?$")
 MARK_RANGE = re.compile(r"^([A-Z]{1,3})(\d{1,3})-(\d{1,3})$")  # `L1-6`: L1 to L6, one row
+MARK_SERIES = re.compile(r"^([A-Z]{1,3})(\d{1,3}(?:-\d{1,3}){2,})$")  # `L1-3-5`: L1, L3 and L5
 MAX_RANGE = 12
 TANGENT_MARKS = ("TL", "T.L.", "T.L", "LT", "L.T.", "L.T./T.L.", "T.L./L.T.")
 BASE_MARKS = ("BASE", "B.L.", "BL", "GRADE", "NPT", "N.P.T.", "BASE LINE", "LINEA BASE")
@@ -213,12 +214,14 @@ def _mark_list(text: str) -> list[str]:
 
 
 def marks_of(text: str) -> list[str]:
-    """The nozzle marks a table cell names: one mark, a `L1-6` range, a `N4A/B` or `N4A,N4B`
-    list, or none."""
+    """The nozzle marks a table cell names: one mark, a `L1-6` range, a `L1-3-5` series, a
+    `N4A/B` or `N4A,N4B` list, or none."""
     if NOZZLE_MARK.match(text):
         return [clean_mark(text)]
     if "," in text or "/" in text:
         return _mark_list(text)
+    if series := MARK_SERIES.match(text):
+        return [f"{series.group(1)}{int(n)}" for n in series.group(2).split("-")]
     found = MARK_RANGE.match(text)
     if not found:
         return []

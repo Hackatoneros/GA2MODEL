@@ -160,6 +160,24 @@ def _rulings(page: Page, span: tuple[float, float], y: float) -> list[float]:
     return out
 
 
+def _from_mark_ruling(page: Page, anchor: list[Token], span: tuple[float, float]):
+    """A ruled schedule starts at the ruling left of its mark column: the text of a table
+    drawn beside it would otherwise sit in front of the mark that leads each row. Only where
+    the mark header sits in a ruled cell, with a ruling before the next header too: prose that
+    happens to name the columns has none."""
+    known = _known(anchor)
+    marks = [t for name, t in known if name == "mark"]
+    if not marks:
+        return span
+    mark = min(marks, key=lambda t: t.bbox[0])
+    after = min((t.bbox[0] for _, t in known if t.bbox[0] > mark.bbox[2]), default=span[1])
+    rulings = _rulings(page, span, mark.cy)
+    left = [x for x in rulings if x < mark.bbox[0]]
+    if not left or not any(mark.bbox[2] < x < after for x in rulings):
+        return span
+    return max(left), span[1]
+
+
 def _ruled_columns(band: list[Token], rulings: list[float]) -> list[Column]:
     """One column per space between rulings, named by the header words inside it."""
     columns = []
@@ -382,8 +400,27 @@ def _cell_rows(page: Page, body: list[list[Token]], columns: list[Column]) -> li
     return groups
 
 
+def _merge_header_lines(page_rows: list[list[Token]]) -> list[list[Token]]:
+    """The first run of close lines that together name the columns, joined into one line: a
+    header whose names sit on several baselines has no line that is a header on its own."""
+    for first in range(len(page_rows)):
+        merged = list(page_rows[first])
+        for last in range(first + 1, min(len(page_rows), first + 1 + MAX_HEADER_ROWS_BELOW)):
+            line = page_rows[last]
+            gap = line[0].cy - page_rows[last - 1][0].cy
+            if gap > HEADER_ROW_GAP * max(t.height for t in line):
+                break
+            merged += line
+            if _is_anchor(merged):
+                joined = sorted(merged, key=lambda t: t.bbox[0])
+                return [*page_rows[:first], joined, *page_rows[last + 1 :]]
+    return page_rows
+
+
 def _read_schedule(page: Page, explicit: bool) -> list[Candidate]:
     page_rows = rows(page.tokens)
+    if explicit and not any(_is_anchor(row) for row in page_rows):
+        page_rows = _merge_header_lines(page_rows)
     found: list[Candidate] = []
     i = 0
     while i < len(page_rows):
@@ -394,8 +431,8 @@ def _read_schedule(page: Page, explicit: bool) -> list[Candidate]:
         if not explicit and not names & {"facing", "service", "elevation", "projection"}:
             i += 1
             continue
-        span = _table_span(page_rows[i])
         anchor = page_rows[i]
+        span = _from_mark_ruling(page, anchor, _table_span(anchor))
         left = min(t.bbox[0] for _, t in _known(anchor))
         right = max(t.bbox[2] for _, t in _known(anchor))
         top_bound = max(
