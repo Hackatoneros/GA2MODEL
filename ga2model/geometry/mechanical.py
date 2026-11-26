@@ -617,7 +617,7 @@ def build_mechanical_parts(eq: Equipment) -> list[Part]:
     if eq.package.datum_x.number is None and positioned:
         parts[0].paths.append("package.datum_x")  # the review finding points at what to read
         parts[0].notes.append(DATUM_GUESS)
-    read = _read_spans(eq, lay) if lay.machine_centre is None else None
+    read = _read_spans(eq, lay)  # lengths the drawing gives beat a train placed from typical shares
     spans = read or _train_spans(lay)
     off = max(lay.driver_off, -spans["driver"][0])
     if off > 0:
