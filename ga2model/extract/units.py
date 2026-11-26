@@ -198,6 +198,8 @@ def parse_nominal_size(text: str) -> float | None:
         inches = found[0]
         if inches > MAX_NPS:
             return inches
+        if inches not in NPS_TO_DN:
+            return None  # a bare `45` is no pipe size (an OCR'd `4"`): never NPS 45
     return float(NPS_TO_DN.get(inches, round(inches * 25)))
 
 

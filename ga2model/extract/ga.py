@@ -17,10 +17,10 @@ from ga2model.extract.heads import head_thickness
 from ga2model.extract.layout import labelled_values, text_of
 from ga2model.extract.main_dims import main_dimensions
 from ga2model.extract.material import shell_material
-from ga2model.extract.nozzle_positions import nozzle_positions
+from ga2model.extract.nozzle_positions import nozzle_marks, nozzle_positions
 from ga2model.extract.sections import section_candidates, shell_sections
 from ga2model.extract.sides import side_candidates
-from ga2model.extract.tables import nozzle_table
+from ga2model.extract.tables import nozzle_table, resolve_garbled_marks
 from ga2model.extract.units import normalize
 from ga2model.extract.vesor import read_plan_views
 from ga2model.extract.vocab import (
@@ -177,7 +177,9 @@ def _keyword_candidates(page: Page) -> list[Candidate]:
 def read_page(page: Page) -> list[Candidate]:
     if not page.has_text:
         return []
-    schedule = nozzle_table(page) + nozzle_bubbles(page)
+    bubbles = nozzle_bubbles(page)
+    drawn = {mark for mark, _ in nozzle_marks(page)} | {c.path.split(".")[1] for c in bubbles}
+    schedule = resolve_garbled_marks(nozzle_table(page), drawn) + bubbles
     marks = {c.path.split(".")[1] for c in schedule}
     sizes = {
         c.path.split(".")[1]: float(c.value)
