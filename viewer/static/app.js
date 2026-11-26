@@ -644,7 +644,7 @@ const isGuess = (v) => !v || v.value === null || v.value === undefined || v.sour
 // Fields that only take a number: decided by the field, not by what it holds now (an empty
 // elevation is still a number). Mirrors NUMBER_FIELDS in viewer/app.py, which checks again.
 const NUMBER_FIELDS = new Set(
-  "size_dn elevation orientation projection offset wall_thickness inner_diameter thickness tangent_length depth height spacing length width base_height pressure temperature corrosion_allowance empty operating test full".split(" "),
+  "size_dn elevation orientation projection offset wall_thickness inner_diameter thickness tangent_length depth height spacing length width base_height pressure temperature corrosion_allowance empty operating test full machine_axis machine_length dbse driver_length".split(" "),
 );
 const SIGNED_FIELDS = new Set(["elevation", "temperature", "pressure"]); // may be below zero
 const ANGLE_FIELDS = new Set(["orientation"]);
