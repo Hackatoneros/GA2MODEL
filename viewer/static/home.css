@@ -23,6 +23,7 @@ body.home { display: block; height: auto; min-height: 100vh; }
   border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
 }
 .home-brand { font: var(--fw-semibold) var(--fs-lg) / 1 var(--font-display); letter-spacing: 0.08em; color: var(--brand); }
+.home-tools { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
 #search {
   width: 240px;
   padding: 7px 14px;
