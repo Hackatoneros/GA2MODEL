@@ -129,10 +129,17 @@ _NOTE_NUMBER = re.compile(r"(?<![\d.,])\d{1,2}\.-")
 # No pressure vessel is designed outside this range: a number beyond it is not a temperature
 # (a drawing number or a code read beside the label).
 DESIGN_TEMPERATURE_RANGE_C = (-273.0, 1000.0)
+# Nor above this pressure: beyond it the number is a load, a weight or a drawing number.
+MAX_DESIGN_PRESSURE_BARG = 700.0
 
 
 def parse_pressure(text: str) -> float | None:
     """Design pressure in barg; for `3.5 / FV` style values the positive pressure is kept."""
+    value = _pressure(text)
+    return value if value is None or value <= MAX_DESIGN_PRESSURE_BARG else None
+
+
+def _pressure(text: str) -> float | None:
     norm = _AT_TEMPERATURE.sub(" ", normalize(text))
     values = [v for v in numbers(norm) if v >= 0]
     if not values:
@@ -180,6 +187,10 @@ def parse_nominal_size(text: str) -> float | None:
     if metric:  # `25mm`: a metric nominal size is the DN itself
         return float(metric.group(1))
     inches = _inches(norm) if re.search(r"\"|''|\bIN(CH)?\b", norm) else None
+    # `3/4` or `1 1/2` with no inch mark (how a model copies a size cell) is still NPS 3/4.
+    bare = re.fullmatch(r"(?:(\d+)\s*-?\s*)?(\d+/\d+)", norm)
+    if inches is None and bare:
+        inches = int(bare.group(1) or 0) + float(Fraction(bare.group(2)))
     if inches is None:
         found = first_number(norm)
         if found is None:
@@ -187,6 +198,8 @@ def parse_nominal_size(text: str) -> float | None:
         inches = found[0]
         if inches > MAX_NPS:
             return inches
+        if inches not in NPS_TO_DN:
+            return None  # a bare `45` is no pipe size (an OCR'd `4"`): never NPS 45
     return float(NPS_TO_DN.get(inches, round(inches * 25)))
 
 

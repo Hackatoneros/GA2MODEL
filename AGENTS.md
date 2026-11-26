@@ -41,7 +41,8 @@ ga2model/
   geometry/   parametric equipment: shell, heads, nozzles, skirt / legs / saddles
   ifc/        IFC4 export with property sets (ifcopenshell)
   delta/      rev1 vs rev2 comparison and change log
-  pipeline.py orchestrator: documents -> JSON -> IFC -> delta                      (SHARED)
+  critic/     critic + reviewer agents: check and correct the rules' model against the documents
+  pipeline.py orchestrator: documents -> rules -> critic + reviewer -> JSON -> IFC -> delta (SHARED)
 viewer/       3D viewer + human checkpoint
 eval/         score our output against the reference IFCs and HDM values
 docs/         CHALLENGE.md, PITCH.md

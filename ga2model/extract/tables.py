@@ -49,6 +49,10 @@ MATERIAL_SPEC = re.compile(r"SA-?\d{2,4}[A-Z]?")  # an ASME material grade, shap
 RULE_SEARCH_HEIGHTS = 2.5  # row rules of a mark cell lie within this many text heights of it
 MIN_TABLE_COLUMNS = 4  # a row rule spans at least this many mark-column widths
 SUB_HEADING_WORDS = 5
+# OCR'd marks that lost their digit (`Ne`, `NO`, `Tm`) and the rows that are surely nozzles.
+GARBLED = "?"
+GARBLED_MARK = re.compile(r"[A-Z][A-Z0-9]")
+NOZZLE_ROW = re.compile(r"\d+\s*#|\d\s*\"|\bDN\s*\d|\bANSI|B16\.5|\bRF\b|\bWN\b")
 SECTION_HEADING = re.compile(r"SKIRT (?:VENTS?|OPENINGS?)|ACCESSORIES|NOTES?")
 
 
@@ -83,6 +87,7 @@ CELL_PARSERS = {
     "elevation_local": (parse_length, "mm", "elevation"),
     "orientation": (parse_angle, "deg", "orientation"),
     "projection": (parse_length, "mm", "projection"),
+    "radius": (parse_length, "mm", "offset"),
 }
 
 
@@ -168,17 +173,84 @@ def _inside(row: list[Token], span: tuple[float, float]) -> list[Token]:
     return [t for t in row if span[0] <= t.cx <= span[1]]
 
 
-def _first_mark(row: list[Token]) -> tuple[list[str], Token] | None:
-    for token in row:
-        text = normalize(token.text).strip("|[]()'")
-        text = re.sub(r"\((?:DELETED|HOLD)\)$", "", text)
-        if token.method == "ocr" and re.fullmatch(r"[A-Z]{1,2}[IL]", text):
+def _mark_text(token: Token) -> str:
+    text = normalize(token.text).strip("|[]()'")
+    text = re.sub(r"\((?:DELETED|HOLD)\)$", "", text)
+    if token.method == "ocr":
+        text = re.sub(r"[\"&)*.]+$", "", text)  # a revision tick read as `M3”`, `N8&`
+        text = re.sub(r"^TM(?=\d)", "T", text)  # `™1`: a T read as the trademark sign
+        if re.fullmatch(r"[A-Z]{1,2}[IL]", text):
             text = text[:-1] + "1"
+    return text
+
+
+def _garbled_mark(row: list[Token]) -> tuple[list[str], Token] | None:
+    """An OCR'd first cell that should be a mark but does not read as one (`Ne`, `NO`, `Tm`:
+    revision ticks over the digit), in a row that is clearly a nozzle (it has a size or a
+    rating). It stays a placeholder `?<letter>` that the page resolves against its bubbles
+    (resolve_garbled_marks)."""
+    token = row[0]
+    text = _mark_text(token)
+    if token.method != "ocr" or marks_of(text) or not GARBLED_MARK.fullmatch(text):
+        return None
+    if not NOZZLE_ROW.search(normalize(text_of(row))):
+        return None
+    return [f"{GARBLED}{text[0]}{round(token.cy)}"], token  # one placeholder per row
+
+
+def resolve_garbled_marks(found: list[Candidate], drawn: set[str]) -> list[Candidate]:
+    """Name each placeholder row after the drawn mark of its letter that the table lacks, in
+    table order: the first such mark past the last one of that letter read above it. A row
+    with no such mark is dropped, as before."""
+    read = {c.path.split(".")[1] for c in found}
+    missing = sorted(
+        (m for m in drawn - read if re.fullmatch(r"[A-Z]\d+", m)), key=lambda m: int(m[1:])
+    )
+    names: dict[str, str | None] = {}
+    last: dict[str, int] = {}
+    for candidate in found:
+        mark = candidate.path.split(".")[1]
+        if not mark.startswith(GARBLED):
+            if re.fullmatch(r"[A-Z]\d+", mark):
+                last[mark[0]] = int(mark[1:])
+            continue
+        if mark in names:
+            continue
+        letter = mark[len(GARBLED)]
+        name = next(
+            (m for m in missing if m[0] == letter and int(m[1:]) > last.get(letter, 0)), None
+        )
+        if name:
+            missing.remove(name)
+            last[letter] = int(name[1:])
+        names[mark] = name
+    resolved = []
+    for candidate in found:
+        mark = candidate.path.split(".")[1]
+        if not mark.startswith(GARBLED):
+            resolved.append(candidate)
+            continue
+        name = names.get(mark)
+        if name:
+            candidate.path = candidate.path.replace(f".{mark}.", f".{name}.", 1)
+            resolved.append(candidate)
+    return resolved
+
+
+def _first_mark(row: list[Token]) -> tuple[list[str], Token] | None:
+    for i, token in enumerate(row):
+        text = _mark_text(token)
         if MATERIAL_SPEC.fullmatch(text):
             continue  # `SA-516` of a materials list under the schedule is not a nozzle mark
         marks = marks_of(text)
-        if marks:
-            return marks, token
+        if not marks:
+            continue
+        # `M1-3; M5-6` in one cell: a list goes on past the `;` or `,` closing a token.
+        for after in row[i + 1 :]:
+            if not text.endswith((";", ",")) or not (more := marks_of(_mark_text(after))):
+                break
+            marks, text = marks + more, _mark_text(after)
+        return marks, token
     return None
 
 
@@ -371,7 +443,10 @@ def _row_candidates(
             break
     raw_row = normalize(text_of(row))
     state = "deleted" if "DELETED" in raw_row else "hold" if "HOLD" in raw_row else "active"
-    kind = "surface_sensor" if "SKIN TEMPERATURE" in raw_row else "nozzle"
+    # A skin thermocouple has no flange (`SKIN TEMPERATURE`, or over two lines `Skin`
+    # `Transmitter` `Temperature`).
+    skin = re.search(r"\bSKIN\b", raw_row) and re.search(r"\bTEMPERATURE\b", raw_row)
+    kind = "surface_sensor" if skin else "nozzle"
     row_source = Source(
         document=page.document,
         page=page.number,
@@ -497,7 +572,12 @@ def _table_body(
         if table_y is not None and row[0].cy - table_y > ROW_GAP_LIMIT * row_height:
             break
         # The mark leads its row; later marks are descriptions.
-        first = _first_mark(row[:2]) or (numbered and _numeric_mark(row[:2], columns)) or None
+        first = (
+            _first_mark(row[:2])
+            or (numbered and _numeric_mark(row[:2], columns))
+            or _garbled_mark(row)
+            or None
+        )
         if first is None:
             if pending and last_y is not None and row[0].cy - last_y < HEADER_ROW_GAP * row_height:
                 pending[2].extend(row)

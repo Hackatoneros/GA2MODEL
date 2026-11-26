@@ -21,12 +21,18 @@ class FieldSpec:
 FIELDS: tuple[FieldSpec, ...] = (
     FieldSpec("tag", ("EQUIPMENT TAG", "EQUIPMENT NO", "ITEM NO", "TAG NO", "TAG", "N° EQUIPO",
                       "NO EQUIPO", "EQUIPO"), "text"),
-    FieldSpec("design.pressure", ("DESIGN PRESSURE", "PRESION DE DISENO", "PRESION DISENO",
-                                  "P. DISENO"), "pressure"),
-    FieldSpec("design.temperature", ("DESIGN TEMPERATURE", "TEMPERATURA DE DISENO",
-                                     "TEMPERATURA DISENO", "T. DISENO"), "temperature"),
+    # `INTERNAL DESIGN ...` rows of the bilingual design data tables (the EXTERNAL row is the
+    # vacuum design, `FV`, and is not the design pressure).
+    FieldSpec("design.pressure", ("DESIGN PRESSURE", "INTERNAL DESIGN PRESSURE",
+                                  "PRESION DE DISENO", "PRESION DISENO", "P. DISENO"),
+              "pressure"),
+    FieldSpec("design.temperature", ("DESIGN TEMPERATURE", "INTERNAL DESIGN TEMPERATURE",
+                                     "TEMPERATURA DE DISENO", "TEMPERATURA DISENO",
+                                     "T. DISENO"), "temperature"),
+    # `SHELL | SA-516 Gr.60N | CUERPO` rows of a material specification table: the value must
+    # read as a material grade (layout.parse_field), so `SHELL : SYSTEM 4` is not one.
     FieldSpec("design.material", ("SHELL MATERIAL", "MATERIAL CARCASA", "MATERIAL ENVOLVENTE",
-                                  "MATERIAL DE LA ENVOLVENTE", "MATERIAL"), "text"),
+                                  "MATERIAL DE LA ENVOLVENTE", "MATERIAL", "SHELL"), "text"),
     FieldSpec("design.code", ("DESIGN CODE", "CODIGO DE DISENO", "CODIGO", "CODE"), "text"),
     FieldSpec("design.corrosion_allowance", ("CORROSION ALLOWANCE", "SOBRESPESOR DE CORROSION",
                                              "SOBREESPESOR CORROSION", "C.A."), "length"),
@@ -69,6 +75,7 @@ HEAD_KINDS: dict[str, tuple[str, ...]] = {
     "torispherical": ("TORISPHERICAL", "TORIESFERICO", "KLOPPER", "KORBBOGEN", "F&D"),
     "flat": ("FLAT", "PLANO"),
     "conical": ("CONICAL", "CONICO"),
+    "dome": ("DOME ROOF", "DOMO ROOF", "DOMED ROOF", "TECHO DOMO", "TECHO CUPULA"),
 }
 
 SUPPORT_KINDS: dict[str, tuple[str, ...]] = {
@@ -109,6 +116,7 @@ NOZZLE_COLUMNS: dict[str, tuple[str, ...]] = {
     ),  # horizontal: X from TL
     "elevation_local": ("LOCAL",),
     "orientation": ("ORIENTATION", "ORIENT", "ORIENTACION", "ANGLE", "ANGULO", "ANG"),
+    "radius": ("RADIUS", "RADIO"),  # roof nozzles of a tank: distance from the axis
     "projection": (
         "PROJECTION",
         "PROYECTION",
@@ -122,7 +130,8 @@ NOZZLE_COLUMNS: dict[str, tuple[str, ...]] = {
 }
 MIN_HEADER_COLUMNS = 3
 
-NOZZLE_MARK = re.compile(r"^[A-Z]{1,3}-?\d{1,3}[A-Z]?$")
+# `Ns` / `Nd`: the suction and discharge flanges of a pump, lettered instead of numbered
+NOZZLE_MARK = re.compile(r"^(?:[A-Z]{1,3}-?\d{1,3}[A-Z]?|N[SD])$")
 # `L1-6`, `N18-N21` or `SV1÷8`: every mark from the first to the last, in one row
 MARK_RANGE = re.compile(r"^([A-Z]{1,3})(\d{1,3})\s*[-÷~]\s*(?:\1)?(\d{1,3})$")
 MARK_SERIES = re.compile(r"^([A-Z]{1,3})(\d{1,3}(?:-\d{1,3}){2,})$")  # `L1-3-5`: L1, L3 and L5
@@ -211,6 +220,11 @@ def keyword_match(text: str, table: dict[str, tuple[str, ...]]) -> str | None:
     return None
 
 
+def keyword_matches(text: str, table: dict[str, tuple[str, ...]]) -> set[str]:
+    """Every key of `table` with a keyword in `text`."""
+    return {key for key in table if keyword_match(text, {key: table[key]})}
+
+
 def clean_mark(text: str) -> str:
     """One spelling per nozzle across documents: `N-1`, `N01` and `N1` are all `N1`."""
     return re.sub(r"(?<=[A-Z])0+(?=\d)", "", text.replace("-", ""))
@@ -232,9 +246,13 @@ def _mark_list(text: str) -> list[str]:
 
 def marks_of(text: str) -> list[str]:
     """The nozzle marks a table cell names: one mark, a `L1-6` range, a `L1-3-5` series, a
-    `N4A/B` or `N4A,N4B` list, or none."""
+    `N4A/B` or `N4A,N4B` list, `M1-3; M5-6` ranges in a list, or none."""
+    text = text.strip(" ;")
     if NOZZLE_MARK.match(text):
         return [clean_mark(text)]
+    if ";" in text:
+        parts = [marks_of(part) for part in text.split(";")]
+        return [m for part in parts for m in part] if all(parts) else []
     if "," in text or "/" in text:
         return _mark_list(text)
     if series := MARK_SERIES.match(text):

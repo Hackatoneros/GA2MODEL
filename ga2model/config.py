@@ -51,13 +51,14 @@ TAG_TYPE_CODES = {"C": "column", "T": "tank"}
 
 # Optional local vision-language model behind an OpenAI-compatible API:
 # llama.cpp `llama-server` (default port 8080) or Ollama (`http://localhost:11434/v1`).
-# Default: Claude Haiku 5.5 served in the team's Databricks workspace (hackathon environment, EU).
-# Measured on the 6 hand-labelled TR GAs: as accurate as Sonnet / Opus 5.5 at a fraction of the
-# cost. A local server works too: GA2MODEL_VLM_URL=http://localhost:8080/v1 GA2MODEL_VLM_MODEL=.
+# Default: Claude Opus 5.5 served in the team's Databricks workspace (hackathon environment, EU).
+# Haiku 5.5 matched it on the 6 hand-labelled TR GAs at a fraction of the cost: for cheap bulk runs
+# GA2MODEL_VLM_MODEL=databricks-claude-haiku-5-5. A local server works too:
+# GA2MODEL_VLM_URL=http://localhost:8080/v1 GA2MODEL_VLM_MODEL=.
 VLM_URL = os.environ.get(
     "GA2MODEL_VLM_URL", "https://adb-7405608071222425.5.azuredatabricks.net/serving-endpoints"
 )
-VLM_MODEL = os.environ.get("GA2MODEL_VLM_MODEL", "databricks-claude-haiku-5-5")
+VLM_MODEL = os.environ.get("GA2MODEL_VLM_MODEL", "databricks-claude-opus-5-5")
 # Without GA2MODEL_VLM_KEY, a Databricks token is taken from the CLI with this profile.
 VLM_DATABRICKS_PROFILE = os.environ.get("GA2MODEL_DATABRICKS_PROFILE", "hack")
 # Bearer token for servers that need one (Databricks model serving); never commit it.
@@ -67,3 +68,13 @@ VLM_TILES = 2  # pages are read as a VLM_TILES x VLM_TILES grid of overlapping t
 VLM_TILE_OVERLAP = 0.12  # fraction of a tile added on each side, so text on a seam is whole
 VLM_SEED = 7
 RENDER_DPI = 150
+
+# Critic + reviewer agents, run after the rules (ga2model/critic): models that call tools, served
+# in the team's Databricks workspace; the token comes as for the vision reader (VLM_KEY or CLI).
+CRITIC_URL = os.environ.get(
+    "GA2MODEL_CRITIC_URL", "https://adb-7405608071222425.5.azuredatabricks.net/serving-endpoints"
+)
+CRITIC_MODEL = os.environ.get("GA2MODEL_CRITIC_MODEL", "databricks-claude-opus-5-5")
+REVIEWER_MODEL = os.environ.get("GA2MODEL_REVIEWER_MODEL", "databricks-claude-opus-5-5")
+CRITIC_ROUNDS = 3  # a round runs again only while the reviewer rejects fixes
+CRITIC_TURNS = {"main": 20, "nozzles": 30, "reviewer": 16}  # per agent conversation
