@@ -51,6 +51,13 @@ def cmd_log(args) -> int:
             print(f"    parents {parents}  {entry['timestamp']}  {marker}".rstrip())
             print(f"    files {', '.join(entry['files'])}")
             continue
+        if entry.get("kind") == "decision":
+            print(f"{entry['commit']}  decision on {entry['revision']}  (chat {entry['session']})")
+            print(f"    parent {entry['parent'] or '-'}  {entry['timestamp']}  {marker}".rstrip())
+            print(f"    said \u201c{entry['said'][:100]}\u201d")
+            for line in entry["result"]:
+                print(f"    -> {line}")
+            continue
         parent = entry["parent"] or "-"
         docs = ", ".join(f"{d['kind']} {d['name']}" for d in entry["documents"]) or "-"
         print(f"{entry['commit']}  rev {entry['revision']}  {entry['status']}")

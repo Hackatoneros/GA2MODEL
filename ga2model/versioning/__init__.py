@@ -1,5 +1,6 @@
 from ga2model.versioning.store import (
     commit,
+    commit_decision,
     commit_delta,
     last_commit,
     last_delta,
@@ -10,6 +11,7 @@ from ga2model.versioning.store import (
 
 __all__ = [
     "commit",
+    "commit_decision",
     "commit_delta",
     "last_commit",
     "last_delta",
