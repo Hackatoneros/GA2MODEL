@@ -311,12 +311,12 @@ function renderDelta() {
   );
   recolour();
 }
-// What the change view (changes.js) reads from here; it isolates the object in 3D on its own.
+// What the change view (changes.js) reads from here; it isolates the object in 3D and shows
+// the evidence crops of both revisions on its own.
 const changeContext = () => ({
   state, api, valuesOf, objectKey, objectLabel, objectRank, fmt, escapeHtml, partKey,
   scene, camera, controls, model, ghosts, canvas,
   container: $("tab-delta"),
-  onShow: showChangeEvidence,
   onClose: renderDelta,
 });
 
@@ -348,6 +348,7 @@ function resize() {
   camera.updateProjectionMatrix();
 }
 new ResizeObserver(resize).observe(canvas.parentElement);
+  evidenceUrl, sourceText,
 renderer.setAnimationLoop(() => {
   controls.update();
   renderer.render(scene, camera);

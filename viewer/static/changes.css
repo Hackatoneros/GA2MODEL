@@ -6,8 +6,21 @@
 .cv-title h3 { margin: 0; font-size: 15px; }
 .cv-kind { font-size: 11px; font-weight: 600; border-radius: 10px; padding: 1px 8px; color: #fff; }
 #change-view td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
-#change-view tr.row:not(.changed) { cursor: default; }
 #change-view tr.changed td { background: color-mix(in srgb, var(--changed) 14%, transparent); }
 #change-view tr.changed td:first-child { box-shadow: inset 3px 0 var(--changed); }
 .cv-diff { font-weight: 600; }
 .cv-hint { margin-top: 10px; font-size: 11px; }
+#change-view tr.row:not(.changed) { cursor: pointer; }
+#change-view tr.row.selected { outline: 2px solid var(--accent); outline-offset: -2px; }
+.cv-evidence { margin-top: 12px; }
+.cv-evidence-title { font-weight: 600; margin-bottom: 6px; }
+.cv-side { border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; margin-bottom: 8px; }
+.cv-side img { display: block; max-width: 100%; margin-top: 6px; background: #fff; border-radius: 4px; cursor: zoom-in; }
+.cv-lightbox {
+  position: fixed; inset: 0; z-index: 100; padding: 24px;
+  background: rgb(0 0 0 / 0.75); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; cursor: zoom-out;
+}
+.cv-lightbox-row { display: flex; gap: 16px; max-width: 100%; max-height: calc(100% - 30px); }
+.cv-lightbox .cv-side { flex: 1; min-width: 0; background: var(--surface); overflow: auto; margin: 0; }
+.cv-lightbox .cv-side img { cursor: zoom-out; width: 100%; max-height: 75vh; object-fit: contain; }
+.cv-lightbox > .muted { color: #ddd; }

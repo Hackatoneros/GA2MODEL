@@ -159,6 +159,44 @@ function fly(ctx, meshes) {
   requestAnimationFrame(step);
 }
 
+// ---------- evidence: where each revision read the value ----------
+// One revision's side: the value, where it was read and the crop of the drawing around it.
+function evidenceSide(ctx, rev, value) {
+  const e = ctx.escapeHtml;
+  if (!value || value.value === null) return `<div class="cv-side"><b>${e(rev)}</b><div class="muted">not in this revision</div></div>`;
+  const source = value.sources?.[0];
+  const url = ctx.evidenceUrl(source);
+  const raw = source?.raw_text ? ` “${e(source.raw_text)}”` : "";
+  const crop = url
+    ? `<img src="${url}" alt="${e(rev)} evidence" title="Click to enlarge">`
+    : `<div class="muted">${source?.cell ? "Excel cell " + e(source.cell) : "no drawing region (" + e(source?.method ?? "no source") + ")"}</div>`;
+  return `<div class="cv-side"><b>${e(rev)}</b>: ${e(ctx.fmt(value))}
+    <div class="src">${e(ctx.sourceText(source))}${raw}</div>${crop}</div>`;
+}
+
+function showRowEvidence(ctx, row) {
+  ctx.container.querySelectorAll("#change-view tr.row").forEach((tr) => tr.classList.toggle("selected", tr.dataset.path === row.path));
+  const box = ctx.container.querySelector(".cv-evidence");
+  box.innerHTML = `<div class="cv-evidence-title">Evidence · ${ctx.escapeHtml(row.path)}</div>
+    ${evidenceSide(ctx, view.delta.from_revision, row.old)}${evidenceSide(ctx, view.delta.to_revision, row.now)}`;
+  box.querySelectorAll("img").forEach((img) => img.addEventListener("click", () => openLightbox(box)));
+}
+
+// Both crops side by side at full size; any click or Esc closes it.
+function openLightbox(box) {
+  const shade = document.createElement("div");
+  shade.className = "cv-lightbox";
+  shade.innerHTML = `<div class="cv-lightbox-row">${[...box.querySelectorAll(".cv-side")].map((s) => `<div class="cv-side">${s.innerHTML}</div>`).join("")}</div>
+    <div class="muted">Click anywhere or press Esc to close</div>`;
+  shade.addEventListener("click", () => shade.remove());
+  document.body.appendChild(shade);
+}
+const closeLightbox = () => {
+  const shade = document.querySelector(".cv-lightbox");
+  shade?.remove();
+  return Boolean(shade);
+};
+
 function render() {
   const { ctx, delta, keys, index } = view;
   const key = keys[index];
@@ -167,7 +205,8 @@ function render() {
   const whole = kind !== "modified"; // every row of an added / removed object changed
   const changeAt = (path) => changes.find((c) => c.path === path) ?? (whole ? changes[0] : null);
   const e = ctx.escapeHtml;
-  const rows = objectRows(ctx, key)
+  const objectData = objectRows(ctx, key);
+  const rows = objectData
     .map(({ path, old, now }) => {
       const change = changeAt(path);
       return `<tr class="row${change ? " changed" : ""}" data-path="${e(path)}">
@@ -189,17 +228,21 @@ function render() {
       <span class="cv-kind" style="background:var(${KIND_VAR[kind]})">${kind}</span>
       <span class="muted">${changes.length} change(s)</span></div>
     <table><tr><th>Field</th><th>${e(delta.from_revision)}</th><th>${e(delta.to_revision)}</th><th>Δ</th></tr>${rows}</table>
-    <p class="muted cv-hint">◀ ▶ or the arrow keys move between changed objects · Esc goes back to the list</p>
+    <div class="cv-evidence"></div>
+    <p class="muted cv-hint">Click a row to see where each revision read it · ◀ ▶ or the arrow keys move between changed objects · Esc goes back to the list</p>
   </div>`;
   ctx.container.querySelectorAll("[data-go]").forEach((btn) =>
     btn.addEventListener("click", () => (btn.dataset.go === "back" ? close() : go(Number(btn.dataset.go)))),
   );
-  ctx.container.querySelectorAll("tr.changed").forEach((tr) =>
-    tr.addEventListener("click", () => ctx.onShow(changeAt(tr.dataset.path))),
+  const byPath = new Map(objectData.map((row) => [row.path, row]));
+  ctx.container.querySelectorAll("#change-view tr.row").forEach((tr) =>
+    tr.addEventListener("click", () => showRowEvidence(ctx, byPath.get(tr.dataset.path))),
   );
+  // Start on the first changed value (an added / removed object: its first row).
+  const first = objectData.find((row) => changeAt(row.path)) ?? objectData[0];
+  if (first) showRowEvidence(ctx, first);
   const parts = showObject(ctx, key, kind);
   fly(ctx, parts.length ? parts : stage.group.children); // no 3D part: frame the whole equipment
-  ctx.onShow(changes[0]);
 }
 
 function go(step) {
@@ -212,6 +255,7 @@ function go(step) {
 function close() {
   const { ctx } = view;
   view = null;
+  closeLightbox();
   leaveStage(ctx);
   ctx.onClose();
 }
@@ -223,6 +267,7 @@ export async function openChangeView(ctx, delta, path) {
   const keys = changedObjects(ctx, delta);
   view = { ctx, delta, keys, index: Math.max(0, keys.indexOf(ctx.objectKey(path))), before, after };
   if (!stage) enterStage(ctx);
+  document.getElementById("evidence")?.classList.add("hidden"); // the panel shows the crops now
   render();
 }
 
@@ -231,7 +276,9 @@ const isOpen = () => view && document.getElementById("change-view")?.offsetParen
 
 document.addEventListener("keydown", (event) => {
   if (!isOpen() || event.target.closest("input, textarea, select")) return;
-  if (event.key === "ArrowLeft") go(-1);
+  if (event.key === "Escape" && closeLightbox()) event.preventDefault();
+  else if (document.querySelector(".cv-lightbox")) return;
+  else if (event.key === "ArrowLeft") go(-1);
   else if (event.key === "ArrowRight") go(1);
   else if (event.key === "Escape") close();
   else return;
