@@ -21,13 +21,16 @@ import json
 import sys
 import time
 from dataclasses import replace
+from functools import lru_cache
 from pathlib import Path
 
 from ga2model.config import DATA_DIR, OUTPUTS_DIR, VLM_URL
 from ga2model.delta import compare, page_text_diff, to_markdown, write_report
 from ga2model.extract.candidates import Candidate
+from ga2model.extract.classify import classification_candidates, classify
 from ga2model.extract.ga import read_pages, tag_from_filename, tag_type_candidates
 from ga2model.extract.hdm import read_hdm
+from ga2model.extract.mechanical import read_package
 from ga2model.extract.readers import local_vlm, word_reader
 from ga2model.extract.reconcile import assemble, refresh_derived, trace
 from ga2model.extract.vesor import read_vesor
@@ -36,7 +39,7 @@ from ga2model.ifc import validate_ifc, write_delta_ifc, write_ifc
 from ga2model.ingest import TagDocuments, discover, load_pages
 from ga2model.memory import MemoryStore, apply_memory
 from ga2model.review import apply_review, load_review, review_queue, reviewed_status
-from ga2model.schema import DocumentRef, Equipment, Finding, get_value
+from ga2model.schema import DocumentRef, Equipment, Finding, TextChange, get_value
 from ga2model.versioning import commit, commit_delta, last_commit
 
 READERS = ("auto", "rules", "rules+local", "rules+words")
@@ -53,10 +56,14 @@ def extract_revision(
     """`readings`, when given, receives every candidate read, for the trace."""
     ga_path = docs.ga[revision]
     ga_pages = load_pages(ga_path)
+    # The equipment class comes first: it decides which readings and which model apply.
+    kind = classify(docs.tag, ga_path, ga_pages)
     candidates = [
         tag_from_filename(ga_path, docs.tag),
+        *classification_candidates(kind, ga_path),
         *tag_type_candidates(ga_path, docs.tag),
         *read_pages(ga_pages),
+        *(read_package(ga_pages) if kind.mechanical else []),
     ]
     documents = [DocumentRef(kind="GA", name=ga_path.name, pages=len(ga_pages))]
     hdm = docs.hdm_for(revision)
@@ -176,6 +183,23 @@ def load_equipment(out_dir: Path) -> Equipment:
     return Equipment.model_validate_json((out_dir / EQUIPMENT_FILE).read_text(encoding="utf-8"))
 
 
+@lru_cache(maxsize=32)
+def _cached_text_diff(
+    old_ga: Path, old_mtime: float, new_ga: Path, new_mtime: float
+) -> tuple[tuple[TextChange, ...], tuple[str, ...]]:
+    changes, notes = page_text_diff(load_pages(old_ga), load_pages(new_ga))
+    return tuple(changes), tuple(notes)
+
+
+def _text_diff(old_ga: Path, new_ga: Path) -> tuple[list[TextChange], list[str]]:
+    """Reading both GAs takes seconds and a review decision never changes them: in a
+    long-lived process (the viewer) the diff is kept until a PDF's mtime changes."""
+    changes, notes = _cached_text_diff(
+        old_ga, old_ga.stat().st_mtime, new_ga, new_ga.stat().st_mtime
+    )
+    return [c.model_copy() for c in changes], list(notes)
+
+
 def revision_commit_id(tag_dir: Path, rev: str) -> str | None:
     entry = last_commit(tag_dir, rev)
     return entry["commit"] if entry else None
@@ -188,7 +212,7 @@ def write_delta(
     delta = compare(old_eq, new_eq)
     old_ga, new_ga = docs.ga.get(old_rev), docs.ga.get(new_rev)
     if old_ga and new_ga:
-        delta.text_changes, notes = page_text_diff(load_pages(old_ga), load_pages(new_ga))
+        delta.text_changes, notes = _text_diff(old_ga, new_ga)
         delta.notes += notes
     stem = tag_dir / f"delta_{old_rev}_{new_rev}"
     stem.with_suffix(".json").write_text(delta.model_dump_json(indent=2), encoding="utf-8")
