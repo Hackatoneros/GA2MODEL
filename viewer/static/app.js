@@ -334,6 +334,10 @@ const closeDrawing = () => {
 document.addEventListener("pointerdown", (e) => {
   if (drawingOpen() && !besideDrawing() && !e.target.closest("#drawing, #evidence, .show-drawing, .see-both")) closeDrawing();
 });
+const closeBigCard = () => document.querySelector(".card.big")?.classList.remove("big");
+document.addEventListener("pointerdown", (e) => {
+  if (!e.target.closest(".card.big, dialog")) closeBigCard();
+});
 const drawingOpen = () => !drawingBox().classList.contains("hidden");
 
 // Opening the drawing or the comparison closes an open value card: one panel at a time.
@@ -341,7 +345,8 @@ const closeEvidence = () => $("evidence").classList.add("hidden");
 // Esc closes what is on top: the drawing, then the value card, then the part panel.
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
-  if (drawingOpen()) closeDrawing();
+  if (document.querySelector(".card.big")) closeBigCard();
+  else if (drawingOpen()) closeDrawing();
   else if (!$("evidence").classList.contains("hidden")) closeEvidence();
   else $("selection").classList.add("hidden");
 });
@@ -1191,7 +1196,10 @@ function renderReview() {
   });
   $("tab-review").querySelectorAll(".card[data-path]").forEach((card) => {
     card.addEventListener("click", (e) => {
-      if (!e.target.closest("button, input, summary, img")) showObject(card.dataset.path);
+      // The picture is small in the list: a click brings the whole card to the middle of the screen,
+      // picture large, with its Confirm button. Click it again, outside, or Esc to put it back.
+      if (e.target.closest("img")) return card.classList.toggle("big");
+      if (!e.target.closest("button, input, summary")) showObject(card.dataset.path);
     });
     card.querySelector(".actions input")?.addEventListener("input", (e) => typedNote(card, numberProblem(card.dataset.path, e.target.value.trim())));
     card.querySelectorAll("button[data-act]").forEach((btn) =>
