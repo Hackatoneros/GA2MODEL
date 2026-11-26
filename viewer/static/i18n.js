@@ -390,6 +390,7 @@ const EXACT = {
   "The Delta tab colours parts by change; open another tab to colour by confidence": "La pestaña Cambios colorea las piezas por cambio; abre otra pestaña para colorear por confianza",
   "The Data sheet is older than the GA drawing": "La hoja de datos es anterior al plano general",
   Language: "Idioma",
+  Theme: "Tema",
   // header: short labels, the export menu, the chat in the 3D and the glyphs of a row
   Marks: "Marcas",
   Confidence: "Confianza",
@@ -629,7 +630,26 @@ function addSwitch() {
 
 // For the search box: the words of the screen as they are shown.
 window.ga2modelSay = lang === "es" ? t : (text) => text;
+// Light or dark, next to the language: symbols, because the header has no room for two more words.
+const THEME_KEY = "ga2model.theme";
+function addThemeSwitch() {
+  const select = document.createElement("select");
+  select.id = "theme";
+  select.title = "Theme";
+  select.setAttribute("aria-label", "Theme");
+  select.innerHTML = `<option value="light">☀</option><option value="dark">☾</option>`;
+  select.value = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+  select.addEventListener("change", () => {
+    localStorage.setItem(THEME_KEY, select.value);
+    document.documentElement.dataset.theme = select.value;
+    // app.js listens: the 3D keeps its own copy of the theme colours.
+    window.dispatchEvent(new CustomEvent("ga2model:theme"));
+  });
+  document.getElementById("lang").before(select);
+}
+
 addSwitch();
+addThemeSwitch();
 document.documentElement.lang = lang;
 if (lang === "es") {
   translateNode(document.body);

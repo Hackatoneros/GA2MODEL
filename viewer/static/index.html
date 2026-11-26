@@ -8,6 +8,12 @@
   <link rel="stylesheet" href="/static/changes.css">
   <link rel="stylesheet" href="/static/versioning.css">
   <link rel="stylesheet" href="/static/chat.css">
+  <script>
+    // Before the first paint: the theme is a choice, and the system's is only the default.
+    const saved = localStorage.getItem("ga2model.theme");
+    document.documentElement.dataset.theme =
+      saved === "light" || saved === "dark" ? saved : matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  </script>
   <script type="importmap">
     {
       "imports": {
@@ -40,7 +46,7 @@
     </div>
   </header>
   <div id="intro">
-    <span id="introText">Draft read from the drawing and the data sheet: check the amber values, then sign off.</span>
+    <span id="introText"></span>
     <span id="linkNote" class="link-note hidden"></span>
     <span class="spacer"></span>
     <span id="savedNote" class="saved-note hidden">✓ Saved</span>

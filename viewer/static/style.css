@@ -104,35 +104,34 @@
   --mark-strong: #c4161c;
   --scrim: rgb(24 27 32 / 0.78);
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #1b1d22;
-    --surface: #24262c;
-    --surface-2: #2a2d34;
-    --text: #e6e9ed;
-    --text-strong: #ffffff;
-    --muted: #a3abb6;
-    --border: #363a43;
-    --border-strong: #4a4f5a;
-    --brand: #a9bfd6;
-    --primary: var(--tr-cyan);
-    --primary-hover: #9adfea;
-    --on-primary: #14161a;
-    --accent: var(--tr-cyan);
+/* Dark is a choice (the switch in the header), not only the system's: data-theme on <html>. */
+:root[data-theme="dark"] {
+  --bg: #1b1d22;
+  --surface: #24262c;
+  --surface-2: #2a2d34;
+  --text: #e6e9ed;
+  --text-strong: #ffffff;
+  --muted: #a3abb6;
+  --border: #363a43;
+  --border-strong: #4a4f5a;
+  --brand: #a9bfd6;
+  --primary: var(--tr-cyan);
+  --primary-hover: #9adfea;
+  --on-primary: #14161a;
+  --accent: var(--tr-cyan);
     --accent-tint: color-mix(in srgb, var(--tr-cyan) 16%, transparent);
     --focus: 0 0 0 3px color-mix(in srgb, var(--tr-cyan) 50%, transparent);
-    --ok: #6fd08c;
-    --warn: #e9b05c;
-    --bad: #ff8a80;
-    --on-status: #14161a;
-    --scene-bg: #1f2228;
-    --changed: #f5a25d;
-    --added: #6fd08c;
-    --removed: #ff8a80;
-    --faded: #4a5563;
-    --review-draft: #e3a33a;
-    --scrim: rgb(0 0 0 / 0.8);
-  }
+  --ok: #6fd08c;
+  --warn: #e9b05c;
+  --bad: #ff8a80;
+  --on-status: #14161a;
+  --scene-bg: #1f2228;
+  --changed: #f5a25d;
+  --added: #6fd08c;
+  --removed: #ff8a80;
+  --faded: #4a5563;
+  --review-draft: #e3a33a;
+  --scrim: rgb(0 0 0 / 0.8);
 }
 
 /* ---------- Base ---------- */
@@ -157,8 +156,8 @@ a { color: var(--accent); }
 header {
   display: flex;
   align-items: center;
-  gap: var(--space-2) var(--space-3);
-  padding: 8px 14px;
+  gap: 6px var(--space-2);
+  padding: 7px 12px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   flex-wrap: wrap;
@@ -702,9 +701,11 @@ nav button.done .step-n::after { content: "✓"; font-size: var(--fs-xs); }
 #filterCount { font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
 .queue-why { font-size: var(--fs-xs); color: var(--warn); margin: 2px 0 6px; }
 .implies { font-size: var(--fs-xs); color: var(--muted); margin-top: 6px; }
-#viewTools { position: absolute; left: 12px; bottom: 12px; display: flex; align-items: center; gap: 4px; }
-#viewTools button { padding: 2px 10px; min-height: 24px; font-size: var(--fs-xs); }
+#viewTools { position: absolute; left: 12px; bottom: 12px; display: flex; align-items: center; gap: 6px; }
+#viewTools button { padding: 4px 12px; min-height: 32px; font-size: var(--fs-sm); }
 #scaleBar { display: inline-flex; align-items: center; gap: 6px; margin-left: 10px; font-size: var(--fs-xs); color: var(--text); }
 #scaleBar i { display: block; height: 6px; border: 1px solid var(--text); border-top: none; }
 #kindNote { bottom: 44px; }
-header #tag { max-width: 250px; }
+header #tag { max-width: 200px; }
+/* The two switches are one glyph each: they do not need the padding of a data field. */
+header #theme, header #lang { padding: 5px 4px 5px 6px; }

@@ -14,7 +14,7 @@ const view = document.getElementById("view");
 view.insertAdjacentHTML(
   "beforeend",
   `<button id="chatOpen" class="chat-fab" aria-expanded="false" aria-controls="chatPanel" title="Chat: say what is wrong with the model and see a preview before anything is saved">
-    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-8.6 8.4 9 9 0 0 1-3.3-.6L4 21l1.7-4.4a8.2 8.2 0 0 1-1.3-4.4A8.4 8.4 0 0 1 12.9 3 8.4 8.4 0 0 1 21 11.5z"/></svg>
+    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5h16v10.5H9.5L4 20V5.5z"/><path d="M8 10h8"/></svg>
     <span class="sr-only">Chat</span>
   </button>`,
 );
