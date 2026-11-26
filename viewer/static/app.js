@@ -35,8 +35,12 @@ const FADED_OPACITY = 0.22;
 const GHOST_OPACITY = 0.3;
 const MOVE_TOL_MM = 1;
 const LOOSE_SHOWN = 5; // changes with no 3D part named in the legend; the rest are counted
-// Main dimensions without which no 3D model is built (see REQUIRED in ga2model/review.py).
+// Main dimensions without which no 3D model is built (see REQUIRED in ga2model/review.py): a
+// pump or compressor package is built from its base and shaft line instead of a shell.
 const REQUIRED = ["shell.inner_diameter", "shell.tangent_length"];
+const PACKAGE_REQUIRED = ["length", "width", "height", "base_height", "shaft_height"].map((f) => `package.${f}`);
+const MECHANICAL_TYPES = ["pump", "compressor"];
+const requiredPaths = () => (MECHANICAL_TYPES.includes(state.eq?.equipment_type?.value) ? PACKAGE_REQUIRED : REQUIRED);
 
 // `other`: meshes of the revision the active delta compares against, drawn as ghosts.
 // `openGroups`: objects unfolded on the Review tab, kept open across the redraw after a decision.
@@ -679,7 +683,7 @@ function typedNote(card, problem) {
 function whyQueued(path, v) {
   if (isFlagged(path)) return "it was marked as wrong";
   if ((v?.checks ?? []).some((c) => c.startsWith("changed since reviewed"))) return "it changed since it was reviewed in an earlier revision";
-  if (!v || v.value === null || v.value === undefined) return REQUIRED.includes(path) ? "nobody read it, and the 3D cannot be built without it" : "nobody read it";
+  if (!v || v.value === null || v.value === undefined) return requiredPaths().includes(path) ? "nobody read it, and the 3D cannot be built without it" : "nobody read it";
   if (v.sources[0]?.method === "default") return "nobody read it: the 3D uses an assumed value";
   if (otherReading(path)) return "two readings disagree";
   if (state.eq.findings.some((f) => f.path === path && f.message.startsWith("geometry: "))) return "the 3D had to adapt it";
@@ -690,7 +694,7 @@ const queuedLine = (path, v) => `<div class="queue-why">In the queue because ${e
 function guessCard(path, v, off) {
   const assumed = v?.value !== null && v?.value !== undefined;
   const why = v?.sources[0]?.raw_text;
-  const required = REQUIRED.includes(path) ? `<span class="chip needed">needed for the 3D model</span>` : "";
+  const required = requiredPaths().includes(path) ? `<span class="chip needed">needed for the 3D model</span>` : "";
   const text = assumed
     ? `Not read from the drawing: the model assumes <b>${escapeHtml(fmt(v))}</b>${why ? ` (${escapeHtml(why)})` : ""}.`
     : "Not read from the drawing.";
@@ -1813,7 +1817,7 @@ function renderEmpty(hasModel) {
     $("view").appendChild(box);
   }
   if (hasModel) return box.classList.add("hidden");
-  const missing = REQUIRED.filter((p) => !valueAt(p) || valueAt(p).value === null);
+  const missing = requiredPaths().filter((p) => !valueAt(p) || valueAt(p).value === null);
   const why = missing.length ? `${missing.join(" and ")} could not be read from the drawing.` : "the geometry could not be built.";
   box.innerHTML = `<b>No 3D model for ${escapeHtml(state.tag)} ${escapeHtml(state.rev)} yet</b>
     <div class="muted">${escapeHtml(why)} Fill ${missing.length ? "it" : "the missing values"} in the Review tab to build the model.</div>`;
