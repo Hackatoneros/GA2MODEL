@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from ga2model.extract.layout import oriented_rows, phrases, text_of
 from ga2model.extract.units import normalize
-from ga2model.ingest import Page, Token, union_bbox
+from ga2model.ingest import Page, Segment, Token, union_bbox
 from ga2model.schema import BBox, Source
 
 TABLE_TITLES = {
@@ -37,11 +37,40 @@ COMPONENTS = (
 )
 CONTEXT_ROWS = 2.5
 CONTEXT_REACH = 40.0
+RULING_ROW_PT = 0.3  # horizontal pieces this close in y are one ruling
+RULING_JOIN_PT = 1.0  # and one line when their ends are this close along it
 
 
 def component_in(text: str) -> str | None:
     text = normalize(text)
     return next((name for name, pattern in COMPONENTS if re.search(pattern, text)), None)
+
+
+def _rulings(segments: list[Segment], y: float, reach: float) -> list[tuple[float, float]]:
+    """(left, right) of the horizontal lines within `reach` of `y`, each joined from its
+    pieces: tables often draw every cell's edge as its own segment, and a title then lies under
+    no single segment but the sheet border."""
+    pieces = sorted(
+        (s.y0, min(s.x0, s.x1), max(s.x0, s.x1))
+        for s in segments
+        if s.horizontal and abs(s.y0 - y) < reach
+    )
+    rows: list[list[tuple[float, float, float]]] = []
+    for piece in pieces:
+        if rows and piece[0] - rows[-1][-1][0] <= RULING_ROW_PT:
+            rows[-1].append(piece)
+        else:
+            rows.append([piece])
+    lines: list[list[float]] = []
+    for row in rows:
+        joined: list[list[float]] = []
+        for _, left, right in sorted(row, key=lambda p: p[1]):
+            if joined and left <= joined[-1][1] + RULING_JOIN_PT:
+                joined[-1][1] = max(joined[-1][1], right)
+            else:
+                joined.append([left, right])
+        lines += joined
+    return [(left, right) for left, right in lines]
 
 
 @dataclass(frozen=True)
@@ -87,18 +116,14 @@ class DrawingContext:
                 None,
             )
             lines = [
-                s
-                for s in self.page.segments
-                if s.horizontal
-                and min(s.x0, s.x1) <= box[0]
-                and max(s.x0, s.x1) >= box[2]
-                and abs(s.y0 - run[0].cy) < 3 * height
+                (left, right)
+                for left, right in _rulings(self.page.segments, run[0].cy, 3 * height)
+                if left <= box[0] and right >= box[2]
             ]
             if image:
                 left, right = image[0], image[2]
             elif lines:
-                line = min(lines, key=lambda s: s.length)
-                left, right = sorted((line.x0, line.x1))
+                left, right = min(lines, key=lambda line: line[1] - line[0])
             else:
                 left, right = box[0] - height, box[2] + height
             next_titles = [
