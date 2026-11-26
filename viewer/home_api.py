@@ -3,15 +3,18 @@
 The grid reads the equipment from the viewer's own `/api/tags`; this module adds what it lacks:
 when each one was last updated, saving dropped documents under the dataset naming convention, and
 running the pipeline for one TAG in a separate process (a run with the vision model takes minutes
-and several GB, so it must not block the server).
+and several GB, so it must not block the server). Runs go one at a time: a dropped folder can
+hold many equipment, and that many pipelines at once would not fit in memory.
 """
 
 from __future__ import annotations
 
 import os
+import queue
 import re
 import subprocess
 import sys
+import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -37,13 +40,24 @@ router = APIRouter()
 
 @dataclass
 class Run:
-    process: subprocess.Popen
-    started: datetime
     log: Path
+    asked: datetime
+    started: bool = False
+    exit_code: int | None = None  # set when the pipeline ends
+
+    @property
+    def state(self) -> str:
+        if not self.started:
+            return "queued"
+        if self.exit_code is None:
+            return "running"
+        return "done" if self.exit_code == 0 else "failed"
 
 
 # The last run of each TAG since the server started. A restart forgets them: the outputs stay.
 _runs: dict[str, Run] = {}
+_waiting: queue.Queue[str] = queue.Queue()
+_worker: threading.Thread | None = None
 
 
 def _check_tag(tag: str) -> None:
@@ -87,45 +101,57 @@ async def upload(tag: str, filename: str, request: Request) -> dict:
     return {"saved": filename, "bytes": len(body)}
 
 
+def _run_waiting() -> None:
+    """Run the pipeline for each TAG in the queue, one after the other."""
+    while True:
+        tag = _waiting.get()
+        run = _runs[tag]
+        command = [sys.executable, "-m", "ga2model.pipeline", "--tag", tag]
+        command += ["--data", str(DATA_DIR), "--out", str(OUTPUTS_DIR)]
+        run.started = True
+        with run.log.open("w", encoding="utf-8") as out:
+            run.exit_code = subprocess.run(  # noqa: S603 (the TAG is checked against TAG_NAME)
+                command,
+                cwd=REPO_ROOT,
+                stdout=out,
+                stderr=subprocess.STDOUT,
+                env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"},
+                check=False,
+            ).returncode
+
+
 @router.post("/api/home/run/{tag}")
 def start_run(tag: str) -> dict:
-    """Run the pipeline for one TAG in the background, over every document the data folder has
-    of it: the ones just uploaded and the ones that were already there."""
+    """Queue a pipeline run for one TAG, over every document the data folder has of it: the
+    ones just uploaded and the ones that were already there."""
+    global _worker  # noqa: PLW0603 (one worker thread, started with the first run)
     _check_tag(tag)
     current = _runs.get(tag)
-    if current and current.process.poll() is None:
+    if current and current.state in ("queued", "running"):
         raise HTTPException(409, f"{tag} is already being read")
     docs = discover(DATA_DIR).get(tag)
     if docs is None or not docs.ga:
         raise HTTPException(400, f"no drawing (GA) of {tag}: the data sheet alone is not enough")
     folder = UPLOADS_DIR / tag
     folder.mkdir(parents=True, exist_ok=True)
-    log = folder / LOG_FILE
-    command = [sys.executable, "-m", "ga2model.pipeline", "--tag", tag]
-    command += ["--data", str(DATA_DIR), "--out", str(OUTPUTS_DIR)]
-    with log.open("w", encoding="utf-8") as out:
-        process = subprocess.Popen(  # noqa: S603 (the TAG is checked against TAG_NAME)
-            command,
-            cwd=REPO_ROOT,
-            stdout=out,
-            stderr=subprocess.STDOUT,
-            env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"},
-        )
-    _runs[tag] = Run(process, datetime.now(UTC), log)
-    return {"tag": tag, "state": "running", "revisions": docs.revisions}
+    run = _runs[tag] = Run(folder / LOG_FILE, datetime.now(UTC))
+    run.log.unlink(missing_ok=True)
+    _waiting.put(tag)
+    if _worker is None:
+        _worker = threading.Thread(target=_run_waiting, daemon=True)
+        _worker.start()
+    return {"tag": tag, "state": run.state, "revisions": docs.revisions}
 
 
 def _run_state(run: Run) -> dict:
-    code = run.process.poll()
-    # The log goes away when someone clears the uploads folder: the run is still reported.
+    # The log is not there before the run's turn comes, or once someone clears the uploads folder.
     text = run.log.read_text(encoding="utf-8", errors="replace") if run.log.exists() else ""
     lines = text.splitlines()
-    state = "running" if code is None else "done" if code == 0 else "failed"
     return {
-        "state": state,
-        "started": run.started.isoformat(),
+        "state": run.state,
+        "asked": run.asked.isoformat(),
         "last": lines[-1] if lines else "",
-        "log": lines[-LOG_TAIL_LINES:] if state == "failed" else [],
+        "log": lines[-LOG_TAIL_LINES:] if run.state == "failed" else [],
     }
 
 
