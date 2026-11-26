@@ -8,10 +8,14 @@ const CONFIRM_WORDS = ["confirmado", "confirmar", "confirmo", "confirmed", "conf
 
 const chat = { session: null, busy: false };
 
-document.body.insertAdjacentHTML(
+// Docked side by side with the model: a third column of <main>, open by default.
+document.querySelector("header .spacer").insertAdjacentHTML(
+  "afterend",
+  `<button id="chatOpen" class="chat-open" title="Mostrar / ocultar el chat">Chat</button>`,
+);
+document.querySelector("main").insertAdjacentHTML(
   "beforeend",
-  `<button id="chatOpen" class="chat-open" title="Chat con el agente">Chat</button>
-  <aside id="chatPanel" class="chat-panel hidden" aria-label="Chat con el agente">
+  `<aside id="chatPanel" class="chat-panel" aria-label="Chat con el agente">
     <header><strong>Corregir el modelo</strong><button id="chatClose" title="Cerrar">×</button></header>
     <div id="chatLog" class="chat-log"><p class="muted">Explica qué está mal en el modelo o en los datos. Verás una vista previa antes de guardar nada.</p></div>
     <div id="chatPending" class="chat-pending hidden"></div>
@@ -39,7 +43,7 @@ function showState(state) {
   const pending = state.pending || [];
   $("chatPending").innerHTML = pending.length
     ? `<strong>Pendiente de confirmar</strong><ul>${pending
-        .map((p) => `<li><span class="kind">${p.kind}</span> ${escapeHtml(p.directive ? `${p.directive.op} ${p.directive.path}` : p.wiki ? `${p.wiki.type} ${p.wiki.key}` : p.rule_task || "")}<div class="muted">${escapeHtml(p.explanation)}</div></li>`)
+        .map((p) => `<li><span class="kind">${p.kind}</span> ${escapeHtml(p.directive ? `${p.directive.op} ${p.directive.path}` : p.wiki ? `${p.wiki.type} ${p.wiki.key}` : "")}<div class="muted">${escapeHtml(p.explanation)}</div></li>`)
         .join("")}</ul>`
     : "";
   $("chatPending").classList.toggle("hidden", !pending.length);
@@ -54,13 +58,23 @@ async function post(path, body) {
   return response.json();
 }
 
+// Confirming republishes the JSON, the IFC and the delta (a few seconds): one request only.
 async function confirmChanges() {
-  if (!chat.session) return;
-  const state = await post(`${where()}/chat/${chat.session}/confirm`);
-  say("agent", [state.reply, ...(state.result || [])].join("\n"));
-  chat.session = null;
-  showState({ status: "confirmed", pending: [] });
-  window.dispatchEvent(new CustomEvent("ga2model:reload"));
+  if (!chat.session || chat.busy) return;
+  chat.busy = true;
+  $("chatConfirm").disabled = $("chatDiscard").disabled = $("chatSend").disabled = true;
+  say("agent pending", "Guardando…");
+  try {
+    const state = await post(`${where()}/chat/${chat.session}/confirm`);
+    say("agent", [state.reply, ...(state.result || [])].join("\n"));
+    chat.session = null;
+    showState({ status: "confirmed", pending: [] });
+    window.dispatchEvent(new CustomEvent("ga2model:reload"));
+  } finally {
+    $("chatLog").querySelector(".chat-msg.pending")?.remove();
+    chat.busy = false;
+    $("chatSend").disabled = false;
+  }
 }
 
 async function send(text) {

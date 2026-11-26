@@ -58,6 +58,7 @@ class Source(BaseModel):
     view_bbox: BBox | None = None
     endpoints: list[tuple[float, float]] = Field(default_factory=list)
     datum: Datum | None = None  # positions only: what the document measured from
+    notes: list[str] = Field(default_factory=list)  # ids of engineer notes the reader relied on
 
 
 class Value(BaseModel):
