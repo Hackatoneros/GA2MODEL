@@ -396,8 +396,8 @@ def _head_nozzle_candidates(
 def _beside_written_angle(page: Page, circle: Circle, mark: Token) -> tuple[float, Token] | None:
     """(angle, its label) of the angle written nearest a mark's bubble, in the same direction
     from the view centre: drawings stack the marks of a direction next to its angle (`A1 L6`
-    over `0°`, `L7 V1 L8 S1` beside `90°`, `260° M1`). Read only for a bubble no stub
-    explains: in a crowded view the nearest label can belong to the next direction."""
+    over `0°`, `L7 V1 L8 S1` beside `90°`, `260° M1`). It must stand in the bubble's own
+    direction: in a crowded view the nearest label can belong to the next one."""
     best = None
     reach = BESIDE_HEIGHTS * mark.height
     mark_bearing = _bearing(circle, mark.cx, mark.cy)
@@ -416,6 +416,19 @@ def _beside_written_angle(page: Page, circle: Circle, mark: Token) -> tuple[floa
         if best is None or gap < best[0]:
             best = (gap, float(match.group(1).replace(",", ".")) % 360, token)
     return (best[1], best[2]) if best else None
+
+
+def _overrules(
+    written: float, measured: float, circle: Circle, mark: Token, zero: float, sense: int
+) -> bool:
+    """The angle written beside a bubble wins over the stub found for it when they disagree and
+    the written one is nearer where the bubble stands: that stub is another part (a lug, a
+    trunnion) or the nozzle of the next direction. Angular dimensions between two nozzles
+    (`13°` from the axis, `22,5°`) do not qualify: they are fractions or stand off the bubble."""
+    if not written.is_integer() or _angle_gap(written, measured) <= WRITTEN_SNAP_DEG:
+        return False
+    standing = ((_bearing(circle, mark.cx, mark.cy) - zero) * sense) % 360
+    return _angle_gap(written, standing) < _angle_gap(measured, standing)
 
 
 def _beside_candidate(
@@ -653,16 +666,19 @@ def read_plan_views(
             continue
         circle, stubs = min(nearby, key=lambda v: _distance(v[0], token.cx, token.cy) / v[0].r)
         hit = _stub_for(circle, stubs, token)
+        zero, sense = _frame(circle, page.tokens)
+        beside = _beside_written_angle(page, circle, token)
+        measured = None if hit is None else round(((hit[0] - zero) * sense) % 360, 1) % 360
+        if beside is not None and (
+            measured is None or _overrules(beside[0], measured, circle, token, zero, sense)
+        ):
+            found.append(_beside_candidate(page, circle, mark, token, *beside))
+            named.append((circle, mark, (zero + beside[0] * sense) % 360))
+            continue
         if hit is None:
-            beside = _beside_written_angle(page, circle, token)
-            if beside is not None:
-                found.append(_beside_candidate(page, circle, mark, token, *beside))
-                zero, sense = _frame(circle, page.tokens)
-                named.append((circle, mark, (zero + beside[0] * sense) % 360))
             continue
         bearing, bonus = hit
         named.append((circle, mark, bearing))
-        zero, sense = _frame(circle, page.tokens)
         angle = round(((bearing - zero) * sense) % 360, 1) % 360
         raw_angle = angle
         written = _written_angle(page, circle, stubs, bearing, angle, zero, sense)
