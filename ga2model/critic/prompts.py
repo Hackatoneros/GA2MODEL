@@ -54,11 +54,18 @@ have no shell, heads or support; they use package.* and connection coordinates:
   (overall, from the bottom of the base), package.base_height (the base frame itself) [mm]
 - package.shaft_height: Z of the shaft centreline [mm]; package.shaft_offset: Y of the shaft
   centreline from the centre of the base [mm]
-- package.datum_x: X of the drawing's datum point [mm]
+- package.datum_x: X of the drawing's datum point [mm], from the left end of the base: the point
+  every connection x is measured from. When it is empty and connection positions are read, set
+  it to the point they were measured from (e.g. a pump centreline 150 + 450 = 600 from the left
+  end of the base), evidence the dimensions that place it; when it is set, convert readings
+  taken from another point to it. A connection x without its datum stands at a guess: reject it.
 - package.driver_end: start | end (where the driver sits along X); package.process_outlet:
   up | down (the side the process flanges face)
 - nozzles.<MARK>.x / .y / .z [mm]: the connection's flange face measured from the datum point,
-  a point on the shaft centreline at package.datum_x
+  a point on the shaft centreline at package.datum_x. The 3D places a connection where the
+  drawing puts it only when all three are set; with one or two it stays on a typical template,
+  as if none were read. Complete them from the other views: a front view gives x and z, a plan
+  or end view gives y; a flange drawn on the shaft centreline in a view is 0 across it there.
 FRAME OF A PACKAGE: X along the shaft from the end of the base drawn on the left of the front
 view; Y across it, centred on the base, +Y the side the plan view draws on top; Z up from the
 bottom of the base. Coordinates a drawing gives from another point, in other units or along

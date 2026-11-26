@@ -52,21 +52,62 @@ FOCUS = {
     "main": (
         "YOUR PART: everything but the nozzles: equipment type and tag, main dimensions and shell "
         "courses (sections of several diameters, cones), heads, support, design data, materials, "
-        "weights; for a machine package, the package fields. Another critic handles the nozzles "
-        "at the same time: do not propose nozzle fields."
+        "weights; for a machine package, the package fields but package.datum_x. Another critic "
+        "handles the nozzles at the same time: do not propose nozzle fields."
     ),
     "nozzles": (
         "YOUR PART: the nozzles only: every row of every nozzle schedule as a nozzle of the model "
         "(add the missing ones, clear spurious ones), their schedule data (service, size, rating, "
         "facing, flange type, schedule, projection) and their positions (location, elevation, "
-        "orientation, offset, outlet; x, y, z for a machine package). Another critic handles "
-        "everything else at the same time: do not propose other fields."
+        "orientation, offset, outlet; x, y, z for a machine package, with package.datum_x, the "
+        "point their x is measured from). Another critic handles everything else at the same "
+        "time: do not propose other fields."
     ),
 }
 
+# Connection X is measured from it: the critic that reads the one sets the other.
+DATUM_PATH = "package.datum_x"
+CONNECTION_X = re.compile(r"^nozzles\.[^.]+\.x$")
+
 
 def _in_focus(focus: str, path: str) -> bool:
-    return path.startswith("nozzles.") == (focus == "nozzles")
+    nozzle_part = path.startswith("nozzles.") or path == DATUM_PATH
+    return nozzle_part == (focus == "nozzles")
+
+
+POSITION_AXES = ("x", "y", "z")
+
+
+def position_gaps(eq: Equipment, proposed: set[str], marks: set[str] | None = None) -> list[str]:
+    """Package connections the 3D keeps on its service template, with the coordinates they
+    lack: it places one from the drawing only when x, y and z are all set (in the model or
+    among `proposed` paths). `marks` limits it to those connections."""
+    if not eq.mechanical:
+        return []
+    by_mark = {n.mark: n for n in eq.nozzles if n.state.value != "deleted"}
+    gaps = []
+    for mark in sorted(by_mark if marks is None else marks, key=natural_key):
+        nozzle = by_mark.get(mark)
+        missing = [
+            axis
+            for axis in POSITION_AXES
+            if f"nozzles.{mark}.{axis}" not in proposed
+            and not (nozzle and getattr(nozzle, axis).known)
+        ]
+        if missing:
+            gaps.append(f"{mark} ({', '.join(missing)})")
+    return gaps
+
+
+def _datum_missing(eq: Equipment, proposals: list[Proposal], fixes: list[dict]) -> bool:
+    """A package connection's X would be placed from a guessed datum: none in the model, none
+    proposed (still standing) before, none in this call."""
+    if not eq.mechanical or eq.package.datum_x.known:
+        return False
+    earlier = any(p.path == DATUM_PATH and p.action != "clear" and p.verdict != "reject"
+                  for p in proposals)  # fmt: skip
+    now = any(f.get("path") == DATUM_PATH and f.get("action") == "set" for f in fixes)
+    return not (earlier or now)
 
 
 ACTIONS = ("set", "clear", "confirm")
@@ -191,12 +232,14 @@ def _initial_task(eq: Equipment, sheets: list[Sheet], focus: str) -> list[dict]:
         for f in eq.findings
         if f.severity != "info"
     ][:MAX_FINDINGS_LISTED]
+    gaps = position_gaps(eq, set()) if focus == "nozzles" else []
     text = (
         f"{FOCUS[focus]}\n\n"
         f"Equipment {eq.tag.value}, {eq.revision}. Documents: "
         + "; ".join(d.describe() for d in sheets)
         + f"\n{frame_note(eq)}"
         + f"\n\nEngineer's queue: {', '.join(review_queue(eq)) or 'empty'}"
+        + (f"\n\nOn the 3D template (coordinates lacking): {'; '.join(gaps)}" if gaps else "")
         + "\n\nFindings:\n"
         + ("\n".join(findings) or "none")
         + "\n\nThe model (path = value unit | confidence | source document, page, raw text):\n"
@@ -224,10 +267,19 @@ def _propose_tool(
 
     def _propose(args: dict) -> Result:
         taken, problems = [], []
-        for item in args.get("fixes", []):
+        fixes = args.get("fixes", [])
+        first = len(proposals)
+        for item in fixes:
             path, action = item.get("path", ""), item.get("action", "")
             if not _in_focus(focus, path):
                 problems.append(f"{path}: not your part (another critic handles it)")
+                continue
+            unanchored = CONNECTION_X.match(path) and _datum_missing(eq, proposals, fixes)
+            if action == "set" and unanchored:
+                problems.append(
+                    f"{path}: {DATUM_PATH} is empty: set it in the same call (X from the left end "
+                    "of the base of the point you measured from), else the 3D guesses it"
+                )
                 continue
             whole = action == "clear" and WHOLE_NOZZLE.match(path)
             if action not in ACTIONS:
@@ -287,7 +339,18 @@ def _propose_tool(
             proposals.append(proposal)
             taken.append(f"{proposal.id}={path}")
         text = f"taken {len(taken)}: {', '.join(taken)}" if taken else "taken none"
-        return Result(text + ("\nproblems:\n" + "\n".join(problems) if problems else ""))
+        if problems:
+            text += "\nproblems:\n" + "\n".join(problems)
+        touched = {
+            path.split(".")[1]
+            for path in (p.path for p in proposals[first:])
+            if path.startswith("nozzles.") and path.split(".")[-1] in POSITION_AXES
+        }
+        standing = {p.path for p in proposals if p.action != "clear" and p.verdict != "reject"}
+        gaps = position_gaps(eq, standing, touched) if touched else []
+        if gaps:
+            text += f"\nstill on the 3D template, lacking: {'; '.join(gaps)}"
+        return Result(text)
 
     fix = {
         "type": "object",
