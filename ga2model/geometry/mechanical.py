@@ -459,9 +459,23 @@ def _beyond_base(lay: Layout, point: Vec3, axis: Vec3) -> float:
     return max(beyond.get(axis, 0.0), 0.0)
 
 
-def _placed_part(eq: Equipment, lay: Layout, nozzle: Nozzle, casing: tuple[float, float]) -> Part:
-    """A connection at its table position: its neck runs from the casing when it stands over
-    it, else from a pipe rising off the base."""
+def _body_radius(body: list[Solid], x: float) -> float:
+    """The radius of the machine round the shaft at X: its casing, or the thinner bearing
+    housing beside it; 0 off the machine."""
+    radii = [
+        s.radius
+        for s in body
+        if isinstance(s, Cylinder)
+        and min(s.start[0], s.start[0] + s.axis[0] * s.length)
+        <= x
+        <= max(s.start[0], s.start[0] + s.axis[0] * s.length)
+    ]
+    return max(radii, default=0.0)
+
+
+def _placed_part(eq: Equipment, lay: Layout, nozzle: Nozzle, body: list[Solid]) -> Part:
+    """A connection at its table position: its neck runs from the machine body when it stands
+    over it, else from a pipe rising off the base."""
     datum = _datum_x(eq)
     point = (
         datum + float(nozzle.x.number or 0.0),
@@ -469,19 +483,20 @@ def _placed_part(eq: Equipment, lay: Layout, nozzle: Nozzle, casing: tuple[float
         lay.shaft_z + float(nozzle.z.number or 0.0),
     )
     across = point[1] - lay.shaft_y
-    on_casing = casing[0] <= point[0] <= casing[1] and abs(across) < lay.radius
+    radius = _body_radius(body, point[0])
+    on_casing = abs(across) < radius
     axis = _outward(lay, point, on_casing)
     placement = ("x", "y", "z")
     if on_casing and axis[2]:
-        surface = math.sqrt(lay.radius**2 - across**2)
+        surface = math.sqrt(radius**2 - across**2)
         length = max(abs(point[2] - lay.shaft_z) - surface + EMBED_MM, EMBED_MM)
         return _connection(nozzle, point, axis, placement, PLACED, length)
     length = max(STANDOUT_MM, _beyond_base(lay, point, axis) + EMBED_MM)
     part = _connection(nozzle, point, axis, placement, PLACED, length)
     start = _plus(point, axis, -length)
     rise = start[2] - lay.base
-    from_casing = casing[0] <= start[0] <= casing[1] and (
-        math.hypot(start[1] - lay.shaft_y, start[2] - lay.shaft_z) < lay.radius
+    from_casing = math.hypot(start[1] - lay.shaft_y, start[2] - lay.shaft_z) < _body_radius(
+        body, start[0]
     )  # an end suction's neck leaves the casing: no pipe from the base
     if rise >= RISER_MIN_MM and not from_casing:
         _, pipe, _, _ = nozzle_hardware(nozzle)
@@ -636,12 +651,11 @@ def build_mechanical_parts(eq: Equipment) -> list[Part]:
             part.paths.extend(TRAIN_PATHS.get(part.name, ()))
             part.notes = [READ_NOTE if n == TEMPLATE_NOTE else n for n in part.notes]
     parts += train
-    casing = sorted(lay.x(at) for at in spans["machine"])
     unplaced = [n for n in connections if n.mark not in positioned]
     template = _template_points(eq, lay, anchors, unplaced)
     for nozzle in connections:
         if _placed(nozzle):
-            parts.append(_placed_part(eq, lay, nozzle, (casing[0], casing[1])))
+            parts.append(_placed_part(eq, lay, nozzle, machine.solids))
         elif _in_plan(eq, nozzle):
             parts.append(_plan_part(eq, lay, nozzle))
         else:
