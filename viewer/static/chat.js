@@ -8,12 +8,17 @@ const CONFIRM_WORDS = ["confirmado", "confirmar", "confirmo", "confirmed", "conf
 
 const chat = { session: null, busy: false };
 
-// Docked side by side with the model: a third column of <main>, open by default.
-document.querySelector("header .spacer").insertAdjacentHTML(
-  "afterend",
-  `<button id="chatOpen" class="chat-open" aria-expanded="false" title="Show or hide the chat: tell the assistant what is wrong and it shows a preview before saving">Chat</button>`,
+// The chat lives in the 3D view: an icon in the corner opens a drawer over the model, so asking the
+// assistant never takes width away from the 3D.
+const view = document.getElementById("view");
+view.insertAdjacentHTML(
+  "beforeend",
+  `<button id="chatOpen" class="chat-fab" aria-expanded="false" aria-controls="chatPanel" title="Chat: say what is wrong with the model and see a preview before anything is saved">
+    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-8.6 8.4 9 9 0 0 1-3.3-.6L4 21l1.7-4.4a8.2 8.2 0 0 1-1.3-4.4A8.4 8.4 0 0 1 12.9 3 8.4 8.4 0 0 1 21 11.5z"/></svg>
+    <span class="sr-only">Chat</span>
+  </button>`,
 );
-document.querySelector("main").insertAdjacentHTML(
+view.insertAdjacentHTML(
   "beforeend",
   `<aside id="chatPanel" class="chat-panel hidden" aria-label="Chat with the assistant">
     <header><strong>Fix the model by chat</strong><button id="chatClose" title="Close">×</button></header>

@@ -28,7 +28,16 @@
     <label class="toggle" title="Show each nozzle's mark and the 0° direction on the 3D"><input type="checkbox" id="showLabels" checked> Marks</label>
     <label class="toggle" title="Colour each part by the confidence of the values behind it"><input type="checkbox" id="colorConf"> Confidence <span id="colorConfWhy" class="muted"></span></label>
     <label title="Your name is saved with every value you approve, correct or mark">Reviewer <input type="text" id="reviewer" placeholder="your name" autocomplete="name"></label>
-    <a id="download" class="button" href="#" title="Download the IFC file of this revision">IFC <span class="dl">↓</span></a>
+    <div class="export">
+      <button id="exportBtn" class="button" aria-haspopup="menu" aria-expanded="false" title="Export this revision">
+        Export <span class="caret" aria-hidden="true">▾</span>
+      </button>
+      <div id="exportMenu" class="export-menu hidden" role="menu" aria-labelledby="exportBtn">
+        <a id="download" role="menuitem" href="#" download="model.ifc">IFC model <span class="ext">.ifc</span></a>
+        <a id="downloadJson" role="menuitem" href="#" download="equipment.json">Data and sources <span class="ext">.json</span></a>
+        <button id="downloadCsv" role="menuitem" type="button">Review record <span class="ext">.csv</span></button>
+      </div>
+    </div>
   </header>
   <div id="intro">
     <span id="introText">Draft read from the drawing and the data sheet: check the amber values, then sign off.</span>
@@ -41,12 +50,23 @@
   <main>
     <section id="panel">
       <nav>
-        <button data-tab="data" class="active">Data</button>
-        <button data-tab="review">Review <span id="queueCount" class="pill" title="Values still to check"></span></button>
-        <button data-tab="findings">Findings <span id="findingCount" class="pill" title="Places where two readings disagree, and notes on how the 3D was drawn"></span></button>
-        <button data-tab="delta">Delta</button>
-        <button data-tab="history" title="Review record: who extracted, checked and signed what, and when">Record</button>
+        <div class="steps" title="The review, step by step">
+          <button data-tab="data" class="active"><span class="step-n">1</span>Data</button>
+          <button data-tab="review"><span class="step-n">2</span>Review <span id="queueCount" class="pill" title="Values still to check"></span></button>
+          <button data-tab="findings"><span class="step-n">3</span>Findings <span id="findingCount" class="pill" title="Places where two readings disagree, and notes on how the 3D was drawn"></span></button>
+          <button id="stepSign" title="Sign off the revision, once nothing is left to check"><span class="step-n">4</span>Sign off</button>
+        </div>
+        <div class="more-tabs">
+          <button data-tab="delta">Delta</button>
+          <button data-tab="history" title="Review record: who extracted, checked and signed what, and when">Record</button>
+        </div>
       </nav>
+      <p id="tabHint" class="tab-hint"></p>
+      <div id="filterBar" class="filter-bar hidden">
+        <input type="search" id="filterText" placeholder="Search: a nozzle mark, a value name, a number">
+        <span id="filterKinds"></span>
+        <span id="filterCount" class="muted"></span>
+      </div>
       <div id="tab-data" class="tab active"></div>
       <div id="tab-review" class="tab"></div>
       <div id="tab-findings" class="tab"></div>
@@ -58,10 +78,18 @@
       <div id="labels"></div>
       <div id="loading" class="hidden"></div>
       <div id="kindNote" class="overlay hidden"></div>
+      <div id="viewTools">
+        <button class="secondary" data-view="fit" title="The whole equipment, from the usual corner">Fit</button>
+        <button class="secondary" data-view="front" title="Front view, as the elevation of the drawing">Front</button>
+        <button class="secondary" data-view="plan" title="Plan view, from above">Plan</button>
+        <button class="secondary" data-view="side" title="Side view">Side</button>
+        <span id="scaleBar" title="Scale at the centre of the view"><i></i><span></span></span>
+      </div>
       <div id="selection" class="overlay hidden"></div>
       <div id="evidence" class="overlay hidden"></div>
     </section>
   </main>
+  <script type="module" src="/static/i18n.js"></script>
   <script type="module" src="/static/app.js"></script>
   <script type="module" src="/static/versioning.js"></script>
   <script type="module" src="/static/chat.js"></script>

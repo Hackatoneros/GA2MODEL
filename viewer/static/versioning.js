@@ -78,6 +78,13 @@ function downloadCsv() {
   URL.revokeObjectURL(link.href);
 }
 
+// The export menu in the header asks for the record even when the Record tab was never opened.
+async function exportRecordCsv() {
+  if (!diary.length) await load();
+  downloadCsv();
+}
+window.addEventListener("ga2model:exportRecord", () => exportRecordCsv());
+
 // A click on a decision shows its object in the 3D (app.js listens), in the revision it was taken in.
 function wireDiary() {
   const show = (path, rev) => window.dispatchEvent(new CustomEvent("ga2model:show", { detail: { path, rev } }));
