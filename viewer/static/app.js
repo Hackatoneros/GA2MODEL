@@ -112,7 +112,7 @@ const DRAWING_FIT_PAD = 2.5; // how many times the marked area to show around it
 const DRAWING_CONTEXT_PT = 320; // never show less than this much drawing across (about 11 cm of sheet)
 const DRAWING_FLIGHT_MS = 650;
 const DRAWING_PULL_BACK = 1.8; // how far the flight pulls back halfway, when the value is elsewhere
-const drawing = { pages: [], index: 0, zoom: 1, title: "" };
+const drawing = { pages: [], index: 0, title: "" };
 
 // Every value of the part that was read at a place on a drawing, grouped by document page.
 function drawingPages(paths) {
@@ -174,7 +174,7 @@ function drawingBox() {
 const closeDrawing = () => drawingBox().classList.add("hidden");
 // A click anywhere else (the list, the 3D, the tabs) closes the drawing. The value card it opens stays usable.
 document.addEventListener("pointerdown", (e) => {
-  if (drawingOpen() && !e.target.closest("#drawing, #evidence, .show-drawing")) closeDrawing();
+  if (drawingOpen() && !e.target.closest("#drawing, #evidence, .show-drawing, .see-both")) closeDrawing();
 });
 const drawingOpen = () => !drawingBox().classList.contains("hidden");
 
@@ -228,16 +228,8 @@ function renderDrawing() {
   const stage = box.querySelector(".drawing-stage");
   const img = stage.querySelector("img");
   img.addEventListener("load", () => {
-    const w = img.naturalWidth;
-    const h = img.naturalHeight;
     stage.querySelectorAll(".mark").forEach((el) => {
-      const [x0, y0, x1, y1] = current.marks[el.dataset.i].bbox;
-      Object.assign(el.style, {
-        left: `${((x0 * PT_TO_PX) / w) * 100}%`,
-        top: `${((y0 * PT_TO_PX) / h) * 100}%`,
-        width: `${(((x1 - x0) * PT_TO_PX) / w) * 100}%`,
-        height: `${(((y1 - y0) * PT_TO_PX) / h) * 100}%`,
-      });
+      placeMark(el, current.marks[el.dataset.i].bbox, img);
       el.addEventListener("click", (e) => {
         e.stopPropagation();
         const { path } = current.marks[el.dataset.i];
@@ -270,6 +262,10 @@ function renderDrawing() {
   box.querySelector('[data-zoom="fit"]').addEventListener("click", () => fitDrawing(scroll, stage, img, current, true));
   box.querySelector('[data-zoom="in"]').addEventListener("click", () => zoomDrawing(scroll, stage, img, 1.4));
   box.querySelector('[data-zoom="out"]').addEventListener("click", () => zoomDrawing(scroll, stage, img, 1 / 1.4));
+  wireDrawing(scroll, stage, img);
+}
+
+function wireDrawing(scroll, stage, img) {
   scroll.addEventListener(
     "wheel",
     (e) => {
@@ -300,23 +296,33 @@ function renderDrawing() {
   scroll.addEventListener("pointercancel", stop);
 }
 
+function placeMark(el, bbox, img) {
+  const [x0, y0, x1, y1] = bbox;
+  Object.assign(el.style, {
+    left: `${((x0 * PT_TO_PX) / img.naturalWidth) * 100}%`,
+    top: `${((y0 * PT_TO_PX) / img.naturalHeight) * 100}%`,
+    width: `${(((x1 - x0) * PT_TO_PX) / img.naturalWidth) * 100}%`,
+    height: `${(((y1 - y0) * PT_TO_PX) / img.naturalHeight) * 100}%`,
+  });
+}
+
 function setDrawingZoom(stage, img, zoom) {
   // Never smaller than the whole page in the panel, never more than DRAWING_MAX_ZOOM x the image.
   const scroll = stage.parentElement;
   const whole = Math.min(scroll.clientWidth / img.naturalWidth, scroll.clientHeight / img.naturalHeight);
-  drawing.zoom = Math.min(Math.max(zoom, whole), DRAWING_MAX_ZOOM);
-  stage.style.width = `${img.naturalWidth * drawing.zoom}px`;
-  stage.style.height = `${img.naturalHeight * drawing.zoom}px`;
+  stage.zoom = Math.min(Math.max(zoom, whole), DRAWING_MAX_ZOOM);
+  stage.style.width = `${img.naturalWidth * stage.zoom}px`;
+  stage.style.height = `${img.naturalHeight * stage.zoom}px`;
 }
 
 function zoomDrawing(scroll, stage, img, factor, cx = scroll.clientWidth / 2, cy = scroll.clientHeight / 2) {
   drawing.flight = null; // the user takes over
-  const before = drawing.zoom;
+  const before = stage.zoom;
   const px = (scroll.scrollLeft + cx) / before;
   const py = (scroll.scrollTop + cy) / before;
   setDrawingZoom(stage, img, before * factor);
-  scroll.scrollLeft = px * drawing.zoom - cx;
-  scroll.scrollTop = py * drawing.zoom - cy;
+  scroll.scrollLeft = px * stage.zoom - cx;
+  scroll.scrollTop = py * stage.zoom - cy;
 }
 
 // Show the marked values with some drawing around them, centred. Never closer than
@@ -334,7 +340,7 @@ function fitDrawing(scroll, stage, img, page, animate = false) {
   if (!animate) return placeDrawing(scroll, stage, img, zoom, centre);
   // A short flight: pull back a little when the value is somewhere else on the sheet, then go in,
   // so the eye follows where it moves.
-  const from = { zoom: drawing.zoom, x: (scroll.scrollLeft + scroll.clientWidth / 2) / drawing.zoom, y: (scroll.scrollTop + scroll.clientHeight / 2) / drawing.zoom };
+  const from = { zoom: stage.zoom, x: (scroll.scrollLeft + scroll.clientWidth / 2) / stage.zoom, y: (scroll.scrollTop + scroll.clientHeight / 2) / stage.zoom };
   const far = Math.hypot(centre.x - from.x, centre.y - from.y) > region / 2;
   const dip = far ? Math.log(DRAWING_PULL_BACK) : 0;
   const token = (drawing.flight = {});
@@ -352,8 +358,8 @@ function fitDrawing(scroll, stage, img, page, animate = false) {
 
 function placeDrawing(scroll, stage, img, zoom, centre) {
   setDrawingZoom(stage, img, zoom);
-  scroll.scrollLeft = centre.x * drawing.zoom - scroll.clientWidth / 2;
-  scroll.scrollTop = centre.y * drawing.zoom - scroll.clientHeight / 2;
+  scroll.scrollLeft = centre.x * stage.zoom - scroll.clientWidth / 2;
+  scroll.scrollTop = centre.y * stage.zoom - scroll.clientHeight / 2;
 }
 
 // ---------- tabs ----------
@@ -629,17 +635,96 @@ function renderReview() {
   });
 }
 
+// A conflict reads "path: A (docs) vs B (docs)[ (older document)]" (ga2model/extract/reconcile.py),
+// with the sources of A first and those of B last.
+const DOC_FILE = String.raw`[^,()]+?\.(?:pdf|png|jpe?g|tiff?|xlsx?|xlsm)`;
+const DOC_LIST = `${DOC_FILE}(?:, ${DOC_FILE})*`;
+const CONFLICT_RE = new RegExp(String.raw`^[^:]+: (.+) \((${DOC_LIST})\) vs (.+) \((${DOC_LIST})\)( \(older document\))?$`, "i");
+// "600.0 DN" -> "600 DN", "340.0 deg" -> "340°", "ellipsoidal_2_1" -> "ellipsoidal 2:1".
+const plainText = (t) =>
+  t
+    .replace(/(\d)\.0\b/g, "$1")
+    .replace(/ deg$/, "°")
+    .replace(/_(\d+)_(\d+)$/, " $1:$2")
+    .replaceAll("_", " ");
+function conflictSides(f) {
+  const m = f.message.match(CONFLICT_RE);
+  if (!m) return null;
+  const side = (value, docs, pick) => {
+    const names = docs.split(", ");
+    const from = (f.sources || []).filter((s) => names.includes(s.document));
+    return { value: plainText(value), docs: names, source: pick(from), where: [...new Set(names.map(docKind))].join(" + ") };
+  };
+  return { a: side(m[1], m[2], (l) => l[0]), b: side(m[3], m[4], (l) => l[l.length - 1]), older: !!m[5] };
+}
+// "nozzles.B1.size_dn" -> "Nozzle B1 · size", "heads.top.kind" -> "Top head · head type".
+function findingName(path) {
+  const [group, item] = path.split(".");
+  const what =
+    group === "nozzles" ? `Nozzle ${item}` : group === "heads" ? `${item} head` : path.includes(".") ? group : "Equipment";
+  return `${what[0].toUpperCase()}${what.slice(1)} · ${fieldName(path)}`;
+}
+
 function renderFindings() {
-  const items = state.eq.findings.map(
-    (f, i) => `<div class="card sev-${f.severity}" data-i="${i}"><b>${f.severity}</b> · ${escapeHtml(f.path)}<div>${escapeHtml(f.message)}</div></div>`,
-  );
-  $("tab-findings").innerHTML = items.length ? items.join("") : `<p class="muted">No conflicts or failed checks.</p>`;
+  const all = state.eq.findings.map((f, i) => ({ f, i, sides: conflictSides(f) }));
+  const apart = (x) => x.sides && x.sides.a.docs.every((d) => !x.sides.b.docs.includes(d));
+  const rank = (x) => (x.f.severity === "conflict" ? 0 : 1);
+  const between = all.filter(apart).sort((x, y) => rank(x) - rank(y));
+  const within = all.filter((x) => x.sides && !apart(x));
+  const others = all.filter((x) => !x.sides);
+  const conflictCard = ({ f, i, sides: { a, b, older } }) => `<div class="card finding sev-${f.severity}" data-i="${i}">
+      <div class="finding-name"><b>${escapeHtml(findingName(f.path))}</b>${older ? ` <span class="chip" title="The ${escapeHtml(b.where)} is older than the ${escapeHtml(a.where)}">${escapeHtml(b.where)} is older: it may have changed since</span>` : ""}</div>
+      <div class="finding-sides"><span>${escapeHtml(a.where)}: <b>${escapeHtml(a.value)}</b></span><span>${escapeHtml(b.where)}: <b>${escapeHtml(b.value)}</b></span></div>
+      <button class="secondary see-both" data-i="${i}">See both</button></div>`;
+  const otherCard = ({ f, i }) =>
+    `<div class="card finding sev-${f.severity}" data-i="${i}"><b>${escapeHtml(findingName(f.path))}</b><div>${escapeHtml(f.message.replace(/^geometry: /, ""))}</div></div>`;
+  const group = (title, hint, items, card, open) =>
+    items.length
+      ? `<details class="findings-group"${open ? " open" : ""}><summary><b>${title}</b> · ${items.length}</summary><p class="muted">${hint}</p>${items.map(card).join("")}</details>`
+      : "";
+  $("tab-findings").innerHTML = all.length
+    ? group("GA drawing and data sheet disagree", "The same value says one thing in one document and another in the other. Press See both to compare them.", between, conflictCard, true) +
+      group("Two readings in the same document", "Two different numbers were read for the same value: usually one of them belongs to something else.", within, conflictCard, !between.length) +
+      group("How the 3D was drawn", "What was missing and how the 3D model filled it in.", others, otherCard, false)
+    : `<p class="muted">No conflicts or failed checks.</p>`;
   $("tab-findings").querySelectorAll(".card").forEach((card) =>
-    card.addEventListener("click", () => {
-      const f = state.eq.findings[card.dataset.i];
-      showEvidence(f.path, valueAt(f.path) ?? { confidence: 0, sources: f.sources, checks: [] });
+    card.addEventListener("click", (e) => {
+      const x = all[card.dataset.i];
+      if (e.target.closest(".see-both")) return openCompare(x.f, x.sides);
+      showEvidence(x.f.path, valueAt(x.f.path) ?? { confidence: 0, sources: x.f.sources, checks: [] });
     }),
   );
+}
+
+// The two places that disagree, side by side, each zoomed to its box.
+function openCompare(f, { a, b, older }) {
+  const box = drawingBox();
+  const col = (side) => {
+    const s = side.source;
+    const cap = `<div class="compare-cap">${escapeHtml(side.where)}${s?.page ? ` · page ${s.page}` : ""}: <b>${escapeHtml(side.value)}</b>${s?.raw_text ? ` <span class="muted">“${escapeHtml(s.raw_text)}”</span>` : ""}</div>`;
+    if (!s?.page || !s?.bbox)
+      return `<div class="compare-col">${cap}<p class="muted">Not read at a place on a page${s?.method ? ` (${escapeHtml(s.method)})` : ""}.</p></div>`;
+    const q = new URLSearchParams({ tag: state.tag, doc: s.document, page: s.page });
+    return `<div class="compare-col" title="${escapeHtml(s.document)}, page ${s.page}">${cap}<div class="drawing-scroll"><div class="drawing-stage"><img alt="page" src="/api/drawing?${q}"><div class="mark active" data-bbox="${s.bbox.join(",")}"><span>${escapeHtml(side.value)}</span></div></div></div></div>`;
+  };
+  box.innerHTML = `<div class="drawing-head"><b>${escapeHtml(findingName(f.path))}</b>
+      <span class="muted">${older ? `the ${escapeHtml(b.where)} is older: it may have changed since` : a.docs.some((d) => b.docs.includes(d)) ? "two different readings: one of them is probably something else" : "the two documents say different things"}</span>
+      <button class="close" title="Close">✕</button></div>
+    <div class="compare">${col(a)}${col(b)}</div>
+    <div class="muted drawing-hint">Each picture is zoomed to where the value was read · wheel to zoom · drag to move</div>`;
+  box.classList.remove("hidden");
+  box.querySelector(".close").addEventListener("click", closeDrawing);
+  box.querySelectorAll(".compare-col .drawing-scroll").forEach((scroll) => {
+    const stage = scroll.querySelector(".drawing-stage");
+    const img = stage.querySelector("img");
+    const mark = stage.querySelector(".mark");
+    const bbox = mark.dataset.bbox.split(",").map(Number);
+    img.addEventListener("load", () => {
+      placeMark(mark, bbox, img);
+      fitDrawing(scroll, stage, img, { marks: [{ bbox }] });
+    });
+    wireDrawing(scroll, stage, img);
+  });
 }
 
 function renderDelta() {

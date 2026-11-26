@@ -194,3 +194,14 @@ button.validate:disabled { opacity: 0.5; cursor: default; }
 .drawing-head .close { margin-left: 4px; }
 .mark.active { border-width: 3px; border-color: #c4161c; z-index: 1; }
 .mark.active span { background: #c4161c; }
+/* Findings: grouped, and two documents that disagree side by side */
+.findings-group { margin-bottom: 10px; }
+.findings-group > summary { cursor: pointer; padding: 4px 0; }
+.findings-group > p { margin: 2px 0 8px; font-size: 12px; }
+.sev-info { border-left: 3px solid var(--accent); }
+.finding { cursor: pointer; }
+.finding-sides { display: flex; flex-direction: column; gap: 2px; margin: 4px 0; }
+.finding .see-both { padding: 2px 8px; font-size: 12px; }
+.compare { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; min-height: 0; }
+.compare-col { display: flex; flex-direction: column; gap: 4px; min-height: 0; min-width: 0; }
+.compare-cap { font-size: 13px; }
