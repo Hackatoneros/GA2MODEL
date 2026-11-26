@@ -38,6 +38,7 @@ from ga2model.extract.tables import CELL_PARSERS
 from ga2model.extract.units import normalize
 from ga2model.extract.vocab import marks_of
 from ga2model.ingest import Page, Token, union_bbox
+from ga2model.memory.wiki import Wiki, notes_block
 from ga2model.schema import Equipment, Source, Value, get_value
 
 PROMPT_VERSION = "words-v2"
@@ -70,7 +71,7 @@ Fields (use these ids as `path`):
 {fields}
 
 Nozzle schedule cells: mark (N1, N2, M1...), {cells}.
-
+{notes}
 Page:
 {page}"""
 
@@ -115,8 +116,15 @@ def _schema() -> dict:
 
 
 def _prompt(page: Page) -> str:
+    """The fixed instructions, plus only the engineer-validated wiki notes whose triggers are
+    printed on this page (capped in ga2model/memory/wiki.py), so the prompt does not grow with
+    the wiki and a page with no relevant note keeps its cached answer."""
     fields = "\n".join(f"- {path}: {hint}" for path, hint in FIELD_HINTS.items())
-    return PROMPT.format(fields=fields, cells=", ".join(NOZZLE_CELLS), page=page_text(page))
+    plain = " ".join(text_of(row) for row in rows(page.tokens))  # triggers match plain text
+    notes = notes_block(Wiki().notes_for(plain))
+    return PROMPT.format(
+        fields=fields, cells=", ".join(NOZZLE_CELLS), notes=notes, page=page_text(page)
+    )
 
 
 def _answer(payload: dict, prompt: str, schema: dict, model: str) -> dict:

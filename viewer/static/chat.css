@@ -1,0 +1,56 @@
+/* Engineer chat panel (chat.js). Uses the viewer's theme variables from style.css. */
+.chat-open {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 20;
+  padding: 10px 16px;
+  border: none;
+  border-radius: 20px;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgb(0 0 0 / 20%);
+}
+.chat-panel {
+  position: fixed;
+  right: 20px;
+  bottom: 70px;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  width: min(400px, calc(100vw - 40px));
+  max-height: min(640px, calc(100vh - 100px));
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 25%);
+}
+.chat-panel.hidden { display: none; }
+.chat-panel header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.chat-panel header button { border: none; background: none; font-size: 20px; color: var(--muted); cursor: pointer; }
+.chat-log { flex: 1; overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; min-height: 120px; }
+.chat-msg { padding: 8px 10px; border-radius: 8px; white-space: pre-wrap; line-height: 1.35; }
+.chat-msg.engineer { align-self: flex-end; background: var(--accent); color: #fff; max-width: 85%; }
+.chat-msg.agent { align-self: flex-start; border: 1px solid var(--border); max-width: 92%; }
+.chat-msg.pending { color: var(--muted); font-style: italic; }
+.chat-msg.error { border-color: #d92d20; }
+.chat-pending { padding: 8px 12px; border-top: 1px solid var(--border); font-size: 13px; max-height: 160px; overflow-y: auto; }
+.chat-pending.hidden { display: none; }
+.chat-pending ul { margin: 6px 0 0; padding-left: 18px; }
+.chat-pending .kind { font-family: monospace; font-size: 11px; padding: 1px 5px; border-radius: 4px; border: 1px solid var(--border); }
+.chat-actions { display: flex; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--border); }
+.chat-actions button { flex: 1; padding: 6px; border-radius: 6px; border: 1px solid var(--border); background: none; color: inherit; cursor: pointer; }
+.chat-actions button.ok:not(:disabled) { background: #12b76a; border-color: #12b76a; color: #fff; }
+.chat-actions button:disabled { opacity: 0.45; cursor: default; }
+.chat-form { display: flex; gap: 6px; padding: 8px 12px 12px; }
+.chat-form textarea { flex: 1; resize: none; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border); background: transparent; color: inherit; font: inherit; }
+.chat-form button { padding: 0 10px; border-radius: 6px; border: 1px solid var(--border); background: none; color: inherit; cursor: pointer; }
+.chat-form button.listening { background: #d92d20; color: #fff; }

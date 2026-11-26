@@ -33,6 +33,7 @@ from ga2model.extract.vesor import read_vesor
 from ga2model.geometry import build_parts
 from ga2model.ifc import validate_ifc, write_delta_ifc, write_ifc
 from ga2model.ingest import TagDocuments, discover, load_pages
+from ga2model.memory import MemoryStore, apply_memory
 from ga2model.review import apply_review, load_review, review_queue, reviewed_status
 from ga2model.schema import DocumentRef, Equipment, Finding, get_value
 from ga2model.versioning import commit, commit_delta, last_commit
@@ -83,21 +84,32 @@ def extract_revision(
     return eq
 
 
-def publish(eq: Equipment, out_dir: Path, previous: Equipment | None = None) -> list[str]:
+def publish(
+    eq: Equipment,
+    out_dir: Path,
+    previous: Equipment | None = None,
+    memory: MemoryStore | None = None,
+    review_dir: Path | None = None,
+) -> list[str]:
     """Apply review decisions, write equipment.json + model.ifc with the rev changes
     marked; return IFC issues.
 
     Without the main dimensions there is no model to build: the JSON is still written and
     the missing values wait in the review queue. `previous` is the earlier published
-    revision, when there is one: the delta against it colours the added / modified parts."""
-    decisions = load_review(out_dir)
+    revision, when there is one: the delta against it colours the added / modified parts.
+    The technicians' active directives (ga2model/memory) apply first, from `memory` (the real
+    store by default; a preview passes its own), so a per-value review decision still wins.
+    `review_dir` is where review.json and other revisions live, when it is not `out_dir`."""
+    review_dir = review_dir or out_dir
+    eq, remembered = apply_memory(eq, review_dir, memory)
+    decisions = load_review(review_dir)
     corrected = any(
         decision["action"] == "correct"
         and ((current := get_value(eq, path)) is None or current.value != decision["value"])
         for path, decision in decisions.items()
     )
     eq = apply_review(eq, decisions)
-    if corrected:
+    if corrected or remembered:
         eq = refresh_derived(eq)
     eq.status = reviewed_status(eq)
     eq.findings = [f for f in eq.findings if not f.message.startswith("geometry: ")]
