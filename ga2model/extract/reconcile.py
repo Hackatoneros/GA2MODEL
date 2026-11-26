@@ -8,6 +8,7 @@ land in the human review queue instead of being guessed silently.
 
 from __future__ import annotations
 
+import math
 import re
 from collections import defaultdict
 from dataclasses import replace
@@ -69,6 +70,13 @@ MIN_SIDE_GAP_PT = 100.0  # label columns this far apart sit on the two sides of 
 EAST_DEG, WEST_DEG = 90.0, 270.0
 MIN_SIDE_LABELS = 2
 DEFAULT_CONFIDENCE = 0.2
+# Guessed orientations are turned apart so no two nozzles are drawn inside each other.
+SPREAD_STEP_DEG = 10.0
+SPREAD_STEPS = 9  # up to 90 deg either way from the guess
+CLEAR_MM = 50.0  # between two flanges
+FLANGE_OD_RATIO = 1.3  # flange outside diameter ~ 1.3 DN + 100 mm (B16.5 class 150/300)
+FLANGE_OD_ADD_MM = 100.0
+FALLBACK_DN = 100.0
 # Machine packages: readings of vessel parts on their drawings (a motor's Ø, a "head" note) are
 # noise, and the envelope defaults below only stand until the drawing gives the real size.
 VESSEL_ONLY_PATHS = ("shell.", "heads.", "support.")
@@ -658,7 +666,54 @@ def _derive_nozzles(eq: Equipment) -> None:
             note = "not stated: side it is drawn on in the elevation view"
             _fill(eq, f"{base}.orientation", _default(side, "deg", note))
         _fill(eq, f"{base}.orientation", _default(0.0, "deg", "not found"))
+    if radius_out is not None:
+        _spread_default_orientations(eq, radius_out)
     eq.nozzles.sort(key=lambda n: (len(n.mark), n.mark))
+
+
+def _flange_radius(nozzle: Nozzle) -> float:
+    return (FLANGE_OD_RATIO * (nozzle.size_dn.number or FALLBACK_DN) + FLANGE_OD_ADD_MM) / 2
+
+
+def _clash(a: Nozzle, angle: float, b: Nozzle, radius_out: float) -> bool:
+    """Two shell nozzles closer at the shell than their flanges are wide."""
+    turn = abs((angle - b.orientation.number + 180) % 360 - 180)
+    arc = radius_out * math.radians(turn)
+    gap = abs(a.elevation.number - b.elevation.number)
+    return math.hypot(arc, gap) < _flange_radius(a) + _flange_radius(b) + CLEAR_MM
+
+
+def _spread_default_orientations(eq: Equipment, radius_out: float) -> None:
+    """A defaulted orientation (the side a nozzle is drawn on, or 0) is a guess, but two
+    nozzles at one guessed spot would be drawn inside each other: turn each guessed one, in
+    steps from its guess, to the first angle clear of the nozzles already placed."""
+    shell = [
+        n
+        for n in eq.nozzles
+        if n.location.value == "shell"
+        and _was_read(n.elevation)
+        and n.orientation.number is not None
+        and n.state.value != "deleted"
+    ]
+    placed = [n for n in shell if _was_read(n.orientation)]
+    guessed = [n for n in shell if not _was_read(n.orientation)]
+    # The largest keep their guess: a manhole stays on its side, instruments move around it.
+    guessed.sort(key=lambda n: -(n.size_dn.number or 0.0))
+    for nozzle in guessed:
+        guess = nozzle.orientation.number
+        turns = [k * SPREAD_STEP_DEG * sign for k in range(SPREAD_STEPS + 1) for sign in (1, -1)]
+        angle = next(
+            (
+                (guess + turn) % 360
+                for turn in turns
+                if not any(_clash(nozzle, (guess + turn) % 360, o, radius_out) for o in placed)
+            ),
+            guess,
+        )
+        if angle != guess:
+            note = f"{nozzle.orientation.sources[0].raw_text}; turned to clear the nozzles there"
+            nozzle.orientation = _default(round(angle, 1), "deg", note)
+        placed.append(nozzle)
 
 
 def _normalize_elevation(eq: Equipment, value: Value) -> None:
