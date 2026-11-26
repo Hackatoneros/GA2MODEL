@@ -17,6 +17,7 @@ class Candidate:
     source: Source
     origin: str  # key of BASE_SCORE: table, label, excel, dimension, ...
     bonus: float = 0.0  # extraction-specific adjustment (e.g. scale-fit residual)
+    superseded: bool = False  # from a document issued before the revision being read
 
     @property
     def score(self) -> float:

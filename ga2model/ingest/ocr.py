@@ -17,6 +17,7 @@ import numpy as np
 import pymupdf
 
 from ga2model.config import CACHE_DIR
+from ga2model.ingest.glyphs import unmapped_text_boxes
 from ga2model.schema import BBox
 
 LANGUAGE = "eng"
@@ -29,6 +30,7 @@ OUTLINE_DRAWINGS = 1000
 BAD_TEXT_RATIO = 0.06
 OCR_VERSION = "v2"
 ROTATED_TEXT_VERSION = "labels-v1"
+UNMAPPED_TEXT_VERSION = "unmapped-v1"  # OCR also over text in fonts without a character map
 MIN_RULING_PT = 20.0
 WORD_CELL_PT = 32.0
 MIN_IMAGE_AREA_PT2 = 10000.0
@@ -132,7 +134,9 @@ def _bad_characters(text: str) -> int:
     )
 
 
-def _tiles(page: pymupdf.Page, words: list[tuple], sparse: bool) -> list[BBox]:
+def _tiles(
+    page: pymupdf.Page, words: list[tuple], sparse: bool, unmapped: list[BBox]
+) -> list[BBox]:
     tiles = []
     for y in range(0, math.ceil(page.rect.height), int(TILE_PT)):
         for x in range(0, math.ceil(page.rect.width), int(TILE_PT)):
@@ -147,7 +151,11 @@ def _tiles(page: pymupdf.Page, words: list[tuple], sparse: bool) -> list[BBox]:
                 for w in words
                 if box.contains(pymupdf.Point((w[0] + w[2]) / 2, (w[1] + w[3]) / 2))
             )
-            if sparse or _bad_characters(text) / max(1, len(text)) > BAD_TEXT_RATIO:
+            if (
+                sparse
+                or _bad_characters(text) / max(1, len(text)) > BAD_TEXT_RATIO
+                or any(box.intersects(pymupdf.Rect(b)) for b in unmapped)
+            ):
                 tiles.append(tuple(box))
     for image in page.get_images():
         for placed in page.get_image_rects(image[0]):
@@ -256,7 +264,8 @@ def recover(page: pymupdf.Page, path: Path, words: list[tuple], drawing_count: i
         return Recovery()
     chars = sum(len(w[4]) for w in words)
     sparse = not words or chars < MIN_TEXT_CHARS and drawing_count > OUTLINE_DRAWINGS
-    boxes = _tiles(page, words, sparse)
+    unmapped = unmapped_text_boxes(page)
+    boxes = _tiles(page, words, sparse, unmapped)
     if not boxes:
         return Recovery()
     try:
@@ -276,6 +285,8 @@ def recover(page: pymupdf.Page, path: Path, words: list[tuple], drawing_count: i
     bad_text = _bad_characters(" ".join(w[4] for w in words)) / max(1, chars) > BAD_TEXT_RATIO
     rotated = sparse or bad_text
     version = OCR_VERSION + ("-raster-v1" if page.get_images() else "")
+    if unmapped:
+        version += f"-{UNMAPPED_TEXT_VERSION}"
     if rotated:
         version += f"-{ROTATED_TEXT_VERSION}"
     key = f"{version}-{fingerprint}-{page.number}-{pymupdf.VersionBind}"
