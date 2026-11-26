@@ -6,6 +6,12 @@
   <title>GA2MODEL</title>
   <link rel="stylesheet" href="/static/style.css">
   <link rel="stylesheet" href="/static/home.css">
+  <script>
+    // Before the first paint: the same theme choice as the viewer.
+    const saved = localStorage.getItem("ga2model.theme");
+    document.documentElement.dataset.theme =
+      saved === "light" || saved === "dark" ? saved : matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  </script>
   <script type="importmap">
     {
       "imports": {
@@ -19,6 +25,7 @@
   <div class="home-bar">
     <span class="home-brand">GA2MODEL</span>
     <span class="spacer"></span>
+    <button type="button" id="theme" class="theme-toggle"></button>
     <span class="segmented" id="lang">
       <button data-lang="en">EN</button>
       <button data-lang="es">ES</button>

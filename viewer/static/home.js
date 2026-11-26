@@ -5,6 +5,8 @@ import { keptPicture, picture } from "/static/home-thumbs.js";
 const LANG_KEY = "ga2model.lang"; // the same switch as the viewer (i18n.js)
 const lang = localStorage.getItem(LANG_KEY) === "es" ? "es" : "en";
 const ES = {
+  "Switch to light": "Cambiar a claro",
+  "Switch to dark": "Cambiar a oscuro",
   Equipment: "Equipos",
   "Search by TAG": "Buscar por TAG",
   All: "Todos",
@@ -411,6 +413,22 @@ $("lang").addEventListener("click", (event) => {
   localStorage.setItem(LANG_KEY, choice);
   location.reload();
 });
+// Light or dark: the same choice, key and icons as the viewer's switch (i18n.js).
+const MOON = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg>`;
+const SUN = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"/></svg>`;
+const paintTheme = () => {
+  const dark = document.documentElement.dataset.theme === "dark";
+  $("theme").innerHTML = dark ? MOON : SUN;
+  $("theme").title = t(dark ? "Switch to light" : "Switch to dark");
+  $("theme").setAttribute("aria-label", $("theme").title);
+};
+$("theme").addEventListener("click", () => {
+  const dark = document.documentElement.dataset.theme === "dark";
+  document.documentElement.dataset.theme = dark ? "light" : "dark";
+  localStorage.setItem("ga2model.theme", document.documentElement.dataset.theme);
+  paintTheme();
+});
+paintTheme();
 $("search").addEventListener("input", () => {
   state.search = $("search").value;
   render();
