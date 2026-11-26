@@ -10,6 +10,7 @@ from ga2model.schema import Change, Delta, Equipment, Value, iter_values
 
 # Derived values: their change is already reported at the value they come from.
 SKIP_SUFFIXES = (".depth",)
+INFERRED = {"default", "derived"}  # source methods of values the pipeline filled in itself
 
 DISCIPLINES = (
     ("weights.", ("civil", "structural")),
@@ -34,6 +35,11 @@ def _same(old: Value, new: Value) -> bool:
 def _comparable(value: Value) -> bool:
     """Defaults are not readings: a default on either side says nothing about a change."""
     return value.known and not (value.sources and value.sources[0].method == "default")
+
+
+def _stated(value: Value) -> bool:
+    """Read from a document, not filled in or computed by the pipeline."""
+    return value.known and bool(value.sources) and value.sources[0].method not in INFERRED
 
 
 def _fmt(value: Value) -> str:
@@ -73,6 +79,19 @@ def _change(path: str, old: Value | None, new: Value | None) -> Change:
     )
 
 
+def _first_stated(path: str, old: Value, new: Value, revision: str) -> Change:
+    """A value the earlier revision left open (or we could not read) and this one states."""
+    return Change(
+        path=path,
+        kind="modified",
+        old=old,
+        new=new,
+        unit=new.unit,
+        disciplines=_disciplines(path),
+        summary=f"{path} first stated in {revision}: {_fmt(new)}",
+    )
+
+
 def _nozzle_marks(eq: Equipment) -> set[str]:
     return {n.mark for n in eq.nozzles}
 
@@ -109,20 +128,33 @@ def compare(old: Equipment, new: Equipment) -> Delta:
     for mark in sorted(_nozzle_marks(old) - _nozzle_marks(new)):
         changes.append(_change(f"nozzles.{mark}", old_values.get(f"nozzles.{mark}.size_dn"), None))
     gone = _nozzle_marks(old) ^ _nozzle_marks(new)
+    first_stated = 0
     for path, new_value in new_values.items():
         if path.endswith(SKIP_SUFFIXES) or _nozzle_of(path) in gone:
             continue
         old_value = old_values.get(path)
-        if old_value is None or not (_comparable(old_value) and _comparable(new_value)):
+        if old_value is None or not _comparable(new_value):
+            continue
+        if not _comparable(old_value):
+            if _stated(new_value):
+                changes.append(_first_stated(path, old_value, new_value, new.revision))
+                first_stated += 1
             continue
         if not _same(old_value, new_value):
             changes.append(_change(path, old_value, new_value))
+    notes = [] if new.horizontal else _cascade_note(changes)  # horizontal: X, not Z
+    if first_stated:
+        notes.append(
+            f"{first_stated} value(s) first stated in {new.revision}: not read in "
+            f"{old.revision}, either left open there or missed by the reading; check before "
+            f"treating them as design changes"
+        )
     return Delta(
         tag=str(new.tag.value),
         from_revision=old.revision,
         to_revision=new.revision,
         changes=changes,
-        notes=[] if new.horizontal else _cascade_note(changes),  # horizontal: X, not Z
+        notes=notes,
     )
 
 
