@@ -23,6 +23,9 @@ Horizontal vessels (`equipment_type = horizontal_vessel`, on saddles) reuse the 
   clockwise looking along +X (90 deg = -Y). `offset` keeps its meaning for head nozzles.
 - `support.spacing` is the centre-to-centre distance between the two saddles, centred on the
   shell.
+- `support.orientation` (legs): plan angle of the first leg; the others follow evenly round.
+- `heads.top.flange_diameter`: outside diameter of the body flange a flat top cover is bolted
+  to (the cover closes the shell at the top tangent line, which is the flange face).
 """
 
 from __future__ import annotations
@@ -105,6 +108,7 @@ class Head(BaseModel):
     kind: Value = Field(default_factory=Value)
     depth: Value = Field(default_factory=Value)
     thickness: Value = Field(default_factory=Value)
+    flange_diameter: Value = Field(default_factory=Value)  # bolted flat cover: body flange OD
 
 
 class Nozzle(BaseModel):
@@ -133,6 +137,7 @@ class Support(BaseModel):
     kind: Value = Field(default_factory=Value)
     height: Value = Field(default_factory=Value)
     spacing: Value = Field(default_factory=Value)  # saddles: centre-to-centre distance
+    orientation: Value = Field(default_factory=Value)  # legs: plan angle of the first leg
     courses: list[Course] = Field(default_factory=list)  # skirt courses, from the base up
 
 
