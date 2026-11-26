@@ -75,6 +75,7 @@ class Recovery:
     words: list[OCRWord] = field(default_factory=list)
     regions: list[BBox] = field(default_factory=list)
     warning: str | None = None
+    garbled: list[BBox] = field(default_factory=list)  # regions whose vector text is unreadable
 
 
 def preferred_words(words: list[OCRWord]) -> list[OCRWord]:
@@ -281,7 +282,10 @@ def recover(page: pymupdf.Page, path: Path, words: list[tuple], drawing_count: i
     cache = CACHE_DIR / "ocr" / f"{hashlib.sha256(key.encode()).hexdigest()}.json"
     if cache.exists():
         data = json.loads(cache.read_text())
-        return Recovery([OCRWord(**w) for w in data["words"]], [tuple(b) for b in data["regions"]])
+        regions = [tuple(b) for b in data["regions"]]
+        return Recovery(
+            [OCRWord(**w) for w in data["words"]], regions, garbled=_garbled(words, regions)
+        )
     heights = sorted(min(w[2] - w[0], w[3] - w[1]) for w in words)
     font_height = heights[len(heights) // 2] if heights else 8
     dpi = min(MAX_DPI, max(MIN_DPI, int(72 * 16 / max(1, font_height))))
@@ -294,14 +298,35 @@ def recover(page: pymupdf.Page, path: Path, words: list[tuple], drawing_count: i
     with tempfile.NamedTemporaryFile(mode="w", dir=cache.parent, delete=False) as temporary:
         json.dump({"words": [asdict(w) for w in recovered], "regions": boxes}, temporary)
     Path(temporary.name).replace(cache)
-    return Recovery(recovered, boxes)
+    return Recovery(recovered, boxes, garbled=_garbled(words, boxes))
 
 
-def keep_digital(text: str, box: BBox, regions: list[BBox]) -> bool:
+def _inside(box: BBox, regions: list[BBox]) -> bool:
     centre = pymupdf.Point((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
-    if not any(pymupdf.Rect(r).contains(centre) for r in regions):
+    return any(pymupdf.Rect(r).contains(centre) for r in regions)
+
+
+def _garbled(words: list[tuple], regions: list[BBox]) -> list[BBox]:
+    """OCR regions whose own vector text decodes badly: there, a font with a broken encoding can
+    also yield plain-ASCII nonsense, so only measurement-shaped vector text is trusted."""
+    garbled = []
+    for region in regions:
+        text = " ".join(w[4] for w in words if _inside(tuple(w[:4]), [region]))
+        if _bad_characters(text) / max(1, len(text)) > BAD_TEXT_RATIO:
+            garbled.append(region)
+    return garbled
+
+
+def keep_digital(text: str, box: BBox, regions: list[BBox], garbled: list[BBox]) -> bool:
+    """Whether a vector word survives next to the OCR words of a recovered region.
+
+    Vector text that decodes cleanly is exact, so it is kept wherever its font reads well
+    (a raster table with a text overlay, a sparse page). In a region of garbled text only
+    readable measurements are kept: they remain more precise than OCR, including rotated ones."""
+    if not _inside(box, regions):
         return True
-    # Readable vector dimensions remain more precise than OCR, including rotated ones.
-    return not _bad_characters(text) and (
-        bool(MEASUREMENT.fullmatch(text.upper())) or text.upper() in DIMENSION_WORDS
-    )
+    if _bad_characters(text):
+        return False
+    if not _inside(box, garbled):
+        return True
+    return bool(MEASUREMENT.fullmatch(text.upper())) or text.upper() in DIMENSION_WORDS
