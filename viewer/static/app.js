@@ -169,7 +169,10 @@ function evidenceBlock(title, value) {
 function showEvidence(path, value) {
   const box = $("evidence");
   state.evidencePath = path;
-  const checks = (value.checks || []).map((c) => `<span class="chip">${escapeHtml(checkWords(c))}</span>`).join("");
+  const checks = (value.checks || [])
+    .filter((c) => !c.startsWith("sources agree:"))
+    .map((c) => `<span class="chip">${escapeHtml(checkWords(c))}</span>`)
+    .join("");
   box.innerHTML = `<button class="close" onclick="this.parentElement.classList.add('hidden')">✕</button>
     <b title="${escapeHtml(path)}">${escapeHtml(valueName(path))}</b> ${confChip(value)} ${originChip(value)}
     <div>${checks}</div>${otherReadingNote(path)}${evidenceBlock("Value", value)}${valueAt(path) ? whyBox(path) + noteBox(path) : ""}`;
@@ -591,7 +594,7 @@ function renderData() {
 
 // A note or a flag on "the whole part" only makes sense when the section is one part: with all the
 // nozzles together there is no single path to write it to.
-const keySectionNote = (key) => (sectionHasOneObject(key) ? `<div class="card part-note">${noteBox(key, "whole part")}</div>` : "");
+const keySectionNote = (key) => (sectionHasOneObject(key) ? `<div class="card part-note">${noteBox(key)}</div>` : "");
 
 // ---------- review by object ----------
 // The object a value belongs to, named like partKey() names a 3D part, so both sides line up.
@@ -754,7 +757,7 @@ function reviewCard(path) {
   const body = isGuess(v) ? guessCard(path, v, off) : readCard(path, v, off);
   const asked = (v?.checks ?? []).find((c) => c.startsWith("changed since reviewed"));
   const again = asked ? `<div class="warn-note">↻ ${escapeHtml(cap(asked))}: check it again.</div>` : "";
-  return `<div class="card${busy ? " saving" : ""}${isGuess(v) ? " guess" : ""}${isFlagged(path) ? " flagged" : ""}" data-path="${escapeHtml(path)}">${again}${body}${note}${v ? whyBox(path) + noteBox(path, "value", true) : ""}</div>`;
+  return `<div class="card${busy ? " saving" : ""}${isGuess(v) ? " guess" : ""}${isFlagged(path) ? " flagged" : ""}" data-path="${escapeHtml(path)}">${again}${body}${note}${v ? whyBox(path) + noteBox(path, true) : ""}</div>`;
 }
 
 // Decisions go to the server one at a time: each one rewrites review.json and the outputs, so two
@@ -806,7 +809,7 @@ const reviewer = () => $("reviewer").value.trim();
 const isFlagged = (path) => state.decisions[path]?.action === "flag";
 // "Something is wrong here" without knowing the right value, or a note for whoever comes next. On a
 // value or on a whole part (`path` is then the object key, e.g. "nozzles.B1").
-function noteBox(path, what = "value", quiet = false) {
+function noteBox(path, quiet = false) {
   const d = state.decisions[path] ?? {};
   const flagged = d.action === "flag";
   const who = d.by ? ` by ${escapeHtml(d.by)}` : "";
@@ -824,7 +827,7 @@ function noteBox(path, what = "value", quiet = false) {
   const busy = !quiet && state.saving.has(path) ? `<div class="saving-note">Saving…</div>` : "";
   const error = !quiet && state.reviewErrors.has(path) ? `<div class="error-note">Not saved: ${escapeHtml(state.reviewErrors.get(path))}</div>` : "";
   return `<div class="note-box" data-note-path="${escapeHtml(path)}">${decision}${line}
-    <details><summary>${flagged ? "Change the note or remove the mark" : `Is this ${what} wrong, or not sure? Mark it or leave a note`}</summary>
+    <details><summary>${flagged ? "Change the note or remove the mark" : "Wrong, or not sure? Mark it or leave a note"}</summary>
       <div class="actions"><input type="text" class="note-input" placeholder="e.g. check with the vendor" value="${escapeHtml(d.note ?? "")}">
         ${flagged ? `<button class="secondary" data-note-act="unflag">Remove the mark</button>` : `<button class="secondary flag" data-note-act="flag">Mark as wrong</button>`}
         <button class="secondary" data-note-act="note">Save note</button></div>
@@ -2129,7 +2132,7 @@ function renderSelection() {
       <button class="show-drawing">Show on drawing</button>
       <button class="show-review secondary">Review</button>
     </div>
-    ${state.eq && !ghosts.children.some((g) => g.userData === state.selected) ? noteBox(partKey(state.selected), "whole part") : ""}`;
+    ${state.eq && !ghosts.children.some((g) => g.userData === state.selected) ? noteBox(partKey(state.selected)) : ""}`;
   wireNotes(panel);
   panel.classList.remove("hidden");
   const showOnDrawing = () => openDrawing(state.selected.name, state.selected.paths);

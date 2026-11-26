@@ -424,7 +424,10 @@ tr.row.highlight td:first-child { box-shadow: inset 3px 0 var(--accent); }
 }
 
 /* ---------- 3D view and floating panels ---------- */
-#view { flex: 1; position: relative; min-width: 0; }
+/* --aside: the chat drawer's width, 0 when it is closed. --dock-bottom: the top of the
+   buttons row, so a panel in the slot below sits above them instead of on them. */
+#view { flex: 1; position: relative; min-width: 0; --aside: 0px; --dock-bottom: 64px; }
+#view:has(.chat-panel:not(.hidden)) { --aside: min(380px, 46%); }
 #scene { width: 100%; height: 100%; display: block; }
 .overlay {
   position: absolute;
@@ -434,17 +437,45 @@ tr.row.highlight td:first-child { box-shadow: inset 3px 0 var(--accent); }
   padding: 10px 12px;
   box-shadow: var(--shadow-overlay);
 }
-#selection { left: 12px; top: 12px; max-width: 380px; max-height: 45%; overflow: auto; }
+/* The part panel is centred on the bottom of the 3D, above the buttons: the model keeps its
+   middle free and the panel never runs into the chat. The evidence of one value takes the same
+   slot (a drill-down, not a second window), and the note on a boxed package goes top-left. */
+#selection {
+  left: calc((100% - var(--aside, 0px)) / 2);
+  bottom: var(--dock-bottom);
+  top: auto;
+  transform: translateX(-50%);
+  width: max-content;
+  min-width: min(360px, 100%);
+  max-width: min(560px, calc(100% - var(--aside, 0px) - 24px));
+  max-height: 44%;
+  overflow: auto;
+  padding: 14px 18px 12px;
+  text-align: center;
+}
 /* Under the label of the part: the two things worth doing next, in a row. */
-.selection-actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
-.selection-actions button { flex: 1; min-width: 0; padding: 4px 10px; font-size: var(--fs-sm); }
-#selection > b { font-family: var(--font-display); font-size: var(--fs-lg); font-weight: var(--fw-regular); color: var(--text-strong); }
-#selection table { margin-top: 6px; }
-#evidence { right: 12px; bottom: 12px; max-width: 520px; max-height: 60%; overflow: auto; }
+.selection-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; justify-content: center; }
+.selection-actions button { flex: 0 1 150px; min-width: 0; padding: 5px 14px; font-size: var(--fs-sm); }
+#selection > b { display: block; padding-right: 24px; text-align: center; font-family: var(--font-display); font-size: var(--fs-lg); font-weight: var(--fw-regular); color: var(--text-strong); }
+#selection table { margin-top: 10px; }
+#selection td, #selection th { padding: 6px 10px; }
+#selection td:first-child, #selection th:first-child { text-align: left; }
+#selection td:last-child, #selection th:last-child { text-align: right; }
+#evidence {
+  left: calc((100% - var(--aside, 0px)) / 2);
+  bottom: var(--dock-bottom);
+  top: auto;
+  transform: translateX(-50%);
+  max-width: min(600px, calc(100% - var(--aside, 0px) - 24px));
+  max-height: 56%;
+  overflow: auto;
+}
+/* One panel at a time in that slot: the evidence of the row sits over the values of the part. */
+#view:has(#evidence:not(.hidden)) #selection { display: none; }
 #evidence img { max-width: 100%; display: block; margin-top: 6px; background: #fff; border-radius: var(--radius-xs); border: 1px solid var(--border); }
 .evidence-pair { display: flex; gap: 8px; }
 .evidence-pair > div { flex: 1; min-width: 0; }
-#legend { right: 12px; top: 12px; max-width: 300px; font-size: var(--fs-base); }
+#legend { right: calc(12px + var(--aside, 0px)); top: 12px; max-width: 300px; font-size: var(--fs-base); }
 #legend > b { font-family: var(--font-display); font-weight: var(--fw-regular); color: var(--text-strong); }
 .swatch { display: inline-block; width: 12px; height: 12px; border-radius: var(--radius-xs); margin-right: 6px; vertical-align: -1px; }
 #legend .ghost { opacity: 0.45; outline: 1px dashed var(--muted); }
@@ -640,7 +671,7 @@ button.secondary.flag { color: var(--bad); border-color: var(--bad); }
 .part-label.flagged.selected { background: var(--bad); color: #fff; }
 .part-label.guide { background: transparent; border: none; color: var(--accent); font-size: var(--fs-sm); }
 #loading { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 8px 16px; border-radius: var(--radius-pill); background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-overlay); color: var(--muted); }
-#kindNote { left: 12px; bottom: 12px; max-width: 420px; font-size: var(--fs-sm); color: var(--warn); }
+#kindNote { left: 12px; top: 12px; max-width: min(420px, 44%); font-size: var(--fs-sm); color: var(--warn); }
 .mark.below span { bottom: auto; top: 100%; margin: 2px 0 0; }
 /* Delta: one group per object, like Review */
 .delta-obj summary .swatch { margin-right: 6px; }
@@ -687,7 +718,6 @@ details.why > summary { cursor: pointer; color: var(--accent); font-family: var(
 /* The names on the 3D stay under the panels, and with the chat docked the part panel and the
    legend each keep to their half of the view. */
 #labels { z-index: 0; }
-#selection { max-width: min(380px, 52%); }
 #legend { max-width: min(300px, 42%); }
 .decided-note { color: var(--ok); margin-bottom: 4px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .decided-note .undo { padding: 0 8px; min-height: 20px; font-size: var(--fs-xs); }
@@ -716,6 +746,7 @@ pre.command { margin: 6px 0; padding: 8px 10px; background: var(--surface-2); bo
 
 /* ---------- Steps of the review, search and filters, card explanations, view tools ---------- */
 nav { flex-wrap: wrap; align-items: stretch; }
+#panel nav:not(.more-tabs) { justify-content: center; }
 nav .steps { display: flex; gap: 2px; }
 /* Delta and Record were two grey words in the corner: now a row of two buttons with their count. */
 nav.more-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 6px var(--space-2); background: var(--surface-2); border-bottom: 1px solid var(--border); }
@@ -746,10 +777,15 @@ nav button.done .step-n::after { content: "✓"; font-size: var(--fs-xs); }
 .queue-why { font-size: var(--fs-xs); color: var(--warn); margin: 2px 0 6px; }
 .implies { font-size: var(--fs-xs); color: var(--muted); margin-top: 6px; }
 #viewTools { position: absolute; left: 12px; bottom: 12px; display: flex; align-items: center; gap: 6px; }
+/* The chat button and the scale share the right corner: the button first in importance, the
+   scale to its left, and the scale steps aside while the chat is open. */
+#viewDock { position: absolute; right: 12px; bottom: 12px; z-index: 6; display: flex; align-items: center; gap: 10px; }
+/* With the drawer open the dock steps to its left edge, so the button still closes it. */
+#view:has(.chat-panel:not(.hidden)) #viewDock { right: calc(12px + var(--aside, 0px)); }
+#view:has(.chat-panel:not(.hidden)) #scaleBar { display: none; }
 #viewTools button { padding: 4px 12px; min-height: 32px; font-size: var(--fs-sm); }
-#scaleBar { display: inline-flex; align-items: center; gap: 6px; margin-left: 10px; font-size: var(--fs-xs); color: var(--text); }
+#scaleBar { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-xs); color: var(--text); }
 #scaleBar i { display: block; height: 6px; border: 1px solid var(--text); border-top: none; }
-#kindNote { bottom: 44px; }
 header #tag { max-width: 200px; }
 /* Language: two labels and a thumb that slides. Theme: one button, two states. */
 .seg { position: relative; display: inline-flex; align-items: center; padding: 2px; border: 1px solid var(--border-strong); border-radius: var(--radius-pill); background: var(--surface); }

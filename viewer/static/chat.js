@@ -11,7 +11,8 @@ const chat = { session: null, busy: false };
 // The chat lives in the 3D view: an icon in the corner opens a drawer over the model, so asking the
 // assistant never takes width away from the 3D.
 const view = document.getElementById("view");
-view.insertAdjacentHTML(
+// The button sits in the bottom-right dock, next to the scale, so the two never overlap.
+document.getElementById("viewDock").insertAdjacentHTML(
   "beforeend",
   `<button id="chatOpen" class="chat-fab" aria-expanded="false" aria-controls="chatPanel" title="Chat: say what is wrong with the model and see a preview before anything is saved">
     <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5h16v10.5H9.5L4 20V5.5z"/><path d="M8 10h8"/></svg>

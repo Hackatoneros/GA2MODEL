@@ -1,10 +1,7 @@
 /* Engineer chat (chat.js). Uses the viewer's theme variables from style.css.
-   It lives inside the 3D view: an icon in the corner, a drawer over the model. */
+   It lives inside the 3D view: an icon in the bottom-right dock opens a drawer over the model. */
 .chat-fab {
-  position: absolute;
-  right: 12px;
-  bottom: 12px;
-  z-index: 6;
+  flex: 0 0 auto;
   width: 46px;
   height: 46px;
   padding: 0;
