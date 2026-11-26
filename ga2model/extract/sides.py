@@ -7,6 +7,8 @@ support dimension (base to bottom T.L.) gives the view's scale and where the T.L
 legs or skirt standing on that base give the axis.
 
 - A nozzle with a written elevation and no plan angle gets the side its flange is drawn on.
+- A mark the plan writes at two angles, one on a side and one on the axis line (a typo in a
+  stack), takes the axis one when the elevation view draws it on the axis.
 - A nozzle with a plan angle of 90 or 270 deg and no written elevation gets the height of a
   flange drawn on that side that no labelled nozzle explains. When several such nozzles share
   a side, which is which is not on the drawing: the lower mark is placed higher, as the
@@ -24,11 +26,14 @@ from ga2model.ingest import Page, Segment
 from ga2model.schema import Source
 
 SIDES = {90.0: 1, 270.0: -1}  # plan angle -> side of the axis on paper (looking North)
+ON_AXIS = (0.0, 180.0)  # plan angles drawn on the vessel axis in that view
 FACE_TOL_PT = 2.0  # a flange face stands this close to axis +- projection
 FLANGE_PT = (10.0, 80.0)  # and is this long on paper
 SAME_HEIGHT_MM = 50.0  # a labelled nozzle this close in elevation explains a drawn flange
 SIDE_BONUS = -0.3  # read from the drawing, not written on it
 GUESS_BONUS = -0.45  # which unlabelled nozzle a drawn flange is: by mark order
+# A mark written at two angles: the view that shows which one outweighs either stack label.
+SETTLE_BONUS = 0.05
 
 
 @dataclass
@@ -61,6 +66,18 @@ def _faces(page: Page, x: float) -> list[Segment]:
         for s in page.segments
         if s.vertical and abs(s.x0 - x) <= FACE_TOL_PT and FLANGE_PT[0] <= s.length <= FLANGE_PT[1]
     ]
+
+
+def _on_axis(page: Page, view: _View, y: float) -> Segment | None:
+    """A flange face drawn level and centred on the vessel axis at height `y`: a nozzle
+    standing on the axis line of the view, as a head nozzle at 0 or 180 deg is."""
+    for s in page.segments:
+        if not s.horizontal or abs(s.y0 - y) > FACE_TOL_PT:
+            continue
+        centred = abs((s.x0 + s.x1) / 2 - view.axis) <= FACE_TOL_PT
+        if centred and FLANGE_PT[0] <= s.length <= FLANGE_PT[1]:
+            return s
+    return None
 
 
 def _drawn_at(faces: list[Segment], y: float) -> bool:
@@ -167,4 +184,21 @@ def side_candidates(page: Page, schedule: list[Candidate], positions: list[Candi
         )
         found.append(Candidate(f"nozzles.{mark}.orientation", angle, "deg", source, "dimension",
                                SIDE_BONUS))  # fmt: skip
+    for mark, elevation in written.items():
+        # Written at two angles (a typo in a stack): the elevation view shows which one.
+        options = angles.get(mark, set())
+        axial = options & set(ON_AXIS)
+        if len(axial) != 1 or not options & set(SIDES):
+            continue
+        face = _on_axis(page, view, view.y(elevation))
+        if face is None:
+            continue
+        angle = axial.pop()
+        text = f"drawn on the vessel axis in the elevation view: {angle:g}°, not on a side"
+        source = _source(page, face, mark, text)
+        found.append(
+            Candidate(
+                f"nozzles.{mark}.orientation", angle, "deg", source, "dimension", SETTLE_BONUS
+            )
+        )
     return found
