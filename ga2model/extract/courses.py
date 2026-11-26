@@ -5,13 +5,17 @@ Two ways documents state them:
   `4550x26`), one label per course stacked in the order the courses are; labels next to the
   word `SKIRT` are skirt courses, each with the grade written beside it (`SA-283-C`);
 - a tank data sheet lists them by number (`1. 2500W x 14 Thk mm`, course 1 at the bottom) and
-  gives their material by range (`Shell, Course _3__ to __4_ EN S275 J0 / 10`).
+  gives their material by range (`Shell, Course _3__ to __4_ EN S275 J0 / 10`);
+- a GA's bill of materials lists every rolled ring with its plate size, shell and skirt alike
+  (`ESP. 18 x 3223 x 13094` thickness x length x developed width, `26 THK x CRIC. 14847 x 3000
+  LG.`). Which rings are shell and which skirt follows from the tangent length: see `bom_courses`.
 """
 
 from __future__ import annotations
 
 import math
 import re
+from dataclasses import dataclass
 
 from ga2model.extract.candidates import Candidate
 from ga2model.extract.layout import rows, text_of
@@ -27,6 +31,19 @@ LISTED_COURSE = re.compile(
 COURSE_MATERIAL = re.compile(
     r"SHELL,?\s*COURSE\s*_*\s*(\d{1,2})\s*_*\s*TO\s*_*\s*(\d{1,2})\s*_*\s*(.+?)\s*/\s*\d"
 )
+# Bill of materials rows of rolled rings (thickness, length, developed width), two layouts.
+BOM_RING = re.compile(
+    r"\b(?P<lang>ESP|THK)\.?\s*(?P<thk>\d{1,3}(?:[.,]\d+)?)\s*X\s*(?P<len>\d{3,5})\s*X\s*"
+    r"(?P<width>\d{4,6})\b"
+)
+BOM_RING_CIRC = re.compile(
+    r"(?P<thk>\d{1,3}(?:[.,]\d+)?)\s*THK\.?\s*X\s*C(?:RI|IR)C\.?\s*(?P<width>\d{4,6})\s*X\s*"
+    r"(?P<len>\d{3,5})\s*LG"
+)
+SAME_RING_ROWS = 2.5  # text heights: a bilingual row (ESP. then THK.) is one ring
+RING_DIAMETER_TOL = 0.05  # rings of one vessel: inside diameters within this share
+STRAIGHT_FLANGE_SHARE = 0.02  # shell rings may stop short of TL-TL by the heads' straight flanges
+SKIRT_SHORT_SHARE = 0.1  # skirt rings may stop short of the support height (joined to the head)
 MIN_COURSES = 2  # one label alone is not a stack of courses
 MIN_LENGTH_TO_THICKNESS = 20
 COLUMN_TOL = 1.5  # text heights: labels of one stack are aligned this close across it
@@ -153,3 +170,105 @@ def _listed_courses(page: Page) -> list[Candidate]:
 
 def course_candidates(page: Page) -> list[Candidate]:
     return _sketch_courses(page) + _listed_courses(page)
+
+
+@dataclass(frozen=True)
+class Ring:
+    """One rolled ring of a bill of materials, in the order the list gives it."""
+
+    thickness: float
+    length: float
+    inner_diameter: float
+    material: str | None
+    source: Source
+
+
+def bom_rings(page: Page) -> list[Ring]:
+    """Rings listed in a bill of materials, top row first. A bilingual list writes each ring
+    twice (`ESP. 18 x 3223 x 13094` over `THK. 18 x 3223 x 13094`): the English line right
+    under its Spanish twin is the same ring."""
+    found: list[tuple[Ring, str, float, float]] = []
+    for row in rows(page.tokens):
+        text = normalize(text_of(row))
+        for pattern in (BOM_RING, BOM_RING_CIRC):
+            for match, tokens in _spans(row, pattern):
+                thickness, length = to_float(match["thk"]), to_float(match["len"])
+                width = to_float(match["width"])
+                if not (thickness and length and width):
+                    continue
+                inner = width / math.pi - thickness
+                if inner <= 0:
+                    continue
+                lang = match.groupdict().get("lang") or ""
+                rest = text[match.end() :] if lang else text[: match.start()]
+                grade = material_grade(rest)
+                ring = Ring(thickness, length, inner, grade, _source(page, tokens, "shell"))
+                height = max(t.text_height for t in tokens)
+                twin = found and found[-1]
+                if (
+                    twin
+                    and lang == "THK"
+                    and twin[1] == "ESP"
+                    and (twin[0].thickness, twin[0].length) == (thickness, length)
+                    and abs(tokens[0].cx - twin[2]) < SAME_RING_ROWS * height
+                    and 0 < tokens[0].cy - twin[3] < SAME_RING_ROWS * height
+                ):
+                    continue
+                found.append((ring, lang, tokens[0].cx, tokens[0].cy))
+    return [ring for ring, *_ in found]
+
+
+def _fits(rings: list[Ring], total: float, short: float) -> bool:
+    length = sum(r.length for r in rings)
+    return total - short * total <= length <= total + 1.0
+
+
+def _course_readings(group: str, rings: list[Ring]) -> list[Candidate]:
+    """Courses of `group`, `rings` given bottom first."""
+    component = "skirt" if group == "support" else "shell"
+    found = []
+    for number, ring in enumerate(rings, start=1):
+        base = f"{group}.courses.{number}"
+        source = ring.source.model_copy(update={"component": component})
+        found += [
+            Candidate(f"{base}.length", ring.length, "mm", source, "table"),
+            Candidate(f"{base}.thickness", ring.thickness, "mm", source, "table"),
+        ]
+        if ring.material:
+            found.append(Candidate(f"{base}.material", ring.material, None, source, "table"))
+    return found
+
+
+def bom_courses(
+    rings: list[Ring], tangent_length: float | None, support_height: float | None, top_first: bool
+) -> list[Candidate]:
+    """Shell and skirt courses from the rings of a bill of materials.
+
+    The shell is the run of rings that adds up to TL-TL (short of it by at most the heads'
+    straight flanges), at the start or at the end of the list; the rings on its other side,
+    when they fit under the shell, are the skirt. A list starting with the shell runs from the
+    top down (the skirt is below); one ending with it runs from the bottom up. With no skirt
+    rings to tell, `top_first` says which way the list runs (vertical vessels list from the
+    top; a horizontal one from its first tangent line, which is the schema's bottom)."""
+    if not rings or not tangent_length:
+        return []
+    widths = sorted(r.inner_diameter for r in rings)
+    middle = widths[len(widths) // 2]
+    rings = [r for r in rings if abs(r.inner_diameter - middle) <= RING_DIAMETER_TOL * middle]
+    for k in range(len(rings), 0, -1):
+        head, tail = rings[:k], rings[k:]
+        if _fits(head, tangent_length, STRAIGHT_FLANGE_SHARE):
+            shell, skirt, down = head, tail, bool(tail) or top_first
+            break
+        tail, head = rings[-k:], rings[:-k]
+        if _fits(tail, tangent_length, STRAIGHT_FLANGE_SHARE):
+            shell, skirt, down = tail, head, not head and top_first
+            break
+    else:
+        return []
+    if down:  # listed from the top: the schema counts courses from the bottom
+        shell, skirt = shell[::-1], skirt[::-1]
+    found = _course_readings("shell", shell)
+    if skirt and support_height and _fits(skirt, support_height, SKIRT_SHORT_SHARE):
+        found += _course_readings("support", skirt)
+    return found

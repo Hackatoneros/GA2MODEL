@@ -70,6 +70,12 @@ MIN_SIDE_GAP_PT = 100.0  # label columns this far apart sit on the two sides of 
 EAST_DEG, WEST_DEG = 90.0, 270.0
 MIN_SIDE_LABELS = 2
 DEFAULT_CONFIDENCE = 0.2
+# A plate thicker than this share of the shell diameter (or this many mm) is a misreading.
+THICKNESS_PATHS = ("shell.thickness", "heads.top.thickness", "heads.bottom.thickness")
+MAX_THICKNESS_SHARE = 0.1
+MAX_THICKNESS_MM = 300.0
+COURSES_SHORT_OF_TL = 0.02  # shell courses stop short of the TLs by the heads' straight flanges
+SKIRT_SHORT_OF_HEIGHT = 0.1  # a skirt meets its head below the tangent line
 # Guessed orientations are turned apart so no two nozzles are drawn inside each other.
 SPREAD_STEP_DEG = 10.0
 SPREAD_STEPS = 9  # up to 90 deg either way from the guess
@@ -431,8 +437,24 @@ def _keep_cover_flange(eq: Equipment) -> None:
         head.flange_diameter = Value()
 
 
+def _course_thickness(eq: Equipment) -> Value | None:
+    """The thickness most of the shell is built with, when its courses are read."""
+    lengths: dict[float, float] = defaultdict(float)
+    inputs = []
+    for course in eq.shell.courses:
+        if course.thickness.number is not None and course.length.number is not None:
+            lengths[course.thickness.number] += course.length.number
+            inputs.append(course.thickness)
+    if not lengths:
+        return None
+    thickness = max(lengths, key=lambda t: lengths[t])
+    return _derived(thickness, "mm", inputs, "shell courses: thickness of most of the length")
+
+
 def _derive(eq: Equipment) -> None:
     _derive_type(eq)
+    if (from_courses := _course_thickness(eq)) is not None:
+        _fill(eq, "shell.thickness", from_courses)
     _fill(eq, "shell.thickness", _default(DEFAULT_SHELL_THICKNESS_MM, "mm", "not found"))
     _fill(eq, "shell.inner_diameter", _default(PLACEHOLDER_INNER_DIAMETER_MM, "mm", "placeholder"))
     _fill(eq, "shell.tangent_length", _default(PLACEHOLDER_TANGENT_LENGTH_MM, "mm", "placeholder"))
@@ -768,18 +790,19 @@ def _check(eq: Equipment, value: Value, path: str, ok: bool, name: str, message:
 
 def _check_courses(eq: Equipment) -> None:
     """Courses stack along their whole part: their lengths add up to the TL-TL (shell) or to
-    the support height (skirt). If not, a course was missed or misread: every course length
-    loses confidence and one warning says by how much."""
-    for group, total, name in (
-        ("shell", eq.shell.tangent_length, "TL-TL"),
-        ("support", eq.support.height, "skirt height"),
+    the support height (skirt), less the heads' straight flanges (shell) or the joint of the
+    skirt on its head below the tangent line. If not, a course was missed or misread: every
+    course length loses confidence and one warning says by how much."""
+    for group, total, name, short in (
+        ("shell", eq.shell.tangent_length, "TL-TL", COURSES_SHORT_OF_TL),
+        ("support", eq.support.height, "skirt height", SKIRT_SHORT_OF_HEIGHT),
     ):
         lengths = [course.length for course in getattr(eq, group).courses]
         if not lengths or total.number is None or any(v.number is None for v in lengths):
             continue
         summed = sum(v.number for v in lengths)
         check = f"courses add up to the {name}"
-        ok = _agree(summed, total.number)
+        ok = _agree(summed, total.number) or (total.number * (1 - short) <= summed <= total.number)
         for value in lengths:
             was_failed = f"fail: {check}" in value.checks
             value.checks = [c for c in value.checks if not c.endswith(check)]
@@ -959,6 +982,32 @@ def _assemble_mechanical(eq: Equipment, by_path: dict[str, list[Candidate]], tag
     return eq
 
 
+def _one_course_set(by_path: dict[str, list[Candidate]]) -> None:
+    """Courses come as a set: two documents dividing the shell differently (a data sheet's
+    early sketch, the GA's bill of materials) cannot be merged course by course. Keep the
+    preferred document's set (the GA) and drop the other's."""
+    for group in ("shell", "support"):
+        paths = [p for p in by_path if p.startswith(f"{group}.courses.")]
+        docs = {c.doc_kind for p in paths for c in by_path[p]}
+        if len(docs) < 2:
+            continue
+        keep = DEFAULT_DOC if DEFAULT_DOC in docs else sorted(docs)[0]
+        for path in paths:
+            by_path[path] = [c for c in by_path[path] if c.doc_kind == keep]
+            if not by_path[path]:
+                del by_path[path]
+
+
+def _plausible(eq: Equipment, path: str, cand: Candidate) -> bool:
+    """Readings no vessel can have: a shell plate thicker than a tenth of its diameter is a
+    length or a course size read as a thickness (`3000 x 26 THK` read as 3000)."""
+    if path not in THICKNESS_PATHS or not isinstance(cand.value, int | float):
+        return True
+    diameter = eq.shell.inner_diameter.number
+    limit = MAX_THICKNESS_SHARE * diameter if diameter else MAX_THICKNESS_MM
+    return 0 < cand.value <= min(limit, MAX_THICKNESS_MM)
+
+
 def assemble(
     tag: str, revision: str, candidates: list[Candidate], documents: list[DocumentRef]
 ) -> Equipment:
@@ -981,8 +1030,12 @@ def assemble(
     types = by_path.get("equipment_type")
     if types and resolve("equipment_type", types)[0].value in MECHANICAL_TYPES:
         by_path = {p: c for p, c in by_path.items() if not p.startswith(VESSEL_ONLY_PATHS)}
+    _one_course_set(by_path)
     for path in sorted(p for p in by_path if not p.startswith("nozzles.")):
-        value, finding = resolve(path, by_path[path])
+        cands = [c for c in by_path[path] if _plausible(eq, path, c)]
+        if not cands:
+            continue
+        value, finding = resolve(path, cands)
         set_value(eq, path, value)
         if finding:
             eq.findings.append(finding)

@@ -9,7 +9,7 @@ from ga2model.config import TAG_TYPE_CODES
 from ga2model.extract.bubbles import nozzle_bubbles
 from ga2model.extract.candidates import Candidate
 from ga2model.extract.context import DrawingContext
-from ga2model.extract.courses import course_candidates
+from ga2model.extract.courses import bom_courses, bom_rings, course_candidates
 from ga2model.extract.covers import cover_candidates
 from ga2model.extract.dims import dimension_candidates, leg_layout_candidates
 from ga2model.extract.frames import frame_candidates
@@ -23,7 +23,7 @@ from ga2model.extract.units import normalize
 from ga2model.extract.vesor import read_plan_views
 from ga2model.extract.vocab import EQUIPMENT_TYPES, HEAD_KINDS, SUPPORT_KINDS, keyword_match
 from ga2model.ingest import Page, Token
-from ga2model.schema import Source
+from ga2model.schema import HORIZONTAL_VESSEL, Source
 
 KEYWORD_FIELDS = (
     ("equipment_type", EQUIPMENT_TYPES),
@@ -185,5 +185,21 @@ def read_page(page: Page) -> list[Candidate]:
     )
 
 
+def _best(found: list[Candidate], path: str) -> float | str | None:
+    readings = [c for c in found if c.path == path]
+    return max(readings, key=lambda c: c.score).value if readings else None
+
+
 def read_pages(pages: list[Page]) -> list[Candidate]:
-    return [c for page in pages for c in read_page(page)]
+    found = [c for page in pages for c in read_page(page)]
+    rings = [ring for page in pages if page.has_text for ring in bom_rings(page)]
+    if rings:
+        length, height = _best(found, "shell.tangent_length"), _best(found, "support.height")
+        top_first = _best(found, "equipment_type") != HORIZONTAL_VESSEL
+        found += bom_courses(
+            rings,
+            length if isinstance(length, float) else None,
+            height if isinstance(height, float) else None,
+            top_first,
+        )
+    return found
