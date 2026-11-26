@@ -73,6 +73,14 @@ SMALL_DN = 50.0  # connections this size or smaller (instrument, seal, drain) ar
 SMALL_STANDOUT_MM = 150.0  # and stand this far off the surface they leave
 VENT_CLEAR = 0.3  # of the half casing: vents stop this far short of the discharge in its middle
 DEFAULT_DATUM_SHARE = 0.5  # datum X when the drawing gives coordinates but not their datum
+READ_SLACK = 0.05  # of the base length: a read train may reach this far past its ends
+TRAIN_PATHS = {  # what each part of a read train stands on
+    "Driver": ("package.dbse", "package.driver_length"),
+    "Coupling": ("package.dbse",),
+    "Pump": ("package.machine_axis", "package.machine_length"),
+    "Compressor": ("package.machine_axis", "package.machine_length"),
+}
+READ_NOTE = "lengths along the shaft read from the drawing; diameters typical, not read"
 
 TEMPLATE_NOTE = "proportions typical of the machine, not read from the drawing"
 UNPLACED = "position not read from the drawing: placed by service on the template"
@@ -223,6 +231,31 @@ def _train_spans(lay: Layout) -> dict[str, tuple[float, float]]:
             continue
         spans[name] = (at, at + sizes[name])
         at += sizes[name]
+    return spans
+
+
+def _read_spans(eq: Equipment, lay: Layout) -> dict[str, tuple[float, float]] | None:
+    """The train laid out from the dimensions a pump GA gives along the shaft, when all four are
+    read: the casing centred on the machine's centreline, its bearing housing back to its shaft
+    end, the coupling over the distance between shaft ends, then the driver. A machine with a
+    gearbox, or a reading that would put the train off the base, keeps the typical shares."""
+    package = eq.package
+    read = [package.machine_axis, package.machine_length, package.dbse, package.driver_length]
+    if lay.shares["gear"] or any(v.number is None for v in read):
+        return None
+    axis, reach, gap, driver = (float(v.number) for v in read)
+    shaft_end = lay.length - axis - reach  # from the driver end, as the spans are measured
+    length = reach / (1 - CASING_SHARE / 2)  # the casing is centred on the machine's axis
+    spans = {
+        "driver": (shaft_end - gap - driver, shaft_end - gap),
+        "coupling": (shaft_end - gap, shaft_end),
+        "gear": (shaft_end, shaft_end),
+        "coupling2": (shaft_end, shaft_end),
+        "machine": (shaft_end, shaft_end + length),
+    }
+    low, high = -lay.driver_off - READ_SLACK * lay.length, (1 + READ_SLACK) * lay.length
+    if min(a for a, _ in spans.values()) < low or max(b for _, b in spans.values()) > high:
+        return None
     return spans
 
 
@@ -510,14 +543,22 @@ def build_mechanical_parts(eq: Equipment) -> list[Part]:
     parts = [Part("Base frame", "support", [base], base_paths)]
     if lay.driver_off:
         parts.append(_driver_foundation(lay))
-    spans = _train_spans(lay)
-    parts.append(_driver(lay, spans["driver"], eq.equipment_type.value == "pump"))
-    parts.append(_coupling(lay, spans["coupling"], "Coupling"))
+    read = _read_spans(eq, lay) if lay.machine_centre is None else None
+    spans = read or _train_spans(lay)
+    train = [
+        _driver(lay, spans["driver"], eq.equipment_type.value == "pump"),
+        _coupling(lay, spans["coupling"], "Coupling"),
+    ]
     if spans["gear"][1] > spans["gear"][0]:
-        parts.append(_gearbox(lay, spans["gear"]))
-        parts.append(_coupling(lay, spans["coupling2"], "Coupling 2"))
+        train.append(_gearbox(lay, spans["gear"]))
+        train.append(_coupling(lay, spans["coupling2"], "Coupling 2"))
     machine, anchors = _machine(eq, lay, spans["machine"])
-    parts.append(machine)
+    train.append(machine)
+    if read:
+        for part in train:
+            part.paths.extend(TRAIN_PATHS.get(part.name, ()))
+            part.notes = [READ_NOTE if n == TEMPLATE_NOTE else n for n in part.notes]
+    parts += train
     casing = sorted(lay.x(at) for at in spans["machine"])
     unplaced = [n for n in connections if not _placed(n)]
     template = _template_points(eq, lay, anchors, unplaced)
