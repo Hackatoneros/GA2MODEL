@@ -235,9 +235,13 @@ def _mark_list(text: str) -> list[str]:
 
 def marks_of(text: str) -> list[str]:
     """The nozzle marks a table cell names: one mark, a `L1-6` range, a `L1-3-5` series, a
-    `N4A/B` or `N4A,N4B` list, or none."""
+    `N4A/B` or `N4A,N4B` list, `M1-3; M5-6` ranges in a list, or none."""
+    text = text.strip(" ;")
     if NOZZLE_MARK.match(text):
         return [clean_mark(text)]
+    if ";" in text:
+        parts = [marks_of(part) for part in text.split(";")]
+        return [m for part in parts for m in part] if all(parts) else []
     if "," in text or "/" in text:
         return _mark_list(text)
     if series := MARK_SERIES.match(text):
