@@ -352,34 +352,43 @@ def _shell_nozzle(frame: Frame, nozzle: Nozzle) -> tuple[list[Solid], list[str]]
 
 
 def _side_outlet(
-    frame: Frame, nozzle: Nozzle, centre: Vec3, head_end: float
+    frame: Frame, nozzle: Nozzle, centre: Vec3, axis: Vec3, head_end: float
 ) -> tuple[list[Solid], list[str]] | None:
-    """A bottom head nozzle whose flange stands beyond the vessel outline at an elevation below
-    the head (`B2`, out through the skirt): down from the head, a long radius elbow, then
-    level to its projection. None when the readings do not describe one."""
+    """A head nozzle that turns out level (`outlet` side: a gooseneck over the top head, `B2`
+    out through the skirt): along the axis from the head to the level run at its elevation, a
+    long radius elbow (a square turn when none fits between the head and the run), then level
+    to its flange at the projection. None when the readings do not place one."""
     run, projection = nozzle.elevation.number, nozzle.projection.number
     if frame.horizontal or run is None or projection is None:
         return None
-    if projection <= frame.outer_radius:
-        return None
     flange, pipe, _, notes = nozzle_hardware(nozzle)
     outer = pipe.outside_diameter / 2
-    bend = LONG_RADIUS_ELBOW * standards.nps_of(nozzle.size_dn.number or DEFAULT_DN) * MM_PER_INCH
-    bend = min(bend, head_end - outer - run)  # it has to fit between the head and the run
+    inner = outer - pipe.wall
+    room = (run - head_end) * axis[2] - outer  # between the head and the level run
+    if room <= 0:
+        return None
+    nps = standards.nps_of(nozzle.size_dn.number or DEFAULT_DN)
+    bend = min(LONG_RADIUS_ELBOW * nps * MM_PER_INCH, room)
     if bend <= outer:
-        return None
+        bend = 0.0
     direction = frame.radial(nozzle.orientation.number or 0.0)
-    reach = projection - (nozzle.offset.number or 0.0) - bend
-    if reach <= _flange_stack(flange, DEFAULT_FLANGE_TYPE):
+    level_length = projection - (nozzle.offset.number or 0.0)
+    stack = _flange_stack(flange, DEFAULT_FLANGE_TYPE)
+    if level_length - bend <= stack:  # the elbow would take the whole run: a square turn
+        bend = 0.0
+    reach = level_length - bend
+    if reach <= stack:
         return None
-    down = _scaled(UP, -1.0)
-    elbow_start = (centre[0], centre[1], run + bend)
-    neck = Cylinder(centre, down, centre[2] - elbow_start[2], outer, outer - pipe.wall)
-    elbow = Bend(elbow_start, down, direction, bend, outer, outer - pipe.wall)
+    turn_at = (centre[0], centre[1], run - axis[2] * bend)
+    solids: list[Solid] = [Cylinder(centre, axis, abs(turn_at[2] - centre[2]), outer, inner)]
+    if bend:
+        solids.append(Bend(turn_at, axis, direction, bend, outer, inner))
     level = _add((centre[0], centre[1], run), direction, bend)
-    solids, more = flanged_nozzle(nozzle, level, direction, reach)
-    note = f"out through the support: down, a {bend:.0f} mm radius elbow, then level"
-    return [neck, elbow, *solids], [note, *notes, *more]
+    flanged, more = flanged_nozzle(nozzle, level, direction, reach)
+    way = "up" if axis[2] > 0 else "down"
+    turn = f"a {bend:.0f} mm radius elbow" if bend else "a square turn (no room for an elbow)"
+    note = f"turns out level: {way} from the head, {turn}, then level to its flange"
+    return [*solids, *flanged], [note, *notes, *more]
 
 
 def _head_nozzle(frame: Frame, eq: Equipment, nozzle: Nozzle) -> tuple[list[Solid], list[str]]:
@@ -390,29 +399,14 @@ def _head_nozzle(frame: Frame, eq: Equipment, nozzle: Nozzle) -> tuple[list[Soli
     tl, axis = _head_end(frame, top)
     offset = nozzle.offset.number or 0.0
     centre = _add(frame.point(tl), frame.radial(nozzle.orientation.number or 0.0), offset)
-    if not top and (side := _side_outlet(frame, nozzle, centre, tl - depth)):
-        return side
+    if nozzle.outlet.value == "side":
+        side = _side_outlet(frame, nozzle, centre, axis, tl + depth * axis[2])
+        if side:
+            return side
     face = nozzle.elevation.number
     if face is None:
         outward = 1.0 if top else -1.0
         face = tl + (depth + HEAD_NOZZLE_STANDOUT) * outward
-    direction = frame.radial(nozzle.orientation.number or 0.0)
-    projection = nozzle.projection.number
-    through_skirt = (
-        not top
-        and not frame.horizontal
-        and projection is not None
-        and projection > frame.outer_radius
-        and face < tl - depth
-    )
-    if through_skirt:
-        # Below its head and reaching past the shell: the pipe drops from the head and turns
-        # out through the skirt, its flange facing out at the standout.
-        _, pipe, _, _ = nozzle_hardware(nozzle)
-        radius = pipe.outside_diameter / 2
-        drop = Cylinder(centre, axis, tl - face, radius, radius - pipe.wall)
-        solids, notes = flanged_nozzle(nozzle, frame.point(face), direction, projection)
-        return [drop, *solids], notes
     return flanged_nozzle(nozzle, centre, axis, abs(face - tl))
 
 
@@ -428,7 +422,9 @@ def nozzle_paths(nozzle: Nozzle, placement: tuple[str, ...]) -> list[str]:
 def _nozzle(frame: Frame, eq: Equipment, nozzle: Nozzle) -> Part:
     if nozzle.location.value in ("top_head", "bottom_head"):
         solids, notes = _head_nozzle(frame, eq, nozzle)
-        placement = ("location", "elevation", "orientation", "offset")
+        placement = ("location", "elevation", "orientation", "offset", "outlet")
+        if nozzle.outlet.value == "side":
+            placement += ("projection",)
     else:
         solids, notes = _shell_nozzle(frame, nozzle)
         placement = ("location", "elevation", "orientation", "projection")
