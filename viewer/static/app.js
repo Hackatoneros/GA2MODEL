@@ -844,6 +844,10 @@ const model = new THREE.Group();
 scene.add(model);
 const ghosts = new THREE.Group();
 scene.add(ghosts);
+// While the chat shows a preview: the parts of the saved model that the preview moves or removes,
+// see-through, so the engineer sees before and after together. Not pickable.
+const before = new THREE.Group();
+scene.add(before);
 // Outline of the selected part, drawn on the rendered image: the same width in pixels from any angle,
 // the accent blue of the Review list, and fainter where another part hides it (a nozzle inside the skirt).
 const OUTLINE_STRENGTH = 6;
@@ -1147,11 +1151,28 @@ async function loadMeshes() {
   // The meshes are new objects after a decision: keep the same part selected.
   if (selectedKey) state.selected = model.children.find((m) => partKey(m.userData) === selectedKey)?.userData ?? null;
   await loadGhosts();
+  await loadBefore(preview, meshes);
   state.meshKeys = new Set(model.children.map((m) => partKey(m.userData)));
   renderReview(); // the "no 3D part" flags need the meshes
   renderEmpty(meshes.length > 0);
   recolour();
   if (!keepView && meshes.length) frame();
+}
+
+const BEFORE_OPACITY = 0.25;
+async function loadBefore(preview, previewMeshes) {
+  before.clear();
+  if (!preview) return;
+  const saved = await api(`/api/${state.tag}/${state.rev}/meshes`).catch(() => []);
+  if (state.preview !== preview) return;
+  const after = new Map(previewMeshes.map((m) => [partKey(m), { bbox: bboxOf(m.verts) }]));
+  for (const m of saved) {
+    const mesh = makeMesh(m, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+    const twin = after.get(partKey(m));
+    if (twin && !moved(mesh.userData, twin)) continue;
+    setLook(mesh, new THREE.Color(css("--faded")), BEFORE_OPACITY);
+    before.add(mesh);
+  }
 }
 
 async function loadGhosts() {
