@@ -25,7 +25,8 @@ from ga2model.extract.units import (
     parse_rating,
 )
 from ga2model.extract.vocab import MIN_HEADER_COLUMNS, column_for, marks_of
-from ga2model.ingest import Page, Token, union_bbox
+from ga2model.ingest import Page, Segment, Token, union_bbox
+from ga2model.ingest.pages import AXIS_TOL
 from ga2model.schema import Source
 
 OTHER = "other"  # a header column we do not read
@@ -36,6 +37,8 @@ TABLE_MARGIN = 2.0  # header spacings the table may extend beyond its outer name
 ROW_GAP_LIMIT = 4.0  # stop when the next mark row is further than this many row heights
 MIN_RULING_PT = 8.0  # shorter vertical lines are hatching or text, not column rulings
 SAME_RULING_PT = 2.0  # double-drawn rulings closer than this are one
+RULE_SEARCH_HEIGHTS = 2.5  # row rules of a mark cell lie within this many text heights of it
+MIN_TABLE_COLUMNS = 4  # a row rule spans at least this many mark-column widths
 SECTION_HEADING = re.compile(r"SKIRT (?:VENTS?|OPENINGS?)|ACCESSORIES|NOTES?")
 
 
@@ -80,6 +83,66 @@ def _table_span(anchor: list[Token]) -> tuple[float, float]:
     xs = sorted(t.cx for _, t in _known(anchor))
     spacing = (xs[-1] - xs[0]) / max(1, len(xs) - 1)
     return xs[0] - TABLE_MARGIN * spacing, xs[-1] + TABLE_MARGIN * spacing
+
+
+def _ruled_span(
+    page: Page, body: list[list[Token]], columns: list[Column], span: tuple[float, float]
+) -> tuple[float, float]:
+    """A ruled table ends at its own borders. Tables drawn side by side share header baselines,
+    so the span guessed from the header words can reach into the neighbours (a materials list on
+    the left, a loads table on the right) and push their words in front of the marks. The row
+    rules through the first data row's mark cell give the table's real width."""
+    for column in (c for c in columns if c.name == "mark"):
+        mark = next(
+            (
+                t
+                for row in body[:3]
+                for t in row
+                if column.x0 <= t.cx < column.x1 and _first_mark([t])
+            ),
+            None,
+        )
+        if mark is None:
+            continue
+        near = [
+            s
+            for s in page.segments
+            if s.horizontal and abs(s.y0 - mark.cy) < RULE_SEARCH_HEIGHTS * mark.height
+        ]
+        # The narrowest rule that is still a table row: a neighbouring table drawn against this
+        # one can continue some of its rules, and a lone cell border is not the table's width.
+        least = MIN_TABLE_COLUMNS * (column.x1 - column.x0)
+        runs = [_rule_run(near, s, mark.cx) for s in near if _covers(s, mark.cx)]
+        runs = [r for r in runs if r[1] - r[0] >= least]
+        if not runs:
+            return span
+        left, right = min(runs, key=lambda r: r[1] - r[0])
+        return max(span[0], left - SAME_RULING_PT), min(span[1], right + SAME_RULING_PT)
+    return span
+
+
+def _covers(segment: Segment, x: float) -> bool:
+    return min(segment.x0, segment.x1) <= x <= max(segment.x0, segment.x1)
+
+
+def _rule_run(segments: list[Segment], start: Segment, x: float) -> tuple[float, float]:
+    """Extent of the rule through `x`: collinear pieces touching end to end are one rule (some
+    exports draw a table's row rules one cell at a time)."""
+    same_line = sorted(
+        (min(s.x0, s.x1), max(s.x0, s.x1)) for s in segments if abs(s.y0 - start.y0) < AXIS_TOL
+    )
+    left = right = x
+    grown = True
+    while grown:
+        grown = False
+        for x0, x1 in same_line:
+            if (
+                x0 <= right + SAME_RULING_PT
+                and x1 >= left - SAME_RULING_PT
+                and (x0 < left or x1 > right)
+            ):
+                left, right, grown = min(left, x0), max(right, x1), True
+    return left, right
 
 
 def _inside(row: list[Token], span: tuple[float, float]) -> list[Token]:
@@ -426,7 +489,9 @@ def _read_schedule(page: Page, explicit: bool) -> list[Candidate]:
         if not body:
             i = end
             continue
-        body = _cell_rows(page, body, columns) if ruled else body
+        if ruled:
+            span = _ruled_span(page, body, columns, span)
+            body = _cell_rows(page, body, columns)
         found += _table_body(page, body, columns, span, ruled)
         i = end
     return found
