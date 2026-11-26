@@ -49,6 +49,7 @@ BESIDE_LINE_DEG = 25.0  # a row of bubbles beside its angle spreads wider round 
 BESIDE_COLUMN = 2.5  # or in its column, over or under the stack
 BESIDE_ANGLE_BONUS = 0.0
 PAIR_LABEL_DEG = 20.0  # two axis labels alone stand this close to where their angles put them
+LINE_STANDING_DEG = 40.0  # an angle on a bubble's line names it when the bubble stands there
 QUARTER_TOL = 3  # degrees off a quarter turn a turned frame may show
 FRAME_CHECK_MARKS = 2  # marks whose written angles must agree on a view's turned zero
 WRITTEN_BESIDE = "written beside its bubble"
@@ -773,9 +774,12 @@ def read_plan_views(
         zero, sense = frames[circle]
         beside = _beside_written_angle(page, circle, token)
         measured = None if hit is None else round(((hit[0] - zero) * sense) % 360, 1) % 360
+        standing = ((_bearing(circle, token.cx, token.cy) - zero) * sense) % 360
         if beside is not None and (
             measured is None
-            or beside[2]  # written on the bubble's own line: it names this mark
+            # written on the bubble's own line and where the bubble stands: it names this
+            # mark (a small angle beside it is an angular dimension between two nozzles)
+            or (beside[2] and _angle_gap(beside[0], standing) <= LINE_STANDING_DEG)
             or _overrules(beside[0], measured, circle, token, zero, sense)
         ):
             found.append(_beside_candidate(page, circle, mark, token, *beside[:2]))
