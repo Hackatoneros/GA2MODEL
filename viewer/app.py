@@ -149,9 +149,6 @@ def review(tag: str, rev: str, decision: Decision) -> dict:
         raise HTTPException(404, f"no source documents for {tag}")
     value = _coerce(get_value(eq, decision.path), decision.value)
     revs = _revisions(out.parent)
-    docs = discover(DATA_DIR).get(tag)
-    if len(revs) > 1 and docs is None:
-        raise HTTPException(404, f"unknown documents for {tag}")
     record_decision(out, decision.path, decision.action, value)
     index = revs.index(rev)
     previous = load_equipment(out.parent / revs[index - 1]) if index else None
