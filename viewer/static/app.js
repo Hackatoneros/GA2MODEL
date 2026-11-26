@@ -20,6 +20,9 @@ const ROLE_COLOURS = {
   COUPLING: 0xb08a4f,
 };
 const ROLE_NAMES = { SHELL: "shell", HEAD: "heads", SUPPORT: "support", NOZZLE: "nozzles", MACHINE: "machine", DRIVER: "driver", GEARBOX: "gearbox", COUPLING: "coupling" };
+// A pump or compressor package: base frame, driver, coupling, gearbox and casing are all drawn from
+// its `package` values, so they are one object for the lists, like the shell or the support.
+const PACKAGE_ROLES = new Set(["MACHINE", "DRIVER", "GEARBOX", "COUPLING"]);
 // Faces meeting at more than this keep a sharp edge (a box, the end cap of a cylinder); below it
 // they are shaded as one curved surface (the facets of a shell or a head).
 const CREASE_ANGLE = Math.PI / 6;
@@ -1477,8 +1480,11 @@ function partColour(paths) {
 function partKey(m) {
   if (m.object_type === "NOZZLE") return `nozzles.${m.name}`;
   if (m.object_type === "HEAD") return `heads.${m.name.split(" ")[1]}`;
+  if (PACKAGE_ROLES.has(m.object_type) || m.paths?.[0]?.startsWith("package.")) return "package";
   return m.object_type.toLowerCase();
 }
+// What the selection panel calls a part: its object, and which piece of a package it is.
+const partTitle = (m) => (partKey(m) === "package" ? `Package · ${m.name}` : objectLabel(partKey(m)));
 const covers = (key, path) => path === key || path.startsWith(`${key}.`);
 
 // The delta shown in 3D: the one that ends at this revision, else the one that starts from it.
@@ -1631,6 +1637,7 @@ function recolour() {
 // the text stays sharp and the same size at any zoom.
 const LABEL_GAP = 1.15; // label this far past the nozzle's outer end, in half nozzle lengths
 const GUIDE_REACH = 1.5; // length of the 0° arrow, in vessel radii
+const PACKAGE_LABEL_MM = 60; // a package nozzle's label this much past its flange
 const labelLayer = $("labels");
 const guides = new THREE.Group();
 scene.add(guides);
@@ -1647,7 +1654,7 @@ function buildLabels() {
   labels = [];
   guides.clear();
   const shell = model.children.find((m) => m.userData.object_type === "SHELL");
-  if (!shell) return; // a package box has no nozzle angles to show
+  if (!shell) return labelPackageNozzles();
   const body = new THREE.Box3().setFromObject(shell);
   const size = body.getSize(new THREE.Vector3());
   const centre = body.getCenter(new THREE.Vector3());
@@ -1679,6 +1686,27 @@ function buildLabels() {
   guides.add(new THREE.ArrowHelper(ninety, origin, reach * 0.6, colour, reach * 0.12, reach * 0.06));
   addLabel("0°", origin.clone().addScaledVector(zero, reach * 1.12), "guide");
   addLabel("90°", origin.clone().addScaledVector(ninety, reach * 0.72), "guide");
+}
+// A pump or compressor package's nozzles carry their marks too, set off the machines they stand
+// on: away from the middle of the driver, coupling and casing, on the side the nozzle points to.
+// There is no vessel axis, so no angle arrows.
+function labelPackageNozzles() {
+  const machinery = model.children.filter((m) => !["NOZZLE", "SUPPORT"].includes(m.userData.object_type));
+  if (!machinery.length) return;
+  const centre = new THREE.Box3();
+  for (const m of machinery) centre.expandByObject(m);
+  const middle = centre.getCenter(new THREE.Vector3());
+  for (const mesh of model.children) {
+    if (mesh.userData.object_type !== "NOZZLE") continue;
+    const box = new THREE.Box3().setFromObject(mesh);
+    const mid = box.getCenter(new THREE.Vector3());
+    const out = mid.clone().sub(middle);
+    if (out.length() < 1) out.set(0, 0, 1);
+    out.normalize();
+    const half = box.getSize(new THREE.Vector3()).multiplyScalar(0.5);
+    const reach = Math.abs(out.x) * half.x + Math.abs(out.y) * half.y + Math.abs(out.z) * half.z;
+    addLabel(mesh.userData.name, mid.addScaledVector(out, reach * LABEL_GAP + PACKAGE_LABEL_MM), "nozzle", mesh.userData);
+  }
 }
 // The selected nozzle's label also says where it is: "A1 · EL 23090 mm · 90°".
 function refreshLabels() {
@@ -1879,6 +1907,7 @@ function focusPart(mesh) {
   state.selected = mesh.userData;
   recolour();
   const part = new THREE.Box3().setFromObject(mesh);
+  if (!model.children.some((m) => m.userData.object_type === "SHELL")) return focusPackagePart(part);
   const vessel = new THREE.Box3().setFromObject(model);
   const size = vessel.getSize(new THREE.Vector3());
   const horizontal = size.x > size.z; // the vessel axis is its longest side: X lying, Z standing
@@ -1917,13 +1946,55 @@ function focusPart(mesh) {
     start: performance.now(),
   };
 }
+// A pump or compressor package has no vessel axis to look along: its parts are seen from the
+// usual corner, near enough to pick out the part, never closer than a share of the whole view.
+const PACKAGE_FOCUS_ROOM = 2.5; // the part and some of the machines around it
+const PACKAGE_FOCUS_MIN = 0.35; // of the distance that shows the whole package
+function focusPackagePart(part) {
+  const home = homeView();
+  const direction = home.position.clone().sub(home.target).normalize();
+  const whole = home.position.distanceTo(home.target);
+  const distance = THREE.MathUtils.clamp(fitDistance(part, direction) * PACKAGE_FOCUS_ROOM, whole * PACKAGE_FOCUS_MIN, whole);
+  const aim = part.getCenter(new THREE.Vector3());
+  flight = {
+    from: camera.position.clone(),
+    to: aim.clone().addScaledVector(direction, distance),
+    fromTarget: controls.target.clone(),
+    toTarget: aim,
+    start: performance.now(),
+  };
+}
 // The whole equipment in view, from the usual corner.
-function homeView() {
+const HOME_FROM = [0.9, -1.3, 0.5];
+const FIT_MARGIN = 1.08; // a little room around the equipment
+function homeView(from = HOME_FROM) {
   const box = new THREE.Box3().setFromObject(model);
   const size = box.getSize(new THREE.Vector3());
   const centre = box.getCenter(new THREE.Vector3());
   const radius = Math.max(size.x, size.y, size.z);
-  return { radius, target: centre, position: new THREE.Vector3(centre.x + radius * 0.9, centre.y - radius * 1.3, centre.z + radius * 0.5) };
+  const direction = new THREE.Vector3(...from).normalize();
+  return { radius, target: centre, position: centre.clone().addScaledVector(direction, fitDistance(box, direction)) };
+}
+// How far back along `direction` the camera stands to see the whole box, in both directions of the
+// view: a long pump skid in a narrow 3D panel is held by its width, a column by its height.
+function fitDistance(box, direction) {
+  const centre = box.getCenter(new THREE.Vector3());
+  const forward = direction.clone().negate();
+  const right = forward.clone().cross(camera.up);
+  if (right.lengthSq() < 1e-9) right.set(1, 0, 0); // looking straight down
+  right.normalize();
+  const up = right.clone().cross(forward).normalize();
+  const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  const tanH = tanV * camera.aspect;
+  let distance = 0;
+  for (const x of [box.min.x, box.max.x])
+    for (const y of [box.min.y, box.max.y])
+      for (const z of [box.min.z, box.max.z]) {
+        const corner = new THREE.Vector3(x, y, z).sub(centre);
+        const toward = corner.dot(direction); // corners nearer the camera need more room
+        distance = Math.max(distance, toward + Math.abs(corner.dot(right)) / tanH, toward + Math.abs(corner.dot(up)) / tanV);
+      }
+  return distance * FIT_MARGIN;
 }
 function frame() {
   const { radius, target, position } = homeView();
@@ -1934,13 +2005,11 @@ function frame() {
   camera.updateProjectionMatrix();
 }
 // The views of a drawing: front (elevation), plan (from above) and side. `fit` is the usual corner.
-const VIEW_DISTANCE = 1.7; // camera distance, in equipment sizes
 const VIEW_FROM = { front: [0, -1, 0], side: [1, 0, 0], plan: [0, -0.001, 1] }; // plan: a hair off straight down, which the orbit cannot hold
 function viewFrom(name) {
   if (!model.children.length) return;
   if (name === "fit") return flyHome();
-  const { radius, target } = homeView();
-  const position = target.clone().add(new THREE.Vector3(...VIEW_FROM[name]).normalize().multiplyScalar(radius * VIEW_DISTANCE));
+  const { target, position } = homeView(VIEW_FROM[name]);
   flight = { from: camera.position.clone(), to: position, fromTarget: controls.target.clone(), toTarget: target, start: performance.now() };
 }
 document.querySelectorAll("#viewTools button").forEach((btn) => btn.addEventListener("click", () => viewFrom(btn.dataset.view)));
@@ -2011,7 +2080,7 @@ function renderSelection() {
     .join("");
   const header = status ? `<div><b>${STATUS_LABEL[status]}</b>${ghostNote}</div>${changeRows}` : "";
   panel.innerHTML = `<button class="close" onclick="this.parentElement.classList.add('hidden')">✕</button>
-    <b title="${escapeHtml(`${state.selected.ifc_class} · ${state.selected.guid}`)}">${escapeHtml(objectLabel(partKey(state.selected)))}</b>${header}<table>${rows}</table>
+    <b title="${escapeHtml(`${state.selected.ifc_class} · ${state.selected.guid}`)}">${escapeHtml(partTitle(state.selected))}</b>${header}<table>${rows}</table>
     <button class="show-drawing">Show on drawing</button>${state.eq && !ghosts.children.some((g) => g.userData === state.selected) ? noteBox(partKey(state.selected), "whole part") : ""}`;
   wireNotes(panel);
   panel.classList.remove("hidden");
@@ -2106,7 +2175,6 @@ async function applyEquipment(res) {
   $("status").className = `badge ${state.eq.status}`;
   $("status").title = state.eq.status === "APPROVED" ? "Every value was approved or corrected by the engineer" : "Draft made by the program: an engineer still has to check it in Review";
   renderProgress();
-  renderKindNote();
   $("queueCount").textContent = state.queue.length;
   $("counts").textContent = `${state.eq.nozzles.length} nozzles`; // the kind of equipment is in the picker
   $("download").href = `/api/${state.tag}/${state.rev}/model.ifc`;
@@ -2142,15 +2210,6 @@ function renderProgress() {
       ? `${checked} of ${checked + left} checked (${Math.round((checked / Math.max(checked + left, 1)) * 100)}%) · ${left} left`
       : "Nothing left to check: ready to sign in Review";
 }
-// Pumps and compressors only get a box of their overall size: say so, or it reads as a real model.
-function renderKindNote() {
-  const boxed = Object.values(state.eq.package ?? {}).some((v) => v && v.value !== null && v.value !== undefined);
-  $("kindNote").classList.toggle("hidden", !boxed);
-  $("kindNote").textContent = boxed
-    ? "Pump / compressor package: base, driver and casing sizes are typical proportions on the shaft line read from the drawing; connections stand at their drawing positions where the drawing gives them. Check the amber parts in Review."
-    : "";
-}
-
 async function loadRevision() {
   $("loading").textContent = `Loading ${state.tag} ${state.rev}…`;
   $("loading").classList.remove("hidden");

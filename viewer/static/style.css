@@ -543,7 +543,6 @@ button.secondary.flag { color: var(--bad); border-color: var(--bad); }
 .part-label.flagged.selected { background: var(--bad); color: #fff; }
 .part-label.guide { background: transparent; border: none; color: var(--accent); font-size: var(--fs-sm); }
 #loading { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 8px 16px; border-radius: var(--radius-pill); background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-overlay); color: var(--muted); }
-#kindNote { left: 12px; bottom: 12px; max-width: 420px; font-size: var(--fs-sm); color: var(--warn); }
 .mark.below span { bottom: auto; top: 100%; margin: 2px 0 0; }
 /* Delta: one group per object, like Review */
 .delta-obj summary .swatch { margin-right: 6px; }
@@ -590,7 +589,7 @@ details.why > summary { cursor: pointer; color: var(--accent); font-family: var(
 #view.with-drawing #scene, #view.with-drawing #labels { width: 38%; }
 #view.with-drawing #labels { right: auto; }
 #view.with-drawing #drawing { left: calc(38% + 6px); }
-#view.with-drawing #selection, #view.with-drawing #legend, #view.with-drawing #kindNote { display: none; }
+#view.with-drawing #selection, #view.with-drawing #legend { display: none; }
 /* The drawing needs the room: the chat column steps aside while it is open, and comes back after. */
 main:has(#view.with-drawing) #chatPanel { display: none; }
 
@@ -630,5 +629,4 @@ nav button.done .step-n::after { content: "✓"; font-size: var(--fs-xs); }
 #viewTools button { padding: 2px 10px; min-height: 24px; font-size: var(--fs-xs); }
 #scaleBar { display: inline-flex; align-items: center; gap: 6px; margin-left: 10px; font-size: var(--fs-xs); color: var(--text); }
 #scaleBar i { display: block; height: 6px; border: 1px solid var(--text); border-top: none; }
-#kindNote { bottom: 44px; }
 header #tag { max-width: 250px; }

@@ -303,8 +303,6 @@ const EXACT = {
   "Plan view, from above": "Vista en planta, desde arriba",
   "Side view": "Vista de perfil",
   "Scale at the centre of the view": "Escala en el centro de la vista",
-  "Pump / compressor package: base, driver and casing sizes are typical proportions on the shaft line read from the drawing; connections stand at their drawing positions where the drawing gives them. Check the amber parts in Review.":
-    "Paquete de bomba / compresor: los tamaños de la base, el accionamiento y la carcasa son proporciones típicas sobre la línea de eje leída del plano; las conexiones están en su posición del plano cuando el plano la da. Revisa las piezas en ámbar en Revisión.",
   "marked as wrong by the engineer": "marcado como erróneo por el ingeniero",
   "still to review, inside another part": "por revisar, dentro de otra pieza",
   selected: "seleccionada",
