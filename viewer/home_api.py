@@ -32,8 +32,7 @@ UPLOADS_DIR = DATA_DIR / "uploads"
 # A TAG becomes a folder name and a command-line argument: letters, digits, dot and dash only.
 TAG_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-]{0,63}$")
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
-LOG_FILE = "run.log"
-LOG_TAIL_LINES = 8
+LOG_FILE = "run.log"  # why a run failed is read here, not on the screen
 
 router = APIRouter()
 
@@ -153,7 +152,6 @@ def _run_state(tag: str, run: Run) -> dict:
         "asked": run.asked.isoformat(),
         # The pipeline names the TAG on each line of progress: the rest is noise from its tools.
         "last": next((line for line in reversed(lines) if tag in line), ""),
-        "log": lines[-LOG_TAIL_LINES:] if run.state == "failed" else [],
     }
 
 

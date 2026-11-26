@@ -17,7 +17,9 @@ const ES = {
   Signed: "Firmado",
   "Reading the documents…": "Leyendo los documentos…",
   "Waiting for its turn…": "Esperando su turno…",
-  "Could not read it": "No se pudo leer",
+  "It could not be shown": "No se ha podido mostrar",
+  "The equipment could not be shown. Reload the page to try again.": "No se han podido mostrar los equipos. Recarga la página para volver a intentarlo.",
+  "The documents could not be sent. Check them and try again.": "No se han podido enviar los documentos. Revísalos y vuelve a intentarlo.",
   "Add revision": "Añadir revisión",
   "Drop the next revision of the drawing": "Suelta la siguiente revisión del plano",
   "No equipment matches": "Ningún equipo coincide con",
@@ -89,6 +91,7 @@ const state = {
   files: [], // dropped files: { file, path, kind, tag, rev, named }
   unopened: [], // zips that could not be read
   watching: new Map(), // TAG -> true when a revision was added: opened when its run ends
+  drawn: "", // the cards as last drawn: the grid is only redrawn when they change
   timer: null,
 };
 const active = (card) => card?.run?.state === "queued" || card?.run?.state === "running";
@@ -108,7 +111,10 @@ async function refresh() {
   const known = new Set(tags.map((x) => x.tag));
   const reading = Object.keys(status).filter((tag) => !known.has(tag) && status[tag].run && status[tag].run.state !== "done");
   state.cards = [...reading.map((tag) => ({ tag, revisions: [] })), ...tags].map((card) => ({ ...card, ...status[card.tag] }));
-  render();
+  // Redrawing an unchanged grid every few seconds makes the pictures blink.
+  const cards = JSON.stringify(state.cards);
+  if (cards !== state.drawn) render();
+  state.drawn = cards;
   // A single run we started is over: open the model it made. With several, the grid shows them all.
   const alone = state.watching.size === 1;
   for (const [tag, addedRevision] of state.watching) {
@@ -129,7 +135,7 @@ function viewerLink(card, tab) {
 function stateLine(card) {
   if (card.run?.state === "queued") return `<span class="tile-state queued">${t("Waiting for its turn…")}</span>`;
   if (card.run?.state === "running") return `<span class="tile-state running">${t("Reading the documents…")}</span>`;
-  if (card.run?.state === "failed") return `<span class="tile-state failed">${t("Could not read it")}</span>`;
+  if (card.run?.state === "failed") return `<span class="tile-state failed">${t("It could not be shown")}</span>`;
   if (card.status === "APPROVED") return `<span class="tile-state signed">${t("Signed")}</span>`;
   return `<span class="tile-state pending">${card.pending} ${t("to check")}</span>`;
 }
@@ -145,14 +151,13 @@ function tile(card) {
   const add = busy ? "" : `<button class="tile-add" data-add="${tag}" title="${t("Drop the next revision of the drawing")}">+ ${t("Add revision")}</button>`;
   const revs = card.revisions.map((r) => `<span class="tile-rev">${escapeHtml(r)}</span>`).join("");
   const progress = card.run?.state === "running" ? `<div class="tile-progress"><i></i></div><div class="tile-last">${escapeHtml(card.run.last)}</div>` : "";
-  const log = card.run?.state === "failed" ? `<pre class="tile-log">${escapeHtml(card.run.log.join("\n"))}</pre>` : "";
   return `<div class="tile">
     <div class="tile-shot" data-shot="${tag}">${shot ? `<img src="${shot}" alt="">` : icon(card.type)}</div>${add}
     <div class="tile-kind">${escapeHtml(typeName(card.type))}</div>
     <div class="tile-tag">${name}</div>
     <div class="tile-meta">${revs}${stateLine(card)}</div>
-    ${progress}${log}
-    ${busy || log ? "" : `<div class="tile-meta">${updated}</div>`}
+    ${progress}
+    ${busy ? "" : `<div class="tile-meta">${updated}</div>`}
   </div>`;
 }
 
@@ -175,7 +180,7 @@ function render() {
   for (const card of shown.filter((c) => c.revisions.length && !keptPicture(c))) {
     picture(card).then((url) => {
       const frame = url && $("grid").querySelector(`[data-shot="${CSS.escape(card.tag)}"]`);
-      if (frame) frame.innerHTML = `<img src="${url}" alt="">`;
+      if (frame) frame.innerHTML = `<img class="fresh" src="${url}" alt="">`;
     });
   }
 }
@@ -358,7 +363,8 @@ async function send() {
     $("sheet").close();
     await refresh();
   } catch (error) {
-    renderSheetFoot(error.message);
+    console.error(error);
+    renderSheetFoot(t("The documents could not be sent. Check them and try again."));
   } finally {
     $("sheetGo").textContent = t("Read the documents");
   }
@@ -439,5 +445,6 @@ $("sheetGo").addEventListener("click", send);
 window.addEventListener("focus", () => refresh().catch(console.error));
 
 refresh().catch((error) => {
-  $("grid").innerHTML = `<p class="empty">Error: ${escapeHtml(error.message)}</p>`;
+  console.error(error);
+  $("grid").innerHTML = `<p class="empty">${t("The equipment could not be shown. Reload the page to try again.")}</p>`;
 });
