@@ -3,7 +3,7 @@
     uv run python -m ga2model.pipeline --tag <TAG> [--rev rev1|rev2|all] [--reader auto]
     uv run python -m ga2model.pipeline --all
 
-Reader `auto` (default): rules + the vision model when it is reachable (Databricks Haiku 5.5 by
+Reader `auto` (default): rules + the vision model when it is reachable (Databricks Opus 5.5 by
 default, token from the `databricks` CLI), else rules only, saying so. `rules` forces rules only
 (fast, free, deterministic: what eval.check compares); `rules+local` requires the model.
 `rules+words` (opt-in, docs/HYBRID_READER.md): the model reads every text page as located
