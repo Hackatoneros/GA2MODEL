@@ -54,3 +54,10 @@
 main:has(#tab-history.active) #panel { width: auto; max-width: none; flex: 1; }
 main:has(#tab-history.active) #view { display: none; }
 main:has(#tab-history.active) #tab-history.active { grid-template-columns: 240px 1fr; }
+#tab-history .tagbtn {
+  font: inherit; font-size: 10px; margin: 0 4px; padding: 0 6px; border-radius: 6px; cursor: pointer;
+  background: var(--surface); color: var(--muted); border: 1px solid var(--border);
+}
+#tab-history .tagbtn:hover { color: var(--accent); border-color: var(--accent); }
+#tab-history .tagbtn.tagged { color: var(--ok); border-color: var(--ok); }
+#tab-history .commit:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

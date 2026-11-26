@@ -13,6 +13,16 @@ async function api(path) {
   return res.json();
 }
 
+async function post(path, payload) {
+  const res = await fetch(path, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
 function currentTag() {
   return document.getElementById("tag")?.value || null;
 }
@@ -60,32 +70,58 @@ function commitLabel(entry) {
   return entry.revision;
 }
 
+function tagsOf(commit) {
+  return Object.entries(history.tags)
+    .filter(([, sha]) => sha === commit)
+    .map(([name]) => name);
+}
+
 function renderList(pick) {
   const list = history.commits
     .map((entry, i) => {
       const state = entry.revision ? history.revisions[entry.revision] : null;
       const dirty = state && !state.clean ? ` <span class="badge DRAFT">dirty</span>` : "";
       const what = entry.kind === "delta" ? "delta" : entry.status || "commit";
-      return `<button class="commit${i === pick ? " active" : ""}" data-i="${i}">
+      const names = tagsOf(entry.commit);
+      const tagged = names.includes("approved")
+        ? `<button class="tagbtn tagged" data-commit="${esc(entry.commit)}">✓ approved</button>`
+        : `<button class="tagbtn" data-commit="${esc(entry.commit)}">tag approved</button>`;
+      return `<div class="commit${i === pick ? " active" : ""}" data-i="${i}" role="button" tabindex="0">
         <code>${esc(entry.commit)}</code>
         <span>${esc(commitLabel(entry))}</span>
         <span class="badge ${esc(what)}">${esc(what)}</span>
-        <span class="muted">${esc(when(entry.timestamp))}${dirty}</span>
-      </button>`;
+        <span class="muted">${esc(when(entry.timestamp))}${dirty} ${tagged}</span>
+      </div>`;
     })
     .join("");
   const states = Object.entries(history.revisions)
     .map(([rev, s]) => `${rev}: ${s.clean ? "clean" : "dirty"}`)
     .join(" · ");
-  const tags = Object.entries(history.tags)
-    .map(([name, sha]) => `${name} → ${sha.slice(0, 12)}`)
-    .join(" · ");
   panel().innerHTML = `
     <div class="commits">${list || `<p class="muted">No commits yet: the pipeline commits each run.</p>`}
-      <p class="muted">${esc(states)}${tags ? ` · tags: ${esc(tags)}` : ""}</p></div>
+      <p class="muted">${esc(states)}</p></div>
     <div class="diffpanel" id="diffbody"></div>`;
-  panel().querySelectorAll(".commit").forEach((el) =>
-    el.addEventListener("click", () => select(Number(el.dataset.i))),
+  panel().querySelectorAll(".commit").forEach((element) => {
+    element.addEventListener("click", () => select(Number(element.dataset.i)));
+    element.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") select(Number(element.dataset.i));
+    });
+  });
+  panel().querySelectorAll(".tagbtn").forEach((button) =>
+    button.addEventListener("click", async (event) => {
+      event.stopPropagation();
+      button.disabled = true;
+      try {
+        await post(`/api/${encodeURIComponent(history.tag)}/versioning/tag`, {
+          name: "approved",
+          commit: button.dataset.commit,
+        });
+        await load(history.commits.findIndex((c) => c.commit === button.dataset.commit));
+      } catch (err) {
+        button.title = err.message;
+        button.disabled = false;
+      }
+    }),
   );
 }
 
@@ -223,7 +259,7 @@ function select(i) {
   renderDiff(entry, pairOf(entry, history.commits));
 }
 
-async function load() {
+async function load(keepIndex = null) {
   const tag = currentTag();
   if (!tag) return;
   try {
@@ -233,11 +269,11 @@ async function load() {
     return;
   }
   const first = history.commits.findIndex((c) => pairOf(c, history.commits));
-  const pick = first >= 0 ? first : 0;
+  const pick = Number.isInteger(keepIndex) && keepIndex >= 0 ? keepIndex : first >= 0 ? first : 0;
   renderList(pick);
   if (history.commits.length) select(pick);
 }
 
 await waitTag();
 await load();
-document.getElementById("tag")?.addEventListener("change", load);
+document.getElementById("tag")?.addEventListener("change", () => load());

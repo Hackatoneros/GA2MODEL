@@ -14,6 +14,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 
 from ga2model.config import OUTPUTS_DIR
 from ga2model.versioning import store
@@ -22,6 +23,12 @@ router = APIRouter(prefix="/api")
 DIFF_FILE = "equipment.json"  # the only artefact worth a line diff: the rest is binary or derived
 CONTEXT_LINES = 3
 SAFE_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
+TAG_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")  # tags are words, like git's
+
+
+class TagRequest(BaseModel):
+    name: str
+    commit: str
 
 
 def tag_dir(tag: str) -> Path:
@@ -100,6 +107,22 @@ def download(tag: str, path: str) -> FileResponse:
     if folder not in candidate.parents or not candidate.is_file():
         raise HTTPException(404, "no such artefact")
     return FileResponse(candidate, filename=candidate.name)
+
+
+@router.post("/{tag}/versioning/tag")
+def add_tag(tag: str, request: TagRequest) -> dict:
+    """Point a tag (e.g. `approved`) at a commit; tags never rewrite the commits."""
+    if not TAG_NAME.match(request.name):
+        raise HTTPException(400, "tag names are lowercase words (a-z, 0-9, _, -)")
+    folder = tag_dir(tag)
+    if not any(entry["commit"] == request.commit for entry in store.read_log(folder)):
+        raise HTTPException(404, f"no commit {request.commit} for {tag}")
+    return {
+        "tag": tag,
+        "name": request.name,
+        "commit": request.commit,
+        "tags": store.tag(folder, request.name, request.commit),
+    }
 
 
 def _is_value(node: dict) -> bool:
