@@ -1,6 +1,7 @@
-"""Git-style versioning for the pipeline outputs, stdlib only.
+"""diffy: git-style versioning for the pipeline outputs, stdlib only.
 
-A *commit* is one revision of one equipment as the pipeline produced it: the artefacts
+diffy is the project's version controller (see docs/DIFFY.md). A *commit* is one revision of
+one equipment as the pipeline produced it: the artefacts
 (equipment.json, model.ifc, ...) hashed, the source documents, the draft/approved
 status and a link to the previous commit. A *delta commit* is one revision pair: the
 delta_*.json / .md / .ifc artefacts hashed, with both revision commits as parents.
@@ -27,6 +28,7 @@ LOG_FILE = "log.jsonl"
 TAGS_FILE = "tags.json"
 EQUIPMENT_FILE = "equipment.json"
 DELTA_FILE = "delta_{old}_{new}.json"
+REPORT_GLOB = "report_{old}_{new}.*"
 
 
 def file_hashes(folder: Path, pattern: str = "*") -> dict[str, str]:
@@ -93,7 +95,7 @@ def commit(tag_dir: Path, rev: str) -> dict | None:
 
 def commit_delta(tag_dir: Path, old_rev: str, new_rev: str) -> dict | None:
     """Index a delta run as a commit with both revision commits as parents."""
-    files = file_hashes(tag_dir, delta_glob(old_rev, new_rev))
+    files = delta_file_hashes(tag_dir, old_rev, new_rev)
     delta_json = DELTA_FILE.format(old=old_rev, new=new_rev)
     if delta_json not in files:
         return None
@@ -125,6 +127,13 @@ def commit_delta(tag_dir: Path, old_rev: str, new_rev: str) -> dict | None:
 
 def delta_glob(old_rev: str, new_rev: str) -> str:
     return f"delta_{old_rev}_{new_rev}.*"
+
+
+def delta_file_hashes(tag_dir: Path, old_rev: str, new_rev: str) -> dict[str, str]:
+    """Every artefact of one revision pair: the delta json/md/ifc and the change report."""
+    patterns = (delta_glob(old_rev, new_rev), REPORT_GLOB.format(old=old_rev, new=new_rev))
+    hashes = (file_hashes(tag_dir, pattern) for pattern in patterns)
+    return {name: digest for batch in hashes for name, digest in batch.items()}
 
 
 def last_commit(tag_dir: Path, rev: str) -> dict | None:
