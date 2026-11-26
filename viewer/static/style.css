@@ -543,3 +543,12 @@ button.secondary.flag { color: var(--bad); border-color: var(--bad); }
 #loading { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 8px 16px; border-radius: var(--radius-pill); background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-overlay); color: var(--muted); }
 #kindNote { left: 12px; bottom: 12px; max-width: 420px; font-size: var(--fs-sm); color: var(--warn); }
 .mark.below span { bottom: auto; top: 100%; margin: 2px 0 0; }
+/* Delta: one group per object, like Review */
+.delta-obj summary .swatch { margin-right: 6px; }
+.delta-body { padding: 4px 10px 10px; }
+.delta-row { padding: 4px 6px; border-radius: 4px; cursor: pointer; }
+.delta-row:hover { background: var(--accent-tint); }
+.delta-row .swatch { margin-right: 6px; }
+.delta-field { text-transform: capitalize; }
+.delta-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; }
+.delta-foot button { margin-left: auto; padding: 2px 8px; font-size: var(--fs-xs, 12px); }
