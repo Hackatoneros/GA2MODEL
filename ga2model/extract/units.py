@@ -125,7 +125,7 @@ def parse_pressure(text: str) -> float | None:
     if not values:
         return None
     value = max(values)
-    if re.search(r"KG\s*/\s*CM\s*2|KG/CM2|KGF", norm):
+    if re.search(r"KG\s*/\s*CM\s*[2?]|KGF", norm):  # OCR reads the small 2 as `?`
         return round(value * 0.980665, 3)
     if re.search(r"\bPSI", norm):
         return round(value * 0.0689476, 3)
