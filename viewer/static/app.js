@@ -106,7 +106,10 @@ function showChangeEvidence(change) {
 const DRAWING_DPI = 100;
 const PT_TO_PX = DRAWING_DPI / 72;
 const DRAWING_MAX_ZOOM = 4;
-const DRAWING_FIT_PAD = 6; // how many box sizes of drawing to keep around the marked values
+const DRAWING_FIT_PAD = 2.5; // how many times the marked area to show around it
+const DRAWING_CONTEXT_PT = 450; // never show less than this much drawing across (about 16 cm of sheet)
+const DRAWING_FLIGHT_MS = 650;
+const DRAWING_PULL_BACK = 1.8; // how far the flight pulls back halfway, when the value is elsewhere
 const drawing = { pages: [], index: 0, zoom: 1, title: "" };
 
 // Every value of the part that was read at a place on a drawing, grouped by document page.
@@ -226,14 +229,14 @@ function renderDrawing() {
       const i = places[visit];
       const count = b.querySelector(".mark-count");
       if (count) count.textContent = `${visit + 1}/${places.length}`;
-      fitDrawing(scroll, stage, img, { marks: [current.marks[i]] });
+      fitDrawing(scroll, stage, img, { marks: [current.marks[i]] }, true);
       const el = stage.querySelector(`.mark[data-i="${i}"]`);
       el.classList.remove("flash");
       void el.offsetWidth; // restart the animation
       el.classList.add("flash");
     }),
   );
-  box.querySelector('[data-zoom="fit"]').addEventListener("click", () => fitDrawing(scroll, stage, img, current));
+  box.querySelector('[data-zoom="fit"]').addEventListener("click", () => fitDrawing(scroll, stage, img, current, true));
   box.querySelector('[data-zoom="in"]').addEventListener("click", () => zoomDrawing(scroll, stage, img, 1.4));
   box.querySelector('[data-zoom="out"]').addEventListener("click", () => zoomDrawing(scroll, stage, img, 1 / 1.4));
   scroll.addEventListener(
@@ -248,6 +251,7 @@ function renderDrawing() {
   let drag = null;
   scroll.addEventListener("pointerdown", (e) => {
     if (e.target.closest(".mark")) return;
+    drawing.flight = null;
     drag = { x: e.clientX, y: e.clientY, left: scroll.scrollLeft, top: scroll.scrollTop };
     scroll.setPointerCapture(e.pointerId);
     scroll.classList.add("dragging");
@@ -275,6 +279,7 @@ function setDrawingZoom(stage, img, zoom) {
 }
 
 function zoomDrawing(scroll, stage, img, factor, cx = scroll.clientWidth / 2, cy = scroll.clientHeight / 2) {
+  drawing.flight = null; // the user takes over
   const before = drawing.zoom;
   const px = (scroll.scrollLeft + cx) / before;
   const py = (scroll.scrollTop + cy) / before;
@@ -283,18 +288,41 @@ function zoomDrawing(scroll, stage, img, factor, cx = scroll.clientWidth / 2, cy
   scroll.scrollTop = py * drawing.zoom - cy;
 }
 
-// Show the marked values with some drawing around them, centred.
-function fitDrawing(scroll, stage, img, page) {
+// Show the marked values with some drawing around them, centred. Never closer than
+// DRAWING_CONTEXT_PT of drawing across, so you still see where on the sheet the value is.
+function fitDrawing(scroll, stage, img, page, animate = false) {
   const xs = page.marks.flatMap((m) => [m.bbox[0], m.bbox[2]]).map((v) => v * PT_TO_PX);
   const ys = page.marks.flatMap((m) => [m.bbox[1], m.bbox[3]]).map((v) => v * PT_TO_PX);
   const x0 = Math.min(...xs);
   const x1 = Math.max(...xs);
   const y0 = Math.min(...ys);
   const y1 = Math.max(...ys);
-  const size = Math.max(x1 - x0, y1 - y0, 40);
-  setDrawingZoom(stage, img, Math.min(scroll.clientWidth, scroll.clientHeight) / ((size * DRAWING_FIT_PAD) / 2));
-  scroll.scrollLeft = ((x0 + x1) / 2) * drawing.zoom - scroll.clientWidth / 2;
-  scroll.scrollTop = ((y0 + y1) / 2) * drawing.zoom - scroll.clientHeight / 2;
+  const region = Math.max((x1 - x0) * DRAWING_FIT_PAD, (y1 - y0) * DRAWING_FIT_PAD, DRAWING_CONTEXT_PT * PT_TO_PX);
+  const zoom = Math.min(scroll.clientWidth, scroll.clientHeight) / region;
+  const centre = { x: (x0 + x1) / 2, y: (y0 + y1) / 2 };
+  if (!animate) return placeDrawing(scroll, stage, img, zoom, centre);
+  // A short flight: pull back a little when the value is somewhere else on the sheet, then go in,
+  // so the eye follows where it moves.
+  const from = { zoom: drawing.zoom, x: (scroll.scrollLeft + scroll.clientWidth / 2) / drawing.zoom, y: (scroll.scrollTop + scroll.clientHeight / 2) / drawing.zoom };
+  const far = Math.hypot(centre.x - from.x, centre.y - from.y) > region / 2;
+  const dip = far ? Math.log(DRAWING_PULL_BACK) : 0;
+  const token = (drawing.flight = {});
+  const start = performance.now();
+  const step = (now) => {
+    if (drawing.flight !== token) return; // another click took over
+    const t = Math.min((now - start) / DRAWING_FLIGHT_MS, 1);
+    const e = t * t * (3 - 2 * t);
+    const z = Math.exp(Math.log(from.zoom) + (Math.log(zoom) - Math.log(from.zoom)) * e - dip * Math.sin(Math.PI * t));
+    placeDrawing(scroll, stage, img, z, { x: from.x + (centre.x - from.x) * e, y: from.y + (centre.y - from.y) * e });
+    if (t < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+function placeDrawing(scroll, stage, img, zoom, centre) {
+  setDrawingZoom(stage, img, zoom);
+  scroll.scrollLeft = centre.x * drawing.zoom - scroll.clientWidth / 2;
+  scroll.scrollTop = centre.y * drawing.zoom - scroll.clientHeight / 2;
 }
 
 // ---------- tabs ----------
