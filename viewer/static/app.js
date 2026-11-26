@@ -581,7 +581,10 @@ function renderData() {
       if (!group.open) maybeRestoreView("#tab-data");
     });
     group.querySelector("summary").addEventListener("click", () => {
-      if (!group.open) focusSection(group.dataset.group);
+      if (group.open) return;
+      focusSection(group.dataset.group);
+      renderSelection();
+      markSelectedGroup();
     });
   });
 }
@@ -885,10 +888,24 @@ function oneOpenAtATime(group, openSet, key, tabSelector) {
     if (other !== group) other.open = false;
   });
 }
-// Nothing open in this tab any more: the camera goes back to where it was before the list moved it.
+// Nothing open in this tab any more: the camera goes back and the label of the part goes with it.
 function maybeRestoreView(tabSelector) {
   if (document.querySelector(`${tabSelector} details.obj[open]`)) return;
+  $("selection").classList.add("hidden");
   restoreView();
+}
+
+// A double click on the model closes what the list has open, as clicking the section again does.
+function closeOpenSection() {
+  for (const tab of ["data", "review", "delta"]) {
+    const open = [...document.querySelectorAll(`#tab-${tab} details.obj[open]`)];
+    if (!open.length) continue;
+    open.forEach((group) => (group.open = false));
+    $("selection").classList.add("hidden");
+    restoreView();
+    return true;
+  }
+  return false;
 }
 
 function revealInList(key) {
@@ -2081,6 +2098,12 @@ canvas.addEventListener("click", (event) => {
   renderSelection();
 });
 
+// A double click on the model closes the section the list has open: same as clicking it again.
+canvas.addEventListener("dblclick", (event) => {
+  event.preventDefault();
+  closeOpenSection();
+});
+
 // Floating panel with the values behind the selected part (and its changes on the Delta tab).
 function renderSelection() {
   const panel = $("selection");
@@ -2102,11 +2125,21 @@ function renderSelection() {
   const header = status ? `<div><b>${STATUS_LABEL[status]}</b>${ghostNote}</div>${changeRows}` : "";
   panel.innerHTML = `<button class="close" onclick="this.parentElement.classList.add('hidden')">✕</button>
     <b title="${escapeHtml(`${state.selected.ifc_class} · ${state.selected.guid}`)}">${escapeHtml(objectLabel(partKey(state.selected)))}</b>${header}<table>${rows}</table>
-    <button class="show-drawing">Show on drawing</button>${state.eq && !ghosts.children.some((g) => g.userData === state.selected) ? noteBox(partKey(state.selected), "whole part") : ""}`;
+    <div class="selection-actions">
+      <button class="show-drawing">Show on drawing</button>
+      <button class="show-review secondary">Review</button>
+    </div>
+    ${state.eq && !ghosts.children.some((g) => g.userData === state.selected) ? noteBox(partKey(state.selected), "whole part") : ""}`;
   wireNotes(panel);
   panel.classList.remove("hidden");
   const showOnDrawing = () => openDrawing(state.selected.name, state.selected.paths);
   panel.querySelector(".show-drawing").addEventListener("click", showOnDrawing);
+  // Review of the part in front: the section opens and the camera keeps its place. The tab is a
+  // click on its button, because showTab lives inside init().
+  panel.querySelector(".show-review").addEventListener("click", () => {
+    document.querySelector('nav button[data-tab="review"]')?.click();
+    revealGroup(partKey(state.selected));
+  });
 
   panel.querySelectorAll("tr.row").forEach((tr) => tr.addEventListener("click", () => showEvidence(tr.dataset.path, valueAt(tr.dataset.path))));
   panel.querySelectorAll(".change-row").forEach((div) => div.addEventListener("click", () => showChangeEvidence(changes[div.dataset.i])));
@@ -2330,9 +2363,6 @@ function renderSteps() {
   const approved = state.eq.status === "APPROVED";
   const done = { review: state.queue.length === 0, findings: Number($("findingCount").textContent) === 0 };
   for (const [tab, isDone] of Object.entries(done)) document.querySelector(`nav button[data-tab="${tab}"]`).classList.toggle("done", isDone);
-  $("stepSign").classList.toggle("done", approved);
-  $("stepSign").classList.toggle("ready", !approved && done.review);
-  $("stepSign").title = approved ? "This revision is signed off" : done.review ? "Nothing left to check: sign off the revision" : `${state.queue.length} value(s) still to check before signing off`;
 }
 // The address always says what is on screen (equipment, revision, tab and selected part), so a
 // copied link opens the same view: #tag=BF-C-0003&rev=rev2&tab=review&path=nozzles.B1
@@ -2415,10 +2445,6 @@ async function init() {
     renderReview();
   });
   // Step 4: with nothing left to check it opens the sign-off; before that, it shows what is left.
-  $("stepSign").addEventListener("click", () => {
-    showTab("review");
-    if (state.eq && !state.queue.length && state.eq.status !== "APPROVED") signOff();
-  });
   document.querySelectorAll("nav button[data-tab]").forEach((btn) => btn.addEventListener("click", () => showTab(btn.dataset.tab)));
   // Deep links for the demo: #tag=<TAG>&rev=<rev>&tab=<data|review|findings|delta>
   // A link to an equipment or revision that is not here opens the nearest thing and says so.
