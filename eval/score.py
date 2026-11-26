@@ -14,7 +14,7 @@ import math
 import statistics
 from pathlib import Path
 
-from eval.reference import summarize
+from eval.reference import AXIS_NOZZLE_MM, summarize
 from eval.sets import truth_dir
 from ga2model.config import DATA_DIR, OUTPUTS_DIR
 from ga2model.extract.units import normalize
@@ -24,7 +24,6 @@ from ga2model.schema import Delta, Equipment, get_value
 
 CALIBRATION_BINS = 5
 NOZZLE_MATCH_MM = 200.0  # reference flange vs our nozzle: largest elevation gap still paired
-HEAD_NOZZLE_RADIUS_MM = 400.0  # closer to the axis than this: a head nozzle, no azimuth
 # Numeric match: within 1 unit or 0.2 %, whichever is smaller, never below 0.01.
 SCORE_TOL_ABS = 1.0
 SCORE_TOL_REL = 0.002
@@ -237,11 +236,11 @@ def match_nozzles(mine, ref) -> dict:
     ]
     pairs = []
     for i, flange in enumerate(theirs):
-        head = flange["radius"] < HEAD_NOZZLE_RADIUS_MM
         for j, nozzle in enumerate(ours):
             dz = abs(flange["centre"][2] - nozzle["centre"][2])
             if dz > NOZZLE_MATCH_MM:
                 continue
+            head = flange["radius"] < AXIS_NOZZLE_MM or nozzle["radius"] < AXIS_NOZZLE_MM
             turn = 0.0 if head else _angle_delta(nozzle["azimuth"], flange["azimuth"])
             arc = math.radians(turn) * flange["radius"]
             pairs.append((math.hypot(dz, arc), i, j, dz, turn, head, flange["radius"]))

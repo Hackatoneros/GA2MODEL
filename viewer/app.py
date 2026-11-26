@@ -26,11 +26,15 @@ from ga2model.review import record_decision, review_queue
 from ga2model.schema import Delta, get_value
 from ga2model.versioning import commit
 from viewer.chat_api import router as chat_router
+from viewer.insight_api import router as insight_router
+from viewer.versioning_api import router as versioning_router
 
 STATIC = Path(__file__).parent / "static"
 app = FastAPI(title="GA2MODEL viewer")
 app.include_router(chat_router)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
+app.include_router(versioning_router)
+app.include_router(insight_router)
 
 
 class Decision(BaseModel):
@@ -53,6 +57,11 @@ def _revisions(tag_dir: Path) -> list[str]:
 @app.get("/")
 def index() -> FileResponse:
     return FileResponse(STATIC / "index.html")
+
+
+@app.get("/score")
+def score_page() -> FileResponse:
+    return FileResponse(STATIC / "score.html")
 
 
 @app.get("/api/tags")
