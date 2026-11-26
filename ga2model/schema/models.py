@@ -9,6 +9,10 @@ Conventions (to be checked against the reference IFCs once the TR dataset is ava
 - Nozzle `elevation` is the Z of the nozzle axis (shell nozzles) or of the flange face
   (head nozzles), measured from that origin. `projection` is the distance from the vessel axis to
   the flange face (shell nozzles); `offset` the radial distance of a head nozzle from the axis.
+- A head nozzle with `outlet` = `side` leaves its head at `offset`, turns 90 deg and runs level
+  to a flange facing out at `orientation`: `elevation` is the Z of that level run's axis and
+  `projection` the distance from the vessel axis to its flange face (a gooseneck over the top
+  head, an outlet through the skirt). Without it a head nozzle runs straight along the axis.
 - Plan angle (`orientation`): 0 deg = plant North = +Y, growing clockwise seen from above.
 
 Horizontal vessels (`equipment_type = horizontal_vessel`, on saddles) reuse the same fields:
@@ -115,6 +119,7 @@ class Nozzle(BaseModel):
     orientation: Value = Field(default_factory=Value)
     projection: Value = Field(default_factory=Value)
     offset: Value = Field(default_factory=Value)  # head nozzles: radial distance from the axis
+    outlet: Value = Field(default_factory=Value)  # head nozzles: side when it turns out level
     # Flange specification from the nozzle schedule; dimensions come from the standards.
     flange_type: Value = Field(default_factory=Value)  # WN, LWN, SO, SW, LJ, BL, IRN, THREADED
     schedule: Value = Field(default_factory=Value)  # SCH80, STD, XS...
