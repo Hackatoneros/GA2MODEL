@@ -9,25 +9,22 @@ const SIZE_PX = 440;
 const VIEW_FROM = new THREE.Vector3(1, -1.5, 0.55).normalize(); // front-right corner, a little above
 const MARGIN = 1.06;
 const CREASE_ANGLE = Math.PI / 6; // smooth a cylinder's side, keep the edge of its caps
-const COLOURS = { body: 0xb4c2d0, support: 0x71849a, nozzle: 0x2f9fae };
+// By kind of part (the IFC object type), in the TR palette: blue steel body, lime connections.
+const COLOURS = { SHELL: 0x6fa0cf, HEAD: 0x8fd3de, MACHINE: 0x2fb3c2, NOZZLE: 0x9ec60d, SUPPORT: 0x47607c };
+const PICTURE_VERSION = 3; // raise it when the look changes, so kept pictures are drawn again
 
 let renderer = null; // one for every picture: browsers allow only a few 3D canvases
 let turn = Promise.resolve();
 const asked = new Map(); // stamp -> promise of its picture
 
-const stampOf = (card) => `${card.tag}|${card.revisions.at(-1)}|${card.updated}`;
-
-function colourOf(mesh) {
-  if (mesh.object_type === "SUPPORT") return COLOURS.support;
-  return /nozzle|manhole/i.test(`${mesh.object_type} ${mesh.name}`) ? COLOURS.nozzle : COLOURS.body;
-}
+const stampOf = (card) => `${PICTURE_VERSION}|${card.tag}|${card.revisions.at(-1)}|${card.updated}`;
 
 function draw(meshes) {
   renderer ??= new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
   renderer.setSize(SIZE_PX, SIZE_PX, false);
   const scene = new THREE.Scene();
-  scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 1.6));
-  const sun = new THREE.DirectionalLight(0xffffff, 1.4);
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x8899aa, 2.6));
+  const sun = new THREE.DirectionalLight(0xffffff, 2.2);
   sun.position.set(8000, -12000, 20000);
   scene.add(sun);
   const box = new THREE.Box3();
@@ -35,7 +32,7 @@ function draw(meshes) {
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute("position", new THREE.Float32BufferAttribute(mesh.verts, 3));
     geometry.setIndex(mesh.faces);
-    const material = new THREE.MeshStandardMaterial({ color: colourOf(mesh), metalness: 0.25, roughness: 0.55, side: THREE.DoubleSide });
+    const material = new THREE.MeshStandardMaterial({ color: COLOURS[mesh.object_type] ?? COLOURS.SHELL, metalness: 0.1, roughness: 0.6, side: THREE.DoubleSide });
     const part = new THREE.Mesh(toCreasedNormals(geometry, CREASE_ANGLE), material);
     scene.add(part);
     box.expandByObject(part);
