@@ -293,6 +293,7 @@ function renderReview() {
       else {
         state.selected = null;
         recolour();
+        flyHome();
       }
       renderSelection();
       markSelectedGroup();
@@ -305,6 +306,12 @@ function renderReview() {
         const value = card.querySelector("input").value.trim();
         if (btn.dataset.act === "correct" && !value) {
           state.reviewErrors.set(card.dataset.path, "type a value first");
+          return renderReview();
+        }
+        // Approve keeps the value that was read: an edited box would be silently thrown away.
+        const read = valueAt(card.dataset.path)?.value;
+        if (btn.dataset.act === "approve" && value !== String(read ?? "")) {
+          state.reviewErrors.set(card.dataset.path, `you changed it to "${value}": press Correct to save that, or put back ${read}`);
           return renderReview();
         }
         decide(card.dataset.path, btn.dataset.act, value);
@@ -356,6 +363,7 @@ function renderDelta() {
 // the evidence crops of both revisions on its own.
 const changeContext = () => ({
   state, api, valuesOf, objectKey, objectLabel, objectRank, fmt, escapeHtml, partKey,
+  evidenceUrl, sourceText, noPartReason,
   scene, camera, controls, model, ghosts, canvas,
   container: $("tab-delta"),
   onClose: renderDelta,
@@ -363,7 +371,6 @@ const changeContext = () => ({
 
 // ---------- 3D ----------
 const canvas = $("scene");
-  evidenceUrl, sourceText, noPartReason,
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
 renderer.setPixelRatio(window.devicePixelRatio);
 const scene = new THREE.Scene();
@@ -398,10 +405,24 @@ function makeOutline(colour) {
   pass.overlayMaterial.blending = THREE.NormalBlending;
   return pass;
 }
+// Review tab: a part still to review that sits inside another one (a nozzle inside the skirt, the bottom
+// head inside it) is outlined in amber through it. Added light with a black visible edge, so only the
+// hidden outline shows.
+function makeHiddenOutline(colour) {
+  const pass = new OutlinePass(new THREE.Vector2(1, 1), scene, camera);
+  pass.edgeStrength = OUTLINE_STRENGTH;
+  pass.edgeThickness = OUTLINE_THICKNESS;
+  pass.edgeGlow = 0;
+  pass.visibleEdgeColor.set(0x000000);
+  pass.hiddenEdgeColor.set(colour);
+  return pass;
+}
 const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
+const hiddenDrafts = makeHiddenOutline(css("--review-draft"));
 const outline = makeOutline(css("--accent"));
-composer.addPass(outline);
+composer.addPass(hiddenDrafts);
+composer.addPass(outline); // after the amber one, so the selection is drawn on top
 composer.addPass(new OutputPass());
 
 function resize() {
@@ -503,6 +524,33 @@ function setLook(mesh, colour, opacity) {
 const REVIEW_DRAFT_OPACITY = 0.5;
 const reviewColours = () => reviewTabOpen() && model.children.length > 0;
 const hasPending = (part) => state.queue.some((p) => objectKey(p) === partKey(part));
+// Inside another part: a nozzle in the skirt, the bottom head in it, or a nozzle drawn on top of another
+// one. A part merely behind or touching another is not, so it never lights up.
+const INTERIOR_TOL_MM = 20;
+const CYLINDERS = ["Shell", "Support skirt"]; // checked against the round shape, not their square box
+const NOT_CONTAINERS = ["Support saddles", "Support legs"]; // separate blocks: their box is mostly air
+function corners([x0, y0, z0, x1, y1, z1]) {
+  return [x0, x1].flatMap((x) => [y0, y1].flatMap((y) => [z0, z1].map((z) => [x, y, z])));
+}
+function contains(outer, inner) {
+  if (outer === inner || NOT_CONTAINERS.includes(outer.name)) return false;
+  const t = INTERIOR_TOL_MM;
+  const inBox = [0, 1, 2].every((k) => inner.bbox[k] >= outer.bbox[k] - t && inner.bbox[k + 3] <= outer.bbox[k + 3] + t);
+  if (!inBox || !CYLINDERS.includes(outer.name)) return inBox;
+  // Round part: every corner of the inner box within the radius around its axis (its longest side).
+  const size = [0, 1, 2].map((k) => outer.bbox[k + 3] - outer.bbox[k]);
+  const axis = size.indexOf(Math.max(...size));
+  const across = [0, 1, 2].filter((k) => k !== axis);
+  const centre = across.map((k) => (outer.bbox[k] + outer.bbox[k + 3]) / 2);
+  const radius = Math.min(...across.map((k) => size[k] / 2));
+  // A head is round too: its centre's distance from the axis plus its radius. Anything else: its corners.
+  if (inner.name.startsWith("Head")) {
+    const offset = Math.hypot(...across.map((k, i) => (inner.bbox[k] + inner.bbox[k + 3]) / 2 - centre[i]));
+    return offset + Math.max(...across.map((k) => (inner.bbox[k + 3] - inner.bbox[k]) / 2)) <= radius + t;
+  }
+  return corners(inner.bbox).every((c) => Math.hypot(c[across[0]] - centre[0], c[across[1]] - centre[1]) <= radius + t);
+}
+const isInterior = (part) => model.children.some(({ userData: outer }) => contains(outer, part));
 
 function recolour() {
   const review = reviewColours();
@@ -539,6 +587,7 @@ function recolour() {
   }
   const picked = [...model.children, ...ghosts.children].find((m) => m.userData === state.selected);
   outline.selectedObjects = picked ? [picked] : [];
+  hiddenDrafts.selectedObjects = review ? model.children.filter((m) => hasPending(m.userData) && isInterior(m.userData)) : [];
   // Ghosts: parts of the other revision that are missing here, or that moved and changed.
   for (const ghost of ghosts.children) {
     const part = ghost.userData;
@@ -561,6 +610,7 @@ function reviewLegend() {
   return `<b>Review: ${done} of ${parts.length} parts with no pending values</b>
     ${fill(css("--review-draft"), REVIEW_DRAFT_OPACITY, "draft: values still to review")}
     ${fill(shell, 1, "no pending: as on the Data tab (read with confidence ≥ 0.8 or reviewed)")}
+    <div><span class="swatch ring dashed" style="border-color:${css("--review-draft")}"></span>still to review, inside another part</div>
     <div><span class="swatch ring" style="border-color:${css("--accent")}"></span>selected</div>
     ${noPart ? `<div class="muted">${noPart} object(s) with no 3D part: see the list</div>` : ""}`;
 }
@@ -713,16 +763,27 @@ function focusPart(mesh) {
     start: performance.now(),
   };
 }
-function frame() {
+// The whole equipment in view, from the usual corner.
+function homeView() {
   const box = new THREE.Box3().setFromObject(model);
   const size = box.getSize(new THREE.Vector3());
   const centre = box.getCenter(new THREE.Vector3());
   const radius = Math.max(size.x, size.y, size.z);
-  camera.position.set(centre.x + radius * 0.9, centre.y - radius * 1.3, centre.z + radius * 0.5);
-  controls.target.copy(centre);
+  return { radius, target: centre, position: new THREE.Vector3(centre.x + radius * 0.9, centre.y - radius * 1.3, centre.z + radius * 0.5) };
+}
+function frame() {
+  const { radius, target, position } = homeView();
+  camera.position.copy(position);
+  controls.target.copy(target);
   camera.near = radius / 100;
   camera.far = radius * 100;
   camera.updateProjectionMatrix();
+}
+// Fly back out to the whole equipment, e.g. on opening an object that has no 3D part.
+function flyHome() {
+  if (!model.children.length) return;
+  const { target, position } = homeView();
+  flight = { from: camera.position.clone(), to: position, fromTarget: controls.target.clone(), toTarget: target, start: performance.now() };
 }
 
 const raycaster = new THREE.Raycaster();

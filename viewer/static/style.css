@@ -126,6 +126,7 @@ tr.row:hover td, tr.row.highlight td { background: color-mix(in srgb, var(--acce
 .swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
 #legend .ghost { opacity: 0.45; outline: 1px dashed var(--muted); }
 #legend .swatch.ring { background: transparent; border: 2px solid; }
+#legend .swatch.ring.dashed { border-style: dashed; }
 #legend div { margin-top: 4px; }
 #empty { left: 50%; top: 40%; transform: translateX(-50%); max-width: 420px; text-align: center; }
 .toggle:has(input:disabled) { opacity: 0.45; cursor: not-allowed; }
