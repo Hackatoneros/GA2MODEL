@@ -346,9 +346,9 @@ def _head_nozzle(frame: Frame, eq: Equipment, nozzle: Nozzle) -> tuple[list[Soli
     direction = frame.radial(nozzle.orientation.number or 0.0)
     centre = _add(frame.point(tl), direction, offset)
     projection = nozzle.projection.number
-    through_skirt = (
+    through_skirt = (  # legs and saddles leave the space under the head open: no turn
         not top
-        and not frame.horizontal
+        and eq.support.kind.value == "skirt"
         and projection is not None
         and projection > frame.outer_radius
         and face < tl - depth
