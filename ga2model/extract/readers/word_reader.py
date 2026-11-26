@@ -6,6 +6,11 @@ value is then parsed from those words by the same parsers the rules use, so the 
 invent a number and every reading carries the exact region it came from. Pages without a text
 layer are left to the image reader (`local_vlm`).
 
+It reads what depends on wording and layout: design data, weights and the connection of each
+nozzle (size, rating, facing). Where a nozzle sits (elevation, orientation, projection) is
+geometry with a datum and stays with the rules; the service is free text that only differs in
+wording between documents.
+
 Guide and open points: docs/HYBRID_READER.md.
 """
 
@@ -13,7 +18,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import urllib.error
+from concurrent.futures import ThreadPoolExecutor
 
 from ga2model.config import CACHE_DIR, VLM_SEED
 from ga2model.extract.candidates import Candidate
@@ -22,23 +29,27 @@ from ga2model.extract.readers.local_vlm import (
     FIELD_HINTS,
     HTTP_BAD_REQUEST,
     MAX_NOZZLES,
-    NOZZLE_KEYS,
     SPEC_BY_PATH,
     _answer_text,
     _post,
 )
+from ga2model.extract.reconcile import _agree
 from ga2model.extract.tables import CELL_PARSERS
 from ga2model.extract.units import normalize
 from ga2model.extract.vocab import marks_of
 from ga2model.ingest import Page, Token, union_bbox
-from ga2model.schema import Source
+from ga2model.schema import Equipment, Source, Value, get_value
 
-PROMPT_VERSION = "words-v1"
+PROMPT_VERSION = "words-v2"
 # Ids for a full nozzle schedule plus the reasoning some models write before answering.
 MAX_ANSWER_TOKENS = 16000
 EMPTY_ANSWER: dict = {"fields": [], "nozzles": []}
 ID_LIST = {"type": "array", "items": {"type": "integer"}}
-SHARED_CELLS = ("size", "rating", "facing", "service")
+NOZZLE_CELLS = ("size", "rating", "facing")
+# A bare number in a schedule row is as likely the quantity as the size: the size shows its unit.
+SIZE_UNIT = re.compile(r"\"|''|\bDN\b|\bNPS\b|\bIN(?:CH)?\b", re.IGNORECASE)
+MAX_REQUESTS = 3  # pages asked at once: the serving endpoint refuses more (429)
+NOT_A_READING = ("default", "derived")
 
 PROMPT = """You read one page of a pressure vessel document: a General Arrangement drawing or
 a mechanical data sheet. The page is given as located words, one line per row of text:
@@ -77,7 +88,7 @@ def page_text(page: Page) -> str:
 
 
 def _schema() -> dict:
-    cells = {key: ID_LIST for key in ("mark", *NOZZLE_KEYS)}
+    cells = {key: ID_LIST for key in ("mark", *NOZZLE_CELLS)}
     return {
         "type": "object",
         "properties": {
@@ -104,7 +115,7 @@ def _schema() -> dict:
 
 def _prompt(page: Page) -> str:
     fields = "\n".join(f"- {path}: {hint}" for path, hint in FIELD_HINTS.items())
-    return PROMPT.format(fields=fields, cells=", ".join(NOZZLE_KEYS), page=page_text(page))
+    return PROMPT.format(fields=fields, cells=", ".join(NOZZLE_CELLS), page=page_text(page))
 
 
 def _ask(page: Page, model: str) -> dict:
@@ -180,13 +191,15 @@ def read_answer(page: Page, answer: dict) -> list[Candidate]:
         if parsed:
             found.append(Candidate(spec.path, *parsed, _source(page, words), "model_grounded"))
     for row in answer.get("nozzles", []):
-        # One row can name several nozzles (`L1-8`, `N4A/B`): what it says of all of them is
-        # the connection, never where each one sits.
+        # One row can name several nozzles (`L1-8`, `N4A/B`): they share the connection.
         marks = marks_of(normalize(text_of(_words(tokens, row.get("mark")))))
-        for key in NOZZLE_KEYS if len(marks) == 1 else SHARED_CELLS:
+        for key in NOZZLE_CELLS:
             words = _words(tokens, row.get(key))
+            text = text_of(words)
+            if not words or (key == "size" and not SIZE_UNIT.search(text)):
+                continue
             parser, unit, field = CELL_PARSERS[key]
-            value = parser(text_of(words)) if words else None
+            value = parser(text)
             if value is None:
                 continue
             for mark in marks:
@@ -195,10 +208,34 @@ def read_answer(page: Page, answer: dict) -> list[Candidate]:
     return found
 
 
-def read_pages(pages: list[Page], model: str) -> list[Candidate]:
-    """Every field and nozzle cell the model finds on the pages that have a text layer."""
-    found: list[Candidate] = []
-    for page in pages:
-        if page.has_text:
-            found += read_answer(page, _ask(page, model))
-    return found
+def _read_by_rules(eq: Equipment, path: str) -> Value | None:
+    """The value the rules read for `path` from a document, if any (defaults and derived
+    values are not readings)."""
+    value = get_value(eq, path)
+    if value is None or not value.known:
+        return None
+    return value if any(s.method not in NOT_A_READING for s in value.sources) else None
+
+
+def _fills_or_confirms(candidate: Candidate, eq: Equipment, marks: set[str]) -> bool:
+    """The model fills what the rules left empty and confirms what they read. It never
+    overrules them and never adds a nozzle: the published value stays the deterministic one."""
+    if candidate.path.startswith("nozzles.") and candidate.path.split(".")[1] not in marks:
+        return False
+    read = _read_by_rules(eq, candidate.path)
+    return read is None or _agree(read.value, candidate.value)
+
+
+def read_pages(pages: list[Page], eq: Equipment, model: str) -> list[Candidate]:
+    """What the model finds on the pages that have a text layer, kept where it fills or
+    confirms the rules' reading `eq`. Pages are independent requests, asked together."""
+    readable = [page for page in pages if page.has_text]
+    with ThreadPoolExecutor(max_workers=MAX_REQUESTS) as pool:
+        answers = list(pool.map(lambda page: _ask(page, model), readable))
+    marks = {nozzle.mark for nozzle in eq.nozzles}
+    return [
+        candidate
+        for page, answer in zip(readable, answers, strict=True)
+        for candidate in read_answer(page, answer)
+        if _fills_or_confirms(candidate, eq, marks)
+    ]
