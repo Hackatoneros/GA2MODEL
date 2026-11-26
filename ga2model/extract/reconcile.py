@@ -470,6 +470,22 @@ def _standout_from_tangent(eq: Equipment, nozzle: Nozzle, axial: bool) -> bool:
     return axial and projection is not None and projection < radius_out
 
 
+def _through_skirt(eq: Equipment, nozzle: Nozzle, bottom_tl: float, radius_out: float) -> bool:
+    """A bottom head nozzle below its head, on a skirt, whose read standout reaches past the
+    shell: the pipe cannot go on down inside the skirt, so it turns out level through it."""
+    if eq.horizontal or eq.support.kind.value != "skirt":
+        return False
+    head = find_head(eq, "bottom")
+    depth = head.depth.number if head and head.depth.number is not None else 0.0
+    projection, elevation = _read_projection(nozzle), nozzle.elevation.number
+    return (
+        projection is not None
+        and elevation is not None
+        and projection > radius_out
+        and elevation < bottom_tl - depth
+    )
+
+
 def _drawn_sides(eq: Equipment) -> dict[str, float]:
     """Plan angle of the side each nozzle is drawn on, for nozzles whose orientation is not
     stated: an elevation view of a vertical vessel is seen looking North, so a nozzle labelled
@@ -575,6 +591,15 @@ def _derive_nozzles(eq: Equipment) -> None:
             offset = 0.0 if first else round(radius_out or 0.0) * HEAD_NOZZLE_OFFSET_RATIO
             head_nozzles[location] += 1
             _fill(eq, f"{base}.offset", _default(offset, "mm", "head nozzle position not found"))
+        if (
+            location == "bottom_head"
+            and tls
+            and radius_out is not None
+            and _through_skirt(eq, nozzle, tls[0], radius_out)
+        ):
+            inputs = [nozzle.projection, nozzle.elevation, eq.support.kind]
+            note = "below its head on a skirt, reaching past the shell: out through the skirt"
+            _fill(eq, f"{base}.outlet", _derived("side", None, inputs, note))
         side = drawn_side.get(nozzle.mark)
         if side is not None:
             note = "not stated: side it is drawn on in the elevation view"
@@ -706,7 +731,7 @@ def refresh_derived(eq: Equipment) -> Equipment:
     paths += [
         f"nozzles.{n.mark}.{field}"
         for n in eq.nozzles
-        for field in ("location", "projection", "offset")
+        for field in ("location", "projection", "offset", "outlet")
     ]
     for path in paths:
         value = get_value(eq, path)
