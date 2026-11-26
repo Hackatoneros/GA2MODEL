@@ -1,8 +1,6 @@
 """Read dimensions from the vector drawing: tie each dimension text to its dimension line.
 
-The drawing scale is fitted across all dimensions (value / line length). A dimension that agrees
-with the fitted scale gets a confidence bonus; an outlier (misread, "not to scale") a penalty.
-Tangent-line (TL) and base marks then say what each dimension measures: on a vertical vessel the
+Tangent-line (TL) and base marks say what each dimension measures: on a vertical vessel the
 vertical dimensions (TL-TL, base-TL), on a horizontal one the horizontal TL-TL dimension.
 """
 
@@ -11,21 +9,17 @@ from __future__ import annotations
 import re
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
-from statistics import median
 
 from ga2model.extract.candidates import Candidate
+from ga2model.extract.context import DrawingContext
 from ga2model.extract.main_dims import MIN_SHELL_ID_MM
 from ga2model.extract.units import normalize, parse_length, to_float
 from ga2model.extract.vocab import BASE_MARKS, DIAMETER_PREFIX, TANGENT_MARKS
 from ga2model.ingest import Page, Segment, Token
-from ga2model.schema import Source
 
 MIN_DIM_LINE_PT = 15.0
 SEARCH_PT = 12.0  # max distance between a dimension text and its line
 MARK_TOL_PT = 8.0  # dimension end to TL/base mark
-SCALE_OK = 0.02  # relative residual accepted as "on scale"
-SCALE_BONUS = 0.08
-SCALE_PENALTY = -0.25
 
 
 @dataclass
@@ -92,6 +86,9 @@ def _line_for(token: Token, vertical: _Lines, horizontal: _Lines) -> Segment | N
     offset, along = (token.cx, token.cy) if token.vertical else (token.cy, token.cx)
     best, best_key = None, (SEARCH_PT, -1)
     for order, seg in (vertical if token.vertical else horizontal).near(offset):
+        text_length = token.height if token.vertical else token.bbox[2] - token.bbox[0]
+        if seg.length < 2 * text_length:
+            continue
         start, end = (seg.y0, seg.y1) if token.vertical else (seg.x0, seg.x1)
         dist = abs((seg.x0 if token.vertical else seg.y0) - offset)
         spans = min(start, end) <= along <= max(start, end)
@@ -109,7 +106,7 @@ def _between_marks(segment: Segment, mark_x: list[float]) -> bool:
     return start is not None and end is not None and start != end
 
 
-def find_dimensions(page: Page) -> list[Dimension]:
+def find_dimensions(page: Page, *, all_axes: bool = False) -> list[Dimension]:
     tangent_x = _mark_x(page, TANGENT_MARKS)
     vertical, horizontal = _dimension_lines(page.segments)
     dims = []
@@ -121,20 +118,14 @@ def find_dimensions(page: Page) -> list[Dimension]:
         if segment is None:
             continue
         # Plain horizontal numbers are mostly table cells: keep them only on a TL-to-TL line.
-        if token.vertical or parsed[1] == "diameter" or _between_marks(segment, tangent_x):
+        if (
+            all_axes
+            or token.vertical
+            or parsed[1] == "diameter"
+            or _between_marks(segment, tangent_x)
+        ):
             dims.append(Dimension(token, parsed[0], segment, parsed[1]))
     return dims
-
-
-def _scale_bonus(dims: list[Dimension]) -> dict[int, float]:
-    ratios = {d.token.id: d.value_mm / d.segment.length for d in dims if d.segment.length > 0}
-    if len(ratios) < 2:
-        return {}
-    scale = median(ratios.values())
-    return {
-        tid: SCALE_BONUS if abs(r / scale - 1) <= SCALE_OK else SCALE_PENALTY
-        for tid, r in ratios.items()
-    }
 
 
 def _mark_positions(page: Page, marks: tuple[str, ...]) -> list[float]:
@@ -192,8 +183,8 @@ def _support_below_tl(dims: list[Dimension], tangents: list[float]) -> Dimension
 
 
 def dimension_candidates(page: Page) -> list[Candidate]:
+    context = DrawingContext(page)
     dims = find_dimensions(page)
-    bonus = _scale_bonus(dims)
     tangents = _mark_positions(page, TANGENT_MARKS)
     bases = _mark_positions(page, BASE_MARKS)
     tangent_x = _mark_x(page, TANGENT_MARKS)
@@ -205,14 +196,13 @@ def dimension_candidates(page: Page) -> list[Candidate]:
             path = "support.height"
         if path is None:
             continue
-        source = Source(
-            document=page.document,
-            page=page.number,
-            bbox=dim.token.bbox,
-            raw_text=dim.token.text,
-            method="vector",
-        )
-        found.append(
-            Candidate(path, dim.value_mm, "mm", source, "dimension", bonus.get(dim.token.id, 0.0))
-        )
+        source = context.source([dim.token])
+        if path == "shell.inner_diameter" and source.component not in {None, "shell", "head"}:
+            continue
+        source.method = "ocr" if dim.token.method == "ocr" else "vector"
+        source.endpoints = [(dim.segment.x0, dim.segment.y0), (dim.segment.x1, dim.segment.y1)]
+        # A page can contain several scales. Without a resolved view, scale agreement cannot
+        # establish which piece a diameter belongs to.
+        bonus = 0.0 if source.component in {"shell", "head"} else -0.2
+        found.append(Candidate(path, dim.value_mm, "mm", source, "dimension", bonus))
     return found

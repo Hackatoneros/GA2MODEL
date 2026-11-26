@@ -9,6 +9,7 @@ from statistics import median
 from ga2model.extract.candidates import Candidate
 from ga2model.extract.units import (
     normalize,
+    numbers,
     parse_length,
     parse_mass,
     parse_pressure,
@@ -27,6 +28,7 @@ from ga2model.schema import Source
 
 ROW_TOL = 0.5  # fraction of the median token height
 PHRASE_GAP = 1.2  # gap larger than this many token heights starts a new phrase
+VALUE_LOOKAHEAD = 6
 VALUE_SEPARATORS = {":", "=", "-", "–"}
 FOOTNOTE = re.compile(r"^\(?\d{1,2}\)$")  # `2)` after a label points to a note, it is not the value
 
@@ -48,13 +50,41 @@ def rows(tokens: list[Token]) -> list[list[Token]]:
 
 
 def phrases(row: list[Token]) -> list[list[Token]]:
+    if not row:
+        return []
     out: list[list[Token]] = [[row[0]]]
     for prev, token in zip(row, row[1:], strict=False):
-        if token.bbox[0] - prev.bbox[2] > PHRASE_GAP * max(prev.height, token.height):
+        if prev.vertical:
+            gap = (
+                prev.bbox[1] - token.bbox[3]
+                if prev.direction[1] < 0
+                else token.bbox[1] - prev.bbox[3]
+            )
+        else:
+            gap = token.bbox[0] - prev.bbox[2]
+        if gap > PHRASE_GAP * max(prev.text_height, token.text_height):
             out.append([token])
         else:
             out[-1].append(token)
     return out
+
+
+def oriented_rows(tokens: list[Token]) -> list[list[Token]]:
+    """Read rotated expressions in their own direction, before interpreting their meaning."""
+    result = rows(tokens)
+    for sign in (-1, 1):
+        vertical = [t for t in tokens if t.vertical and (t.direction[1] < 0) == (sign < 0)]
+        if not vertical:
+            continue
+        tolerance = ROW_TOL * median(t.text_height for t in vertical)
+        groups: list[list[Token]] = []
+        for token in sorted(vertical, key=lambda t: (t.cx, sign * t.cy)):
+            if groups and abs(token.cx - median(t.cx for t in groups[-1])) <= tolerance:
+                groups[-1].append(token)
+            else:
+                groups.append([token])
+        result.extend(sorted(group, key=lambda t: sign * t.cy) for group in groups)
+    return result
 
 
 def text_of(tokens: list[Token]) -> str:
@@ -97,6 +127,15 @@ UNITS = {
 
 
 def parse_field(spec: FieldSpec, text: str) -> tuple[float | str, str | None] | None:
+    norm = normalize(text)
+    if spec.path == "design.material" and not re.search(
+        r"\b(?:SA\s*-?\s*\d|ASTM|AISI|UNS|SS\s*\d|S\d{3}|CS\b|STAINLESS|CARBON STEEL)", norm
+    ):
+        return None
+    if spec.path == "design.code" and not re.search(
+        r"\b(?:ASME|API|(?:DIN\s*)?EN\s*\d|BS\s*\d|PD\s*\d)", norm
+    ):
+        return None
     value = PARSERS[spec.kind](text)
     return None if value is None else (value, UNITS.get(spec.kind))
 
@@ -105,19 +144,57 @@ def _meaningful(tokens: list[Token]) -> list[Token]:
     return [t for t in tokens if t.text not in VALUE_SEPARATORS and not FOOTNOTE.match(t.text)]
 
 
-def _value_tokens(phrase: list[Token], covered: int, row_phrases, index) -> list[Token]:
-    """The rest of the label's phrase, else the next phrase on the row that holds more than
-    separators and footnote marks."""
-    for tokens in [phrase[covered:], *row_phrases[index + 1 : index + 3]]:
-        if meaningful := _meaningful(tokens):
-            return meaningful
+def _value_tokens(
+    spec: FieldSpec, phrase: list[Token], covered: int, row_phrases, index: int
+) -> list[Token]:
+    units: list[Token] = []
+    following = row_phrases[index + 1 : index + 1 + VALUE_LOOKAHEAD]
+    for tokens in [phrase[covered:], *following]:
+        meaningful = _meaningful(tokens)
+        if not meaningful:
+            continue
+        words = [normalize(t.text) for t in meaningful]
+        if any(label_length(words, lb) for field in FIELDS for lb in field.labels):
+            break
+        raw = text_of(meaningful)
+        if spec.kind in UNITS and not numbers(normalize(raw)):
+            if re.fullmatch(r"[\s°A-Z0-9²³/().%_-]+", normalize(raw)):
+                units.extend(meaningful)
+                continue
+            break
+        candidate = [*meaningful, *units]
+        if parse_field(spec, text_of(candidate)) is not None:
+            return candidate
+        break
     return []
+
+
+def _weight_series(page: Page, row: list[Token]) -> list[Candidate]:
+    text = normalize(text_of(row))
+    if not re.search(r"WEIGHT\s+EMPTY\s*/\s*OPERATION\s*/\s*FULL", text):
+        return []
+    values = numbers(text.split("FULL", 1)[1])
+    if len(values) != 3:
+        return []
+    source = Source(
+        document=page.document,
+        page=page.number,
+        bbox=union_bbox([t.bbox for t in row]),
+        raw_text=text_of(row),
+        method=row[0].method,
+        region_kind="design_data",
+    )
+    return [
+        Candidate(f"weights.{kind}", value, "kg", source, "label")
+        for kind, value in zip(("empty", "operating", "full"), values, strict=True)
+    ]
 
 
 def labelled_values(page: Page, method: str = "pdf_text") -> list[Candidate]:
     """`LABEL: value` (same phrase) or `LABEL | value` (next phrase on the row) readings."""
     found: list[Candidate] = []
     for row in rows(page.tokens):
+        found += _weight_series(page, row)
         row_phrases = phrases(row)
         for index, phrase in enumerate(row_phrases):
             words = [normalize(t.text) for t in phrase]
@@ -125,7 +202,7 @@ def labelled_values(page: Page, method: str = "pdf_text") -> list[Candidate]:
                 covered = next((n for lb in spec.labels if (n := label_length(words, lb))), 0)
                 if not covered:
                     continue
-                value_tokens = _value_tokens(phrase, covered, row_phrases, index)
+                value_tokens = _value_tokens(spec, phrase, covered, row_phrases, index)
                 if not value_tokens:
                     continue
                 raw = text_of(value_tokens)
@@ -135,9 +212,9 @@ def labelled_values(page: Page, method: str = "pdf_text") -> list[Candidate]:
                 source = Source(
                     document=page.document,
                     page=page.number,
-                    bbox=union_bbox([t.bbox for t in value_tokens]),
-                    raw_text=raw,
-                    method=method,
+                    bbox=union_bbox([t.bbox for t in [*phrase[:covered], *value_tokens]]),
+                    raw_text=f"{text_of(phrase[:covered])}: {raw}",
+                    method="ocr" if any(t.method == "ocr" for t in value_tokens) else method,
                 )
                 found.append(Candidate(spec.path, parsed[0], parsed[1], source, "label"))
     return found

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 
 
 @dataclass(frozen=True)
@@ -85,10 +86,10 @@ EQUIPMENT_TYPES: dict[str, tuple[str, ...]] = {
 
 NOZZLE_COLUMNS: dict[str, tuple[str, ...]] = {
     "mark": ("MARK", "MARCA", "NOZZLE", "TOBERA", "BOQUILLA", "CONEXION", "ITEM", "REF", "POS"),
-    "size": ("SIZE", "TAMANO", "DIAMETRO", "DIAM", "DN", "NPS"),
+    "size": ("SIZE", "NOMINAL", "TAMANO", "DIAMETRO", "DIAM", "DN", "NPS"),
     "rating": ("RATING", "CLASS", "CLASE", "SERIE"),
-    "facing": ("FACING", "FACE", "CARA", "TYPE", "TIPO"),  # TR tables: `WN RF` under TYPE
-    "service": ("SERVICE", "SERVICIO", "DESCRIPTION", "DESCRIPCION", "DENOMINACION"),
+    "facing": ("FACING", "FACE", "CARA", "TYPE", "TIPO"),
+    "service": ("SERVICE", "SERVICIO", "DESCRIPTION", "DESCRIPCION", "DENOMINACION", "DESIGNATION"),
     "elevation": (
         "ELEVATION",
         "ELEV",
@@ -101,6 +102,7 @@ NOZZLE_COLUMNS: dict[str, tuple[str, ...]] = {
         "DISTANCE",
         "DISTANCIA",
     ),  # horizontal: X from TL
+    "elevation_local": ("LOCAL",),
     "orientation": ("ORIENTATION", "ORIENT", "ORIENTACION", "ANGLE", "ANGULO", "ANG"),
     "projection": ("PROJECTION", "PROYECTION", "PROJ", "PROYECCION", "SALIDA", "STANDOUT"),
 }
@@ -114,11 +116,38 @@ BASE_MARKS = ("BASE", "B.L.", "BL", "GRADE", "NPT", "N.P.T.", "BASE LINE", "LINE
 DIAMETER_PREFIX = re.compile(r"^(?:Ø|ID|I\.D\.|DI)\s*([\d.,]+)\s*(?:MM)?$")
 
 
-def column_for(header_word: str) -> str | None:
-    word = header_word.strip(".:")
+def column_for(header_word: str, *, ocr: bool = False) -> str | None:
+    word = header_word.strip("().:")
     for column, words in NOZZLE_COLUMNS.items():
         if word in words:
             return column
+    if word in {
+        "WEIGHT",
+        "LENGTH",
+        "THICKNESS",
+        "QUANTITY",
+        "SCHEDULE",
+        "STANDARD",
+        "FLANGE",
+        "REMARKS",
+        "PIECE",
+    }:
+        return None
+    if ocr and len(word) >= 4:
+        matches = sorted(
+            (
+                (SequenceMatcher(None, word, alias).ratio(), name)
+                for name, aliases in NOZZLE_COLUMNS.items()
+                for alias in aliases
+                if len(alias) >= 4 and abs(len(alias) - len(word)) <= 1
+            ),
+            reverse=True,
+        )
+        if matches and matches[0][0] >= 0.8:
+            best = matches[0]
+            rivals = [score for score, name in matches if name != best[1]]
+            if not rivals or best[0] - max(rivals) >= 0.08:
+                return best[1]
     return None
 
 

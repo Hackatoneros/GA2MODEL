@@ -9,12 +9,15 @@ reads as a mark, whatever its column is called.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass, field, replace
 
 from ga2model.extract.candidates import Candidate
+from ga2model.extract.context import TABLE_TITLES, DrawingContext
 from ga2model.extract.layout import phrases, rows, text_of
 from ga2model.extract.units import (
     normalize,
+    numbers,
     parse_angle,
     parse_facing,
     parse_length,
@@ -33,6 +36,7 @@ TABLE_MARGIN = 2.0  # header spacings the table may extend beyond its outer name
 ROW_GAP_LIMIT = 4.0  # stop when the next mark row is further than this many row heights
 MIN_RULING_PT = 8.0  # shorter vertical lines are hatching or text, not column rulings
 SAME_RULING_PT = 2.0  # double-drawn rulings closer than this are one
+SECTION_HEADING = re.compile(r"SKIRT (?:VENTS?|OPENINGS?)|ACCESSORIES|NOTES?")
 
 
 @dataclass
@@ -54,13 +58,16 @@ CELL_PARSERS = {
     "facing": (parse_facing, None, "facing"),
     "service": (lambda t: t.strip() or None, None, "service"),
     "elevation": (lambda t: parse_length(t, elevation=True), "mm", "elevation"),
+    "elevation_local": (parse_length, "mm", "elevation"),
     "orientation": (parse_angle, "deg", "orientation"),
     "projection": (parse_length, "mm", "projection"),
 }
 
 
 def _known(row: list[Token]) -> list[tuple[str, Token]]:
-    return [(name, t) for t in row if (name := column_for(normalize(t.text)))]
+    return [
+        (name, t) for t in row if (name := column_for(normalize(t.text), ocr=t.method == "ocr"))
+    ]
 
 
 def _is_anchor(row: list[Token]) -> bool:
@@ -81,19 +88,29 @@ def _inside(row: list[Token], span: tuple[float, float]) -> list[Token]:
 
 def _first_mark(row: list[Token]) -> tuple[list[str], Token] | None:
     for token in row:
-        marks = marks_of(normalize(token.text))
+        text = normalize(token.text).strip("|[]()'")
+        text = re.sub(r"\((?:DELETED|HOLD)\)$", "", text)
+        if token.method == "ocr" and re.fullmatch(r"[A-Z]{1,2}[IL]", text):
+            text = text[:-1] + "1"
+        marks = marks_of(text)
         if marks:
             return marks, token
     return None
 
 
-def _header_band(page_rows: list[list[Token]], at: int, span) -> tuple[list[Token], int]:
+def _header_band(
+    page_rows: list[list[Token]], at: int, span, top_bound: float | None = None
+) -> tuple[list[Token], int]:
     """Header tokens around the anchor line, and the index of the first row after the header."""
     height = max(t.height for t in page_rows[at])
     band = list(_inside(page_rows[at], span))
     top_y = page_rows[at][0].cy
     for row in reversed(page_rows[:at]):
+        if top_bound is not None and row[0].cy < top_bound:
+            break
         if top_y - row[0].cy > HEADER_ROW_GAP * height:
+            break
+        if _schedule_caption(row):
             break
         band += _inside(row, span)
         top_y = row[0].cy
@@ -102,16 +119,27 @@ def _header_band(page_rows: list[list[Token]], at: int, span) -> tuple[list[Toke
         row = _inside(page_rows[end], span)
         if row and _first_mark(row):
             break
-        band += row
+        if not _schedule_caption(row):
+            band += row
         end += 1
     return band, end
+
+
+def _schedule_caption(row: list[Token]) -> bool:
+    text = normalize(text_of(row))
+    return not _is_anchor(row) and bool(
+        re.search(TABLE_TITLES["nozzle_schedule"], text)
+        or re.fullmatch(r"TANK (?:SHELL|ROOF)\s*-?\s*NOZZLES", text)
+    )
 
 
 def _column_name(tokens: list[Token]) -> str:
     """The first value column a header cell names; `mark` only when it names nothing else."""
     ordered = sorted(tokens, key=lambda t: (t.cy, t.bbox[0]))
-    names = [n for t in ordered if (n := column_for(normalize(t.text)))]
+    names = [n for t in ordered if (n := column_for(normalize(t.text), ocr=t.method == "ocr"))]
     values = [n for n in names if n != "mark"]
+    if "LOCAL" in normalize(text_of(ordered)):
+        return "elevation_local"
     return values[0] if values else (names[0] if names else OTHER)
 
 
@@ -168,6 +196,15 @@ def _columns(page: Page, band: list[Token], span, first_row_y: float) -> tuple[l
 
 
 def _joins(cell: list[Token], token: Token) -> bool:
+    name = column_for(normalize(token.text), ocr=token.method == "ocr")
+    if name and name != "mark":
+        anchors = [(column_for(normalize(t.text), ocr=t.method == "ocr"), t) for t in cell]
+        if any(
+            other_name not in {None, "mark", name}
+            and abs(other.cx - token.cx) > 2 * max(other.height, token.height)
+            for other_name, other in anchors
+        ):
+            return False
     for other in cell:
         same_line = abs(other.cy - token.cy) < 0.5 * other.height
         if same_line and token.bbox[0] - other.bbox[2] < WORD_GAP * other.height:
@@ -187,7 +224,7 @@ def _cells(
     rest = [t for t in row if t is not mark]
     if not rest:
         return cells
-    groups = [[t] for t in rest] if ruled else phrases(rest)
+    groups = [[t] for t in rest] if ruled else [p for row in rows(rest) for p in phrases(row)]
     for phrase in groups:
         centre = (phrase[0].bbox[0] + phrase[-1].bbox[2]) / 2
         column = min(columns, key=lambda c: c.distance(centre))
@@ -196,12 +233,56 @@ def _cells(
     return cells
 
 
-def _row_candidates(page: Page, mark: str, cells: dict[str, list[Token]]) -> list[Candidate]:
+def _row_candidates(
+    page: Page, mark: str, cells: dict[str, list[Token]], row: list[Token], columns: list[Column]
+) -> list[Candidate]:
     found = []
+    service = cells.get("service", [])
+    for at in range(1, len(service)):
+        if SECTION_HEADING.fullmatch(normalize(text_of(service[at:]))):
+            row = [t for t in row if t not in service[at:]]
+            cells["service"] = service[:at]
+            break
+    raw_row = normalize(text_of(row))
+    state = "deleted" if "DELETED" in raw_row else "hold" if "HOLD" in raw_row else "active"
+    kind = "surface_sensor" if "SKIN TEMPERATURE" in raw_row else "nozzle"
+    row_source = Source(
+        document=page.document,
+        page=page.number,
+        bbox=union_bbox([t.bbox for t in row]),
+        raw_text=text_of(row),
+        method="ocr" if any(t.method == "ocr" for t in row) else "pdf_text",
+        component="nozzle",
+        region_kind="nozzle_schedule",
+    )
+    if re.search(
+        r"NAME\s*PLATE|LIFTING|EARTHING|GROUNDING|STIFFENING|SADDLE"
+        r"|SKIRT (?:SUPPORT|ACCESS|VENT|OPENING)|ANCHOR (?:CHAIRS?|BOLTS?)|DECK\s*PLATE\s*SUPPORT",
+        raw_row,
+    ):
+        return [Candidate(f"nozzles.{mark}.kind", "auxiliary", None, row_source, "table")]
+    found += [
+        Candidate(f"nozzles.{mark}.state", state, None, row_source, "table"),
+        Candidate(f"nozzles.{mark}.kind", kind, None, row_source, "table"),
+    ]
+    if state == "deleted":
+        return found
+    if cells.get("elevation_local"):
+        cells.pop("elevation", None)
     for column, tokens in cells.items():
         parser, unit, field_name = CELL_PARSERS[column]
+        header_tokens = [t for c in columns if c.name == column for t in c.tokens]
+        header = normalize(text_of(header_tokens))
+        if column == "elevation_local":
+            anchor = next((t for t in header_tokens if "LOCAL" in normalize(t.text)), None)
+            numeric = [t for t in tokens if numbers(normalize(t.text))]
+            if anchor and numeric:
+                tokens = [min(numeric, key=lambda t: abs(t.cx - anchor.cx))]
         raw = text_of(tokens)
-        value = parser(raw)
+        values = numbers(normalize(raw))
+        value = (
+            values[0] if field_name == "elevation" and "MM" in header and values else parser(raw)
+        )
         if value is None:
             continue
         source = Source(
@@ -209,9 +290,34 @@ def _row_candidates(page: Page, mark: str, cells: dict[str, list[Token]]) -> lis
             page=page.number,
             bbox=union_bbox([t.bbox for t in tokens]),
             raw_text=raw,
-            method="pdf_text",
+            method="ocr" if any(t.method == "ocr" for t in tokens) else "pdf_text",
+            component="nozzle",
+            region_kind="nozzle_schedule",
         )
-        found.append(Candidate(f"nozzles.{mark}.{field_name}", value, unit, source, "table"))
+        if field_name == "elevation":
+            source.reference = (
+                "base"
+                if column == "elevation_local"
+                else ("tangent" if "T.L" in header or "TL" in header else None)
+            )
+        if field_name == "projection":
+            source.reference = (
+                "shell_face"
+                if "SHELL" in header
+                else "axis"
+                if re.search(r"CENTER|CENTRE|AXIS|EJE", header)
+                else None
+            )
+        found.append(
+            Candidate(
+                f"nozzles.{mark}.{field_name}",
+                value,
+                unit,
+                source,
+                "table",
+                -0.25 if state == "hold" else 0.0,
+            )
+        )
     return found
 
 
@@ -221,6 +327,16 @@ def _table_body(
     row_height = max(t.height for c in columns for t in c.tokens)
     last_y = None
     found: list[Candidate] = []
+    pending: tuple[list[str], Token, list[Token]] | None = None
+
+    def flush() -> None:
+        if pending:
+            marks, token, row = pending
+            for mark in marks:
+                found.extend(
+                    _row_candidates(page, mark, _cells(row, columns, token, ruled), row, columns)
+                )
+
     for page_row in body:
         row = _inside(page_row, span)
         if not row:
@@ -229,16 +345,44 @@ def _table_body(
             break
         first = _first_mark(row[:2])  # the mark leads its row; later marks are descriptions
         if first is None:
+            if pending and last_y is not None and row[0].cy - last_y < HEADER_ROW_GAP * row_height:
+                pending[2].extend(row)
             continue  # wrapped description or a sub-header line
+        flush()
         marks, token = first
         last_y = row[0].cy
-        cells = _cells(row, columns, token, ruled)
-        for mark in marks:
-            found += _row_candidates(page, mark, cells)
+        pending = (marks, token, list(row))
+    flush()
     return found
 
 
-def nozzle_table(page: Page) -> list[Candidate]:
+def _cell_rows(page: Page, body: list[list[Token]], columns: list[Column]) -> list[list[Token]]:
+    """A multiline cell belongs to its physical row, regardless of its text baseline."""
+    mark = next((c for c in columns if c.name == "mark"), columns[0])
+    middle = (mark.x0 + mark.x1) / 2
+    top = min(t.bbox[1] for row in body for t in row)
+    borders = sorted(
+        {
+            round(s.y0, 2)
+            for s in page.segments
+            if s.horizontal
+            and min(s.x0, s.x1) <= middle <= max(s.x0, s.x1)
+            and s.length >= (mark.x1 - mark.x0) * 0.8
+            and s.y0 >= top - 20
+        }
+    )
+    if len(borders) < 3:
+        return body
+    groups = []
+    tokens = [t for row in body for t in row]
+    for low, high in zip(borders, borders[1:], strict=False):
+        group = [t for t in tokens if low < t.cy < high]
+        if group:
+            groups.append(sorted(group, key=lambda t: (t.bbox[0], t.cy)))
+    return groups
+
+
+def _read_schedule(page: Page, explicit: bool) -> list[Candidate]:
     page_rows = rows(page.tokens)
     found: list[Candidate] = []
     i = 0
@@ -246,11 +390,57 @@ def nozzle_table(page: Page) -> list[Candidate]:
         if not _is_anchor(page_rows[i]):
             i += 1
             continue
+        names = {name for name, _ in _known(page_rows[i])}
+        if not explicit and not names & {"facing", "service", "elevation", "projection"}:
+            i += 1
+            continue
         span = _table_span(page_rows[i])
-        band, end = _header_band(page_rows, i, span)
+        anchor = page_rows[i]
+        left = min(t.bbox[0] for _, t in _known(anchor))
+        right = max(t.bbox[2] for _, t in _known(anchor))
+        top_bound = max(
+            (
+                s.y0
+                for s in page.segments
+                if s.horizontal
+                and min(s.x0, s.x1) <= left
+                and max(s.x0, s.x1) >= right
+                and s.y0 < min(t.cy for t in anchor)
+            ),
+            default=None,
+        )
+        band, end = _header_band(page_rows, i, span, top_bound)
         if end >= len(page_rows):
             break
         columns, ruled = _columns(page, band, span, page_rows[end][0].cy)
-        found += _table_body(page, page_rows[end:], columns, span, ruled)
+        body = page_rows[end:]
+        section = next(
+            (
+                at
+                for at, row in enumerate(body)
+                if SECTION_HEADING.fullmatch(normalize(text_of(_inside(row, span))))
+            ),
+            len(body),
+        )
+        body = body[:section]
+        if not body:
+            i = end
+            continue
+        body = _cell_rows(page, body, columns) if ruled else body
+        found += _table_body(page, body, columns, span, ruled)
         i = end
     return found
+
+
+def nozzle_table(page: Page) -> list[Candidate]:
+    context = DrawingContext(page)
+    regions = [r for r in context.regions if r.kind == "nozzle_schedule"]
+    if regions:
+        return [
+            candidate
+            for region in regions
+            for candidate in _read_schedule(
+                replace(page, tokens=[t for t in page.tokens if region.contains(t)]), True
+            )
+        ]
+    return _read_schedule(page, False)

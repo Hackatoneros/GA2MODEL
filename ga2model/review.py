@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 
 from ga2model.config import REVIEW_THRESHOLD
 from ga2model.schema import Equipment, Source, Value, get_value, iter_values, set_value
@@ -19,12 +20,32 @@ REQUIRED = {"shell.inner_diameter": "mm", "shell.tangent_length": "mm"}
 
 def review_queue(eq: Equipment) -> list[str]:
     missing = [p for p in REQUIRED if not (v := get_value(eq, p)) or not v.known]
+    missing += [
+        f"nozzles.{n.mark}.{field}"
+        for n in eq.nozzles
+        if n.state.value != "deleted" and n.kind.value != "surface_sensor"
+        for field in ("size_dn", "elevation", "orientation", "state")
+        if not getattr(n, field).known
+    ]
     weak = [
         path
         for path, value in iter_values(eq)
         if value.known and value.review == "draft" and value.confidence < REVIEW_THRESHOLD
     ]
-    return missing + weak
+    geometry = [
+        f.path
+        for f in eq.findings
+        if f.message.startswith("geometry: ")
+        and (value := get_value(eq, f.path)) is not None
+        and value.review == "draft"
+    ]
+    return list(dict.fromkeys([*missing, *weak, *geometry]))
+
+
+def reviewed_status(eq: Equipment) -> Literal["DRAFT", "APPROVED"]:
+    if review_queue(eq) or any(v.known and v.review == "draft" for _, v in iter_values(eq)):
+        return "DRAFT"
+    return "APPROVED"
 
 
 def load_review(out_dir: Path) -> dict[str, dict]:
@@ -47,16 +68,20 @@ def apply_review(eq: Equipment, decisions: dict[str, dict]) -> Equipment:
             set_value(eq, path, current)
             continue
         new = decision["value"]
+        if current.review == "corrected" and current.value == new:
+            continue
         source = Source(document="(engineer)", raw_text=str(new), method="human")
-        corrected = current.model_copy(
-            update={
+        corrected = Value(
+            **{
+                **current.model_dump(),
                 "value": new,
                 "unit": current.unit or REQUIRED.get(path),
                 "confidence": 1.0,
                 "review": "corrected",
-                "sources": [source, *current.sources],
+                "sources": [source, *(s for s in current.sources if s.method != "human")],
+                "checks": ["human correction"],
             }
         )
         set_value(eq, path, corrected)
-    eq.status = "DRAFT" if review_queue(eq) else "APPROVED"
+    eq.status = reviewed_status(eq)
     return eq

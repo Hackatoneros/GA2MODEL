@@ -12,6 +12,7 @@ import numpy as np
 import pymupdf
 
 from ga2model.config import RENDER_DPI
+from ga2model.ingest.ocr import WordBounds, keep_digital, preferred_words, recover
 from ga2model.schema import BBox
 
 AXIS_TOL = 0.5  # pt: a segment is horizontal/vertical when its other extent is below this
@@ -38,6 +39,8 @@ class Token:
     text: str
     bbox: BBox
     vertical: bool = False
+    direction: tuple[float, float] = (1.0, 0.0)
+    method: str = "pdf_text"
 
     @property
     def cx(self) -> float:
@@ -50,6 +53,10 @@ class Token:
     @property
     def height(self) -> float:
         return self.bbox[3] - self.bbox[1]
+
+    @property
+    def text_height(self) -> float:
+        return self.bbox[2] - self.bbox[0] if self.vertical else self.height
 
 
 @dataclass(frozen=True)
@@ -89,6 +96,8 @@ class Page:
     tokens: list[Token] = field(default_factory=list)
     segments: list[Segment] = field(default_factory=list)
     circles: list[Circle] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    raster_regions: list[BBox] = field(default_factory=list)
 
     @property
     def has_text(self) -> bool:
@@ -104,22 +113,25 @@ def union_bbox(boxes: list[BBox]) -> BBox:
     )
 
 
-def _vertical_line_boxes(page: pymupdf.Page) -> list[pymupdf.Rect]:
-    boxes = []
-    for block in page.get_text("dict")["blocks"]:
-        for line in block.get("lines", []):
-            if abs(line["dir"][1]) > AXIS_TOL:
-                boxes.append(pymupdf.Rect(line["bbox"]))
-    return boxes
-
-
 def _tokens(page: pymupdf.Page) -> list[Token]:
-    vertical_boxes = _vertical_line_boxes(page)
+    textpage = page.get_textpage(flags=pymupdf.TEXTFLAGS_WORDS)
+    directions = {
+        (block.get("number", i), j): tuple(line["dir"])
+        for i, block in enumerate(textpage.extractDICT()["blocks"])
+        for j, line in enumerate(block.get("lines", []))
+    }
     tokens = []
-    for i, (x0, y0, x1, y1, text, *_rest) in enumerate(page.get_text("words", sort=True)):
-        centre = pymupdf.Point((x0 + x1) / 2, (y0 + y1) / 2)
-        vertical = any(box.contains(centre) for box in vertical_boxes)
-        tokens.append(Token(id=i, text=text, bbox=(x0, y0, x1, y1), vertical=vertical))
+    for i, (x0, y0, x1, y1, text, block, line, _word) in enumerate(textpage.extractWORDS()):
+        direction = directions.get((block, line), (1.0, 0.0))
+        tokens.append(
+            Token(
+                id=i,
+                text=text,
+                bbox=(x0, y0, x1, y1),
+                vertical=abs(direction[1]) > AXIS_TOL,
+                direction=direction,
+            )
+        )
     return tokens
 
 
@@ -326,6 +338,35 @@ def load_pages(path: Path) -> list[Page]:
         for page in doc:
             drawings = page.get_drawings() if is_pdf else []
             segments, polyline_circles = _rebuild_polylines(_segments(drawings))
+            tokens = _tokens(page) if is_pdf else []
+            recovery = recover(page, path, page.get_text("words") if is_pdf else [], len(drawings))
+            if recovery.words:
+                tokens = [t for t in tokens if keep_digital(t.text, t.bbox, recovery.regions)]
+                next_id = max((t.id for t in tokens), default=-1) + 1
+                bounds = WordBounds([t.bbox for t in tokens])
+                for word in preferred_words(recovery.words):
+                    if not any(c.isalnum() for c in word.text):
+                        continue
+                    if "|" in word.text and sum(c.isalnum() for c in word.text) < 3:
+                        continue
+                    if len(word.text) < 5 and (word.bbox[3] - word.bbox[1]) > 12 * (
+                        word.bbox[2] - word.bbox[0]
+                    ):
+                        continue
+                    if bounds.overlaps(word.bbox):
+                        continue
+                    tokens.append(
+                        Token(
+                            id=next_id,
+                            text=word.text,
+                            bbox=word.bbox,
+                            vertical=abs(word.direction[1]) > AXIS_TOL,
+                            direction=word.direction,
+                            method="ocr",
+                        )
+                    )
+                    bounds.add(word.bbox)
+                    next_id += 1
             pages.append(
                 Page(
                     document=path.name,
@@ -333,9 +374,15 @@ def load_pages(path: Path) -> list[Page]:
                     number=page.number + 1,
                     width=page.rect.width,
                     height=page.rect.height,
-                    tokens=_tokens(page) if is_pdf else [],
+                    tokens=tokens,
                     segments=segments,
                     circles=_circles(drawings) + polyline_circles,
+                    warnings=[recovery.warning] if recovery.warning else [],
+                    raster_regions=[
+                        tuple(rect)
+                        for image in page.get_images()
+                        for rect in page.get_image_rects(image[0])
+                    ],
                 )
             )
     return pages

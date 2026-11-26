@@ -20,7 +20,8 @@ class Candidate:
 
     @property
     def score(self) -> float:
-        return max(0.0, min(0.99, BASE_SCORE[self.origin] + self.bonus))
+        maximum = 0.7 if self.source.method == "ocr" else 0.99
+        return max(0.0, min(maximum, BASE_SCORE[self.origin] + self.bonus))
 
     @property
     def doc_kind(self) -> str:

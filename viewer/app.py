@@ -24,6 +24,7 @@ from ga2model.ingest import discover, render_evidence
 from ga2model.pipeline import EQUIPMENT_FILE, IFC_FILE, load_equipment, publish, write_delta
 from ga2model.review import record_decision, review_queue
 from ga2model.schema import Delta, get_value
+from ga2model.versioning import commit
 
 STATIC = Path(__file__).parent / "static"
 app = FastAPI(title="GA2MODEL viewer")
@@ -104,7 +105,17 @@ def evidence(tag: str, doc: str, page: int, bbox: str) -> Response:
     docs = discover(DATA_DIR).get(tag)
     if docs is None:
         raise HTTPException(404, f"unknown tag {tag}")
-    known = {p.name: p for p in [*docs.ga.values(), docs.hdm, docs.vesor, docs.structure] if p}
+    known = {
+        p.name: p
+        for p in [
+            *docs.ga.values(),
+            *docs.hdm_revisions.values(),
+            docs.hdm,
+            docs.vesor,
+            docs.structure,
+        ]
+        if p
+    }
     if doc not in known:
         raise HTTPException(404, f"{doc} is not a document of {tag}")
     box = tuple(float(v) for v in bbox.split(","))
@@ -137,9 +148,18 @@ def review(tag: str, rev: str, decision: Decision) -> dict:
     if docs is None:
         raise HTTPException(404, f"no source documents for {tag}")
     value = _coerce(get_value(eq, decision.path), decision.value)
-    record_decision(out, decision.path, decision.action, value)
-    publish(eq, out)
     revs = _revisions(out.parent)
+    record_decision(out, decision.path, decision.action, value)
+    index = revs.index(rev)
+    previous = load_equipment(out.parent / revs[index - 1]) if index else None
+    publish(eq, out, previous)
+    commit(out.parent, rev)
+    previous = load_equipment(out)
+    for following in revs[index + 1 :]:
+        directory = out.parent / following
+        publish(load_equipment(directory), directory, previous)
+        commit(out.parent, following)
+        previous = load_equipment(directory)
     for old_rev, new_rev in zip(revs, revs[1:], strict=False):
         write_delta(out.parent, old_rev, new_rev, docs)
     return equipment(tag, rev)

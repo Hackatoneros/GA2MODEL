@@ -13,14 +13,15 @@ from __future__ import annotations
 import re
 
 from ga2model.extract.candidates import Candidate
-from ga2model.extract.layout import phrases, rows, text_of
+from ga2model.extract.context import DrawingContext
+from ga2model.extract.layout import phrases, text_of
 from ga2model.extract.units import normalize, to_float
-from ga2model.ingest import Page, Token, union_bbox
-from ga2model.schema import Source
+from ga2model.ingest import Page, Token
 
 MIN_SHELL_ID_MM = 300.0
 MIN_TANGENT_MM = 500.0
 MAX_SHELL_THICKNESS_MM = 200.0
+MAX_SHELL_ID_MM = 100000.0
 NEAR_LABEL_HEIGHTS = 3.0  # a dimension number this many text heights above/below its label
 
 NUM = r"(\d[\d.,]*)"
@@ -31,6 +32,7 @@ TL_LABEL = re.compile(
     r"|BETWEEN TANGENTS|ENTRE TANGENTES|TANGENT LENGTH|LONGITUD ENTRE TANGENTES"
 )
 ID_PATTERNS = (
+    re.compile(rf"\bINT\.?\s*TK\.?\s*[ØO#]?\s*{NUM}"),
     # `4700 X 14100 (I.D. X TL-TL)`: both values; the diameter is group 1.
     re.compile(rf"{NUM}\s*X\s*{NUM}\s*\(\s*I\.?\s?D\.?\s*X\s*{_TL}\s*-\s*{_TL}\s*\)"),
     # `ID Ø1900 x 8mm`, `D.I. / I.D. Ø 4150`, `INT.ø 4150`, `ID. 4700`
@@ -39,9 +41,12 @@ ID_PATTERNS = (
     re.compile(rf"Ø\s*INT\.?\s*{NUM}"),
     # `ø20000 inside tank`
     re.compile(rf"Ø\s*{NUM}\s*(?:MM\s*)?(?:TANK\s+)?(?:INSIDE|INTERIOR)"),
+    re.compile(rf"Ø\s*{NUM}\s*{_ID_WORD}"),
 )
 COMBINED_TL = re.compile(rf"{NUM}\s*X\s*{NUM}\s*\(\s*I\.?\s?D\.?\s*X\s*{_TL}\s*-\s*{_TL}\s*\)")
 THICKNESS_AFTER_ID = re.compile(rf"\b{_ID_WORD}\s*Ø?\s*{NUM}\s*X\s*(\d+(?:[.,]\d+)?)\s*MM")
+THICKNESS_LABEL = re.compile(rf"(?:THK\.?|THICKNESS|ESP\.?)\s*(?:M\.?\s*D\.?\s*C\.?\s*)?{NUM}")
+PLATE_DIMENSIONS = re.compile(r"\b(\d{3,6})\s*X\s*(\d{1,3}(?:[.,]\d+)?)\b")
 TL_BEFORE = re.compile(rf"{NUM}\s*\(?\s*(?:{TL_LABEL.pattern})")
 TL_AFTER = re.compile(rf"(?:{TL_LABEL.pattern})\s*\)?\s*[:=]?\s*(?:\(?\d{{1,2}}\)\s*)?{NUM}")
 PLAIN_NUMBER = re.compile(r"\d[\d.,]*")
@@ -50,14 +55,15 @@ PLAIN_NUMBER = re.compile(r"\d[\d.,]*")
 OUTSIDE_DIAMETER = re.compile(r"\bO\.?\s?D\.?(?![A-Z])|\bD\.\s?E\.|(?:Ø\s?|\b)EXT(?:\.|ERIOR\b)")
 
 
-def _candidate(page: Page, path: str, value: float, tokens: list[Token], raw: str) -> Candidate:
-    source = Source(
-        document=page.document,
-        page=page.number,
-        bbox=union_bbox([t.bbox for t in tokens]),
-        raw_text=raw,
-        method="pdf_text",
-    )
+def _candidate(
+    context: DrawingContext,
+    path: str,
+    value: float,
+    tokens: list[Token],
+    raw: str,
+    component: str | None = None,
+) -> Candidate:
+    source = context.source(tokens, component=component, raw_text=raw)
     return Candidate(path, value, "mm", source, "label")
 
 
@@ -74,9 +80,11 @@ def _diameter(text: str) -> float | None:
 
 def _thickness(text: str) -> float | None:
     match = THICKNESS_AFTER_ID.search(text)
-    if not match:
-        return None
-    value = to_float(match.group(2))
+    if match:
+        value = to_float(match.group(2))
+    else:
+        match = THICKNESS_LABEL.search(text)
+        value = to_float(match.group(1)) if match else None
     return value if value is not None and 0 < value <= MAX_SHELL_THICKNESS_MM else None
 
 
@@ -123,20 +131,68 @@ def _tangent(page: Page, phrase: list[Token], text: str) -> tuple[float, list[To
 
 def main_dimensions(page: Page) -> list[Candidate]:
     found: list[Candidate] = []
-    for row in rows(page.tokens):
+    context = DrawingContext(page)
+    for row in context.rows:
         for phrase in phrases(row):
             raw = text_of(phrase)
             text = normalize(raw)
+            owner = context.component(phrase)
             diameter = _diameter(text)
+            if diameter is None and phrase[0].vertical:
+                match = re.fullmatch(rf"(?:{_ID_WORD}\s*)?[ØO]\s*{NUM}", text)
+                if match:
+                    diameter = to_float(match.group(1))
+            if diameter is not None and not MIN_SHELL_ID_MM <= diameter <= MAX_SHELL_ID_MM:
+                diameter = None
+            if owner not in {None, "shell", "head"}:
+                diameter = None
             if diameter is not None:
-                found.append(_candidate(page, "shell.inner_diameter", diameter, phrase, raw))
+                found.append(
+                    _candidate(
+                        context, "shell.inner_diameter", diameter, phrase, raw, owner or "shell"
+                    )
+                )
                 thickness = _thickness(text)
                 if thickness is not None:
-                    found.append(_candidate(page, "shell.thickness", thickness, phrase, raw))
+                    paths = (
+                        ["heads.top.thickness", "heads.bottom.thickness"]
+                        if owner == "head"
+                        else ["shell.thickness"]
+                    )
+                    for path in paths:
+                        found.append(_candidate(context, path, thickness, phrase, raw, owner))
             tangent = _tangent(page, phrase, text)
             if tangent is not None and tangent[0] >= MIN_TANGENT_MM:
                 tokens = tangent[1]
                 found.append(
-                    _candidate(page, "shell.tangent_length", tangent[0], tokens, text_of(tokens))
+                    _candidate(
+                        context,
+                        "shell.tangent_length",
+                        tangent[0],
+                        tokens,
+                        text_of(tokens),
+                        "shell",
+                    )
                 )
+                source = context.source(tokens, component="shell", raw_text=text)
+                found.append(
+                    Candidate("shell.length_kind", "tangent_to_tangent", None, source, "label")
+                )
+            if diameter is None and owner == "shell" and (thickness := _thickness(text)):
+                found.append(
+                    _candidate(context, "shell.thickness", thickness, phrase, raw, "shell")
+                )
+            plate = PLATE_DIMENSIONS.search(text)
+            if plate and owner in {None, "shell"}:
+                length, thickness = to_float(plate.group(1)), to_float(plate.group(2))
+                nearby_tl = [
+                    run
+                    for run in context.runs
+                    if TL_LABEL.search(normalize(text_of(run)))
+                    and 0 < run[0].cy - phrase[0].cy < 6 * phrase[0].text_height
+                ]
+                if nearby_tl and length and thickness and thickness <= MAX_SHELL_THICKNESS_MM:
+                    found.append(
+                        _candidate(context, "shell.thickness", thickness, phrase, raw, "shell")
+                    )
     return found

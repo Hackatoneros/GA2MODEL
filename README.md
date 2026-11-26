@@ -68,6 +68,11 @@ key fields and what the rules miss. The token comes from the Databricks CLI (`da
 -p hack`, it lasts ~1 h); with no token or no network it says so and runs rules only. Force one with
 `--reader rules` (offline, free, deterministic) or `--reader rules+local`.
 
+For outlined or damaged PDF text, install the English language data once with
+`uv run python scripts/setup_ocr.py` (about 4 MB, cached outside git). PyMuPDF then runs OCR
+locally only on unreadable regions and caches their located words. `GA2MODEL_TESSDATA` can point
+to an existing language-data directory. OCR readings remain in the engineer's review queue.
+
 ```bash
 uv run python -m eval.synthetic                               # synthetic sample in data/SYNTH-V101 (until the TR data is in data/)
 uv run python -m eval.synthetic_horizontal                    # horizontal vessel on saddles in data/SYNTH-H201
