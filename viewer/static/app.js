@@ -1593,6 +1593,9 @@ scene.background = new THREE.Color(getComputedStyle(document.body).getPropertyVa
 const camera = new THREE.PerspectiveCamera(40, 1, 10, 500000);
 camera.up.set(0, 0, 1);
 const controls = new OrbitControls(camera, canvas);
+// The camera never goes under the floor: turning stops just above the level of what it looks at.
+const MAX_POLAR = THREE.MathUtils.degToRad(88);
+controls.maxPolarAngle = MAX_POLAR;
 scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 1.6));
 const sun = new THREE.DirectionalLight(0xffffff, 1.4);
 sun.position.set(8000, -12000, 20000);
@@ -1674,13 +1677,31 @@ function restoreView() {
   recolour();
 }
 controls.addEventListener("start", () => (flight = null));
+// Where the camera stands around its target: distance, tilt from straight above, and turn round Z.
+function aroundTarget(position, target) {
+  const v = position.clone().sub(target);
+  const r = Math.max(v.length(), 1e-6);
+  return { r, tilt: Math.acos(THREE.MathUtils.clamp(v.z / r, -1, 1)), turn: Math.atan2(v.y, v.x) };
+}
 renderer.setAnimationLoop(() => {
   if (flight && !model.visible) flight = null; // the change view (changes.js) has taken the camera
   if (flight) {
     const t = Math.min(1, (performance.now() - flight.start) / FLIGHT_MS);
     const k = t * t * (3 - 2 * t);
-    camera.position.lerpVectors(flight.from, flight.to, k);
+    // The camera goes round what it looks at (angle and distance each ease on their own) instead of
+    // in a straight line, which cut through the equipment and dipped under the floor on the way.
+    const a = aroundTarget(flight.from, flight.fromTarget);
+    const b = aroundTarget(flight.to, flight.toTarget);
+    b.tilt = Math.min(b.tilt, MAX_POLAR);
+    // Looking straight down has no side: take the side of the other end, so it does not spin.
+    if (a.tilt < 0.02) a.turn = b.turn;
+    if (b.tilt < 0.02) b.turn = a.turn;
+    const sweep = Math.atan2(Math.sin(b.turn - a.turn), Math.cos(b.turn - a.turn)); // the short way round
+    const r = a.r + (b.r - a.r) * k;
+    const tilt = a.tilt + (b.tilt - a.tilt) * k;
+    const turn = a.turn + sweep * k;
     controls.target.lerpVectors(flight.fromTarget, flight.toTarget, k);
+    camera.position.set(Math.sin(tilt) * Math.cos(turn), Math.sin(tilt) * Math.sin(turn), Math.cos(tilt)).multiplyScalar(r).add(controls.target);
     if (t === 1) flight = null;
   }
   controls.update();
@@ -2122,7 +2143,7 @@ function focusSection(key) {
   rememberView();
   state.selected = null;
   recolour();
-  flyTo(centre.clone().add(direction.multiplyScalar(reach * 1.25)), centre);
+  flyTo(centre.clone().add(direction.multiplyScalar(Math.max(reach * 1.25, fitDistance(box, direction)))), centre);
 }
 
 // Any click on something that belongs to an object (a Data group or row, a Finding, a part in 3D)
@@ -2172,8 +2193,12 @@ function focusPart(mesh) {
   const radial = (v) => v.clone().sub(axis.clone().multiplyScalar(v.dot(axis)));
   let aim = part.getCenter(new THREE.Vector3());
   const out = radial(aim.clone().sub(axisPoint));
-  if (out.length() < diameter * 0.1) {
+  // A part on the axis keeps the side it is seen from: with the turn below added on every click, each
+  // click on the shell or a head sent the camera another 45 degrees round, without end.
+  const onAxis = out.length() < diameter * 0.1;
+  if (onAxis) {
     out.copy(radial(camera.position.clone().sub(controls.target)));
+    if (out.lengthSq() < 1e-6) out.set(...HOME_FROM).copy(radial(out)); // looking along the axis: the usual side
   } else {
     // A nozzle is drawn from the vessel axis outwards, so the middle of its box can be inside the
     // shell: aim near its outer end, the flange, instead.
@@ -2188,11 +2213,12 @@ function focusPart(mesh) {
   // its bore), so turn part of the way round the vessel axis to see it side-on against the shell.
   // The rise only counts across the nozzle: on top of a lying vessel "up" is the nozzle's own axis.
   out.normalize();
-  const round = axis.clone().cross(out).normalize().multiplyScalar(FOCUS_TURN);
+  const round = axis.clone().cross(out).normalize().multiplyScalar(onAxis ? 0 : FOCUS_TURN);
   const up = new THREE.Vector3(0, 0, 1);
   const rise = up.sub(out.clone().multiplyScalar(up.dot(out))).multiplyScalar(FOCUS_RISE);
   const direction = out.clone().add(round).add(rise).normalize();
-  const distance = Math.max(part.getSize(new THREE.Vector3()).length() * FOCUS_SIZES, diameter * FOCUS_DIAMETERS);
+  // Far enough to see the whole part in this panel, tall or narrow (the 3D shrinks beside the drawing).
+  const distance = Math.max(part.getSize(new THREE.Vector3()).length() * FOCUS_SIZES, diameter * FOCUS_DIAMETERS, fitDistance(part, direction));
   rememberView();
   flyTo(aim.clone().add(direction.multiplyScalar(distance)), aim);
 }
