@@ -8,6 +8,7 @@ land in the human review queue instead of being guessed silently.
 
 from __future__ import annotations
 
+import math
 import re
 from collections import defaultdict
 from dataclasses import replace
@@ -47,6 +48,7 @@ HEAD_DEPTH_RATIO = {
     "torispherical": 0.194,
     "flat": 0.0,
     "conical": 0.5,
+    "dome": 0.134,  # crown radius = diameter, the middle of API 650's 0.8 D to 1.2 D
 }
 DEFAULT_HEAD_KIND = "ellipsoidal_2_1"
 DEFAULT_EQUIPMENT_TYPE = "vertical_vessel"
@@ -60,12 +62,36 @@ DEFAULT_SADDLE_CLEARANCE_MM = 600.0  # base of the saddles to the bottom of the 
 DEFAULT_SADDLE_SPACING_RATIO = 0.6  # of TL-TL: saddles about 0.2 L in from each tangent line
 DEFAULT_PROJECTION_OUTSIDE_MM = 200.0  # flange face beyond the shell outer surface
 HEAD_NOZZLE_OFFSET_RATIO = 0.5  # of the outer radius
+DEFAULT_LEG_ANGLE_DEG = 45.0  # first leg, when the drawing does not show how legs stand
+SAME_DIRECTION_DEG = 1.0  # a head nozzle stands on a side outlet drawn in its direction
+MID_RUN_CONFIDENCE = 0.4  # standing on a run is read; mid-run is only where to put it
+HEAD_FACE_STANDOUT_MM = 200.0  # a head nozzle's face above the head, when not read
+MIN_HEAD_STANDOUT_MM = 50.0  # a face closer to the head than this is inside it
 MIN_STANDOUTS = 3  # read standouts needed to tell what a schedule measures them from
 FRAME_MATCHES = 3  # nozzles a page must match another document on to take its elevation frame
+# A page alone takes the tangent line frame when as written at most half its nozzles are on
+# the vessel and moved there at least 80 %; a head nozzle may stand this far above its head.
+OFF_VESSEL_SHARE = 0.5
+ON_VESSEL_SHARE = 0.8
+HEAD_STANDOUT_ALLOWANCE_MM = 1500.0
 MIN_SIDE_GAP_PT = 100.0  # label columns this far apart sit on the two sides of the vessel
 EAST_DEG, WEST_DEG = 90.0, 270.0
 MIN_SIDE_LABELS = 2
 DEFAULT_CONFIDENCE = 0.2
+# A plate thicker than this share of the shell diameter (or this many mm) is a misreading.
+THICKNESS_PATHS = ("shell.thickness", "heads.top.thickness", "heads.bottom.thickness")
+MAX_THICKNESS_SHARE = 0.1
+MAX_THICKNESS_MM = 300.0
+CROWN_SHARE = (0.7, 2.5)  # a dome roof's sphere radius, in tank diameters (API 650: 0.8 - 1.2)
+COURSES_SHORT_OF_TL = 0.02  # shell courses stop short of the TLs by the heads' straight flanges
+SKIRT_SHORT_OF_HEIGHT = 0.1  # a skirt meets its head below the tangent line
+# Guessed orientations are turned apart so no two nozzles are drawn inside each other.
+SPREAD_STEP_DEG = 10.0
+SPREAD_STEPS = 9  # up to 90 deg either way from the guess
+CLEAR_MM = 50.0  # between two flanges
+FLANGE_OD_RATIO = 1.3  # flange outside diameter ~ 1.3 DN + 100 mm (B16.5 class 150/300)
+FLANGE_OD_ADD_MM = 100.0
+FALLBACK_DN = 100.0
 # Machine packages: readings of vessel parts on their drawings (a motor's Ø, a "head" note) are
 # noise, and the envelope defaults below only stand until the drawing gives the real size.
 VESSEL_ONLY_PATHS = ("shell.", "heads.", "support.")
@@ -74,6 +100,8 @@ DEFAULT_PACKAGE_MM = {
     "compressor": {"length": 6000.0, "width": 3000.0, "height": 3500.0, "base_height": 500.0},
 }
 PACKAGE_WIDTH_RATIO = 0.4  # of the length, when only the length is read
+SHAFT_HEIGHT_RATIO = 0.4  # of the machines' height over the base: where the shaft line runs
+TERMINAL_CLEARANCE_MM = 150.0  # the lowest terminal point stands at least this far above the base
 
 
 def _agree(a: float | str, b: float | str, relative: bool = True) -> bool:
@@ -174,6 +202,12 @@ def _context_rank(path: str, cluster: list[Candidate]) -> int:
     if path == "equipment_type":
         return 2 if "saddles" in owners else 0
     if path.startswith("nozzles."):
+        # A radius or an angle written in the schedule beats one read off a plan view, whose
+        # circle may be the foundation's and whose labels may belong to the next bubble.
+        if path.endswith((".offset", ".orientation")) and any(
+            c.source.region_kind == "nozzle_schedule" for c in cluster
+        ):
+            return 3
         return 2 if "nozzle" in owners else 1
     return 0
 
@@ -346,7 +380,13 @@ def _derive_support(eq: Equipment) -> None:
     if not eq.horizontal:
         _fill(eq, "support.height", _default(DEFAULT_SUPPORT_HEIGHT_MM, "mm", "not found"))
         _fill(eq, "support.kind", _default("skirt", None, "not found"))
+        if eq.support.kind.value != "legs":
+            eq.support.orientation = Value()  # how legs project: nothing to say for a skirt
+        else:
+            note = "not read: legs on the diagonals"
+            _fill(eq, "support.orientation", _default(DEFAULT_LEG_ANGLE_DEG, "deg", note))
         return
+    eq.support.orientation = Value()
     _fill(eq, "support.kind", _default("saddles", None, "horizontal vessel"))
     diameter, thickness = eq.shell.inner_diameter.number, eq.shell.thickness.number
     if diameter is not None and thickness is not None:
@@ -396,12 +436,83 @@ def _plan_offsets_to_mm(eq: Equipment) -> None:
         value.sources[0] = source = source.model_copy()
         source.original_value, source.original_unit = value.number, "vessel radius"
         source.reference = "axis"
-        value.value, value.unit = round(value.number * outer), "mm"
+        value.value, value.unit = float(round(value.number * outer)), "mm"
         value.checks.append(f"plan share x shell outer radius {outer:g} mm")
+
+
+def _keep_cover_flange(eq: Equipment) -> None:
+    """A body flange diameter belongs to a flat cover and stands out of the shell; a reading
+    on any other top head is the flange of something else."""
+    head = find_head(eq, "top")
+    if head is None or head.flange_diameter.number is None:
+        return
+    diameter, thickness = eq.shell.inner_diameter.number, eq.shell.thickness.number
+    outside = (diameter or 0.0) + 2 * (thickness or 0.0)
+    if head.kind.value != "flat" or head.flange_diameter.number <= outside:
+        head.flange_diameter = Value()
+
+
+def _roof_sphere(radius: float, diameter: float) -> bool:
+    """A dome roof's sphere is about as wide as the tank: a smaller radius is a detail's."""
+    return CROWN_SHARE[0] * diameter <= radius <= CROWN_SHARE[1] * diameter
+
+
+def _course_thickness(eq: Equipment) -> Value | None:
+    """The thickness most of the shell is built with, when its courses are read."""
+    lengths: dict[float, float] = defaultdict(float)
+    inputs = []
+    for course in eq.shell.courses:
+        if course.thickness.number is not None and course.length.number is not None:
+            lengths[course.thickness.number] += course.length.number
+            inputs.append(course.thickness)
+    if not lengths:
+        return None
+    thickness = max(lengths, key=lambda t: lengths[t])
+    return _derived(thickness, "mm", inputs, "shell courses: thickness of most of the length")
+
+
+def _course_diameters(eq: Equipment) -> tuple[Value, Value] | None:
+    """Inside diameters at the bottom and top tangent lines of a shell of several diameters."""
+    courses = eq.shell.courses
+    if not courses or any(c.inner_diameter.number is None for c in courses):
+        return None
+    last = courses[-1]
+    top = last.top_inner_diameter if last.top_inner_diameter.known else last.inner_diameter
+    return courses[0].inner_diameter, top
+
+
+def _main_diameter_from_courses(eq: Equipment) -> None:
+    """A shell of several diameters: its main inside diameter is the longest section's, the
+    same in every revision (a read `I.D. 2600` of the short bottom section, or a ring's
+    `I.D. 2846`, is not the shell's); the reading it replaces is reported."""
+    courses = [c for c in eq.shell.courses if c.inner_diameter.number and c.length.number]
+    if not courses or len(courses) != len(eq.shell.courses):
+        return
+    read = eq.shell.inner_diameter
+    longest = max(courses, key=lambda c: c.length.number)
+    if read.number and _agree(read.number, longest.inner_diameter.number):
+        return
+    note = "the longest shell section's inside diameter"
+    eq.shell.inner_diameter = _derived(
+        longest.inner_diameter.number, "mm", [longest.inner_diameter], note
+    )
+    if read.number:
+        eq.findings.append(
+            Finding(
+                path="shell.inner_diameter",
+                severity="conflict",
+                message=f"shell.inner_diameter: {read.number:g} mm read is not the main "
+                f"(longest) section's; {longest.inner_diameter.number:g} mm used",
+                sources=read.sources,
+            )
+        )
 
 
 def _derive(eq: Equipment) -> None:
     _derive_type(eq)
+    _main_diameter_from_courses(eq)
+    if (from_courses := _course_thickness(eq)) is not None:
+        _fill(eq, "shell.thickness", from_courses)
     _fill(eq, "shell.thickness", _default(DEFAULT_SHELL_THICKNESS_MM, "mm", "not found"))
     _fill(eq, "shell.inner_diameter", _default(PLACEHOLDER_INNER_DIAMETER_MM, "mm", "placeholder"))
     _fill(eq, "shell.tangent_length", _default(PLACEHOLDER_TANGENT_LENGTH_MM, "mm", "placeholder"))
@@ -412,16 +523,32 @@ def _derive(eq: Equipment) -> None:
                 note = "course material not stated: shell material"
                 derived = _derived(eq.design.material.value, None, [eq.design.material], note)
                 _fill(eq, f"shell.courses.{number}.material", derived)
-    diameter = eq.shell.inner_diameter
+    ends = _course_diameters(eq)  # a shell of several diameters: each head closes its own
     for position in ("top", "bottom"):
+        diameter = eq.shell.inner_diameter
+        if ends:
+            diameter = ends[0] if position == "bottom" else ends[1]
+        head = find_head(eq, position)
+        crown = head.crown_radius if head else Value()
+        if crown.number and diameter.number and not _roof_sphere(crown.number, diameter.number):
+            head.crown_radius = crown = Value()  # a detail's radius, not the roof's
+        if crown.number:
+            note = "a roof sphere radius is written: dome roof"
+            _fill(eq, f"heads.{position}.kind", _derived("dome", None, [crown], note))
         _fill(eq, f"heads.{position}.kind", _default(DEFAULT_HEAD_KIND, None, "not found"))
         head = find_head(eq, position)
+        if head.kind.value == "dome" and crown.number and diameter.number:
+            rise = crown.number - math.sqrt(crown.number**2 - (diameter.number / 2) ** 2)
+            note = "dome roof: rise of a sphere of the crown radius over the shell"
+            rise_value = _derived(round(rise, 1), "mm", [crown, diameter], note)
+            _fill(eq, f"heads.{position}.depth", rise_value)
         ratio = HEAD_DEPTH_RATIO.get(str(head.kind.value), HEAD_DEPTH_RATIO[DEFAULT_HEAD_KIND])
         if diameter.number is not None:
             note = f"{head.kind.value}: depth = {ratio} x ID"
             depth = round(diameter.number * ratio, 1)
             _fill(eq, f"heads.{position}.depth", _derived(depth, "mm", [head.kind, diameter], note))
     eq.heads.sort(key=lambda h: h.position != "top")
+    _keep_cover_flange(eq)
     _nozzles_to_base(eq)
     _projections_to_axis(eq)
     _plan_offsets_to_mm(eq)
@@ -468,6 +595,62 @@ def _standout_from_tangent(eq: Equipment, nozzle: Nozzle, axial: bool) -> bool:
     projection = _read_projection(nozzle)
     radius_out = (eq.shell.inner_diameter.number or 0) / 2 + (eq.shell.thickness.number or 0)
     return axial and projection is not None and projection < radius_out
+
+
+def _face_past_head(nozzle: Nozzle, tls: tuple[float, float]) -> Value | None:
+    """A horizontal vessel's head nozzle drawn past a tangent line, with its standout from that
+    line: its face stands the standout beyond it, along the axis."""
+    projection = _read_projection(nozzle)
+    where = nozzle.location.value
+    if (
+        projection is None
+        or where not in ("top_head", "bottom_head")
+        or not _was_read(nozzle.location)
+    ):
+        return None
+    top = where == "top_head"
+    face = tls[1] + projection if top else tls[0] - projection
+    side, sign = ("right", "+") if top else ("left", "-")
+    note = f"{side} head nozzle: its tangent line {sign} standout"
+    return _derived(round(face, 1), "mm", [nozzle.projection, nozzle.location], note)
+
+
+def _through_skirt(eq: Equipment, nozzle: Nozzle, bottom_tl: float, radius_out: float) -> bool:
+    """A bottom head nozzle below its head, on a skirt, whose read standout reaches past the
+    shell: the pipe cannot go on down inside the skirt, so it turns out level through it."""
+    if eq.horizontal or eq.support.kind.value != "skirt":
+        return False
+    head = find_head(eq, "bottom")
+    depth = head.depth.number if head and head.depth.number is not None else 0.0
+    projection, elevation = _read_projection(nozzle), nozzle.elevation.number
+    return (
+        projection is not None
+        and elevation is not None
+        and projection > radius_out
+        and elevation < bottom_tl - depth
+    )
+
+
+def _was_read(value: Value) -> bool:
+    return value.known and bool(value.sources) and value.sources[0].method != "default"
+
+
+def _carrier(eq: Equipment, nozzle: Nozzle) -> Nozzle | None:
+    """The gooseneck a top head nozzle stands on (a vent on its level run): a side outlet of
+    the top head drawn in the nozzle's direction, with the nozzle's face above its run."""
+    face = nozzle.elevation.number
+    if face is None or nozzle.location.value != "top_head" or not _was_read(nozzle.orientation):
+        return None
+    for other in eq.nozzles:
+        run = other.elevation.number
+        if other is nozzle or other.location.value != "top_head" or run is None:
+            continue
+        if other.outlet.value != "side" or not _was_read(other.orientation):
+            continue
+        gap = abs((other.orientation.number - nozzle.orientation.number + 180) % 360 - 180)
+        if gap <= SAME_DIRECTION_DEG and face > run:
+            return other
+    return None
 
 
 def _drawn_sides(eq: Equipment) -> dict[str, float]:
@@ -546,6 +729,8 @@ def _derive_nozzles(eq: Equipment) -> None:
                     "top head nozzle: top T.L. + standout",
                 ),
             )
+        if nozzle.elevation.number is None and tls and eq.horizontal:
+            _fill(eq, f"{base}.elevation", _face_past_head(nozzle, tls) or Value())
         elevation = nozzle.elevation.number
         if not nozzle.location.known:
             if tls and elevation is not None:
@@ -569,18 +754,142 @@ def _derive_nozzles(eq: Equipment) -> None:
         if location == "shell" and radius_out is not None:
             projection = round(radius_out + DEFAULT_PROJECTION_OUTSIDE_MM, 1)
             _fill(eq, f"{base}.projection", _default(projection, "mm", "shell OD/2 + 200"))
+        carrier = _carrier(eq, nozzle) if location in head_nozzles else None
+        if carrier is not None and carrier.projection.number is not None:
+            inputs = [carrier.projection, carrier.orientation, nozzle.orientation]
+            note = f"stands on {carrier.mark}'s level run (same direction, face beyond it): mid-run"
+            offset = _derived(round(carrier.projection.number / 2), "mm", inputs, note)
+            offset.confidence = min(offset.confidence, MID_RUN_CONFIDENCE)  # where along: a guess
+            _fill(eq, f"{base}.offset", offset)
         if location in head_nozzles:
             # First nozzle of a head on the axis, the rest spread out so they do not overlap.
             first = head_nozzles[location] == 0
             offset = 0.0 if first else round(radius_out or 0.0) * HEAD_NOZZLE_OFFSET_RATIO
             head_nozzles[location] += 1
             _fill(eq, f"{base}.offset", _default(offset, "mm", "head nozzle position not found"))
+            if tls:
+                _clear_of_head(eq, nozzle, tls)
+        if (
+            location == "bottom_head"
+            and tls
+            and radius_out is not None
+            and _through_skirt(eq, nozzle, tls[0], radius_out)
+        ):
+            inputs = [nozzle.projection, nozzle.elevation, eq.support.kind]
+            note = "below its head on a skirt, reaching past the shell: out through the skirt"
+            _fill(eq, f"{base}.outlet", _derived("side", None, inputs, note))
         side = drawn_side.get(nozzle.mark)
         if side is not None:
             note = "not stated: side it is drawn on in the elevation view"
             _fill(eq, f"{base}.orientation", _default(side, "deg", note))
         _fill(eq, f"{base}.orientation", _default(0.0, "deg", "not found"))
+    if radius_out is not None:
+        _spread_default_orientations(eq, radius_out)
     eq.nozzles.sort(key=lambda n: (len(n.mark), n.mark))
+
+
+def _head_shape(eq: Equipment, top: bool) -> tuple[str, float, float] | None:
+    """(kind, outer radius, outer depth) of a head, as the geometry draws it."""
+    head = find_head(eq, "top" if top else "bottom")
+    ends = _course_diameters(eq)
+    diameter = (ends[1] if top else ends[0]) if ends else eq.shell.inner_diameter
+    if head is None or head.depth.number is None or diameter.number is None:
+        return None
+    wall = (head.thickness.number if head.thickness.known else eq.shell.thickness.number) or 0.0
+    return str(head.kind.value), diameter.number / 2 + wall, head.depth.number + wall
+
+
+def _head_height(kind: str, radius: float, depth: float, offset: float) -> float:
+    """How far a head's outer surface stands out of its tangent line at `offset` from the axis
+    (the outline the geometry revolves: a sphere for a dome, a cone, else an ellipse)."""
+    if offset >= radius or depth <= 0:
+        return 0.0
+    if kind == "dome":
+        sphere = (radius**2 + depth**2) / (2 * depth)
+        return depth - sphere + math.sqrt(sphere**2 - offset**2)
+    if kind == "conical":
+        return depth * (1 - offset / radius)
+    return depth * math.sqrt(1 - (offset / radius) ** 2)
+
+
+def _offset_at_height(kind: str, radius: float, depth: float, height: float) -> float:
+    """Distance from the axis where a head's outer surface stands `height` out of its tangent
+    line (0 < height < depth): the inverse of `_head_height`."""
+    if kind == "dome":
+        sphere = (radius**2 + depth**2) / (2 * depth)
+        return math.sqrt(sphere**2 - (sphere - depth + height) ** 2)
+    if kind == "conical":
+        return radius * (1 - height / depth)
+    return radius * math.sqrt(1 - (height / depth) ** 2)
+
+
+def _clear_of_head(eq: Equipment, nozzle: Nozzle, tls: tuple[float, float]) -> None:
+    """A head nozzle whose read face would lie inside the head at its guessed offset (a roof
+    nozzle written `23135` on a dome rising to 24200 at its centre) stands where the head's
+    surface is a standout below its face."""
+    if not _was_read(nozzle.elevation) or _was_read(nozzle.offset):
+        return
+    top = nozzle.location.value == "top_head"
+    shape = _head_shape(eq, top)
+    if shape is None:
+        return
+    kind, radius, depth = shape
+    face = nozzle.elevation.number - tls[1] if top else tls[0] - nozzle.elevation.number
+    guessed = _head_height(kind, radius, depth, nozzle.offset.number or 0.0)
+    height = face - HEAD_FACE_STANDOUT_MM
+    if face >= guessed + MIN_HEAD_STANDOUT_MM or not 0 < height < depth:
+        return
+    head = find_head(eq, "top" if top else "bottom")
+    note = "its face would be inside the head: where the head stands a standout below the face"
+    at = round(_offset_at_height(kind, radius, depth, height))
+    offset = _derived(at, "mm", [nozzle.elevation, head.depth], note)
+    offset.confidence = min(offset.confidence, MID_RUN_CONFIDENCE)  # how far out: a guess
+    nozzle.offset = offset
+
+
+def _flange_radius(nozzle: Nozzle) -> float:
+    return (FLANGE_OD_RATIO * (nozzle.size_dn.number or FALLBACK_DN) + FLANGE_OD_ADD_MM) / 2
+
+
+def _clash(a: Nozzle, angle: float, b: Nozzle, radius_out: float) -> bool:
+    """Two shell nozzles closer at the shell than their flanges are wide."""
+    turn = abs((angle - b.orientation.number + 180) % 360 - 180)
+    arc = radius_out * math.radians(turn)
+    gap = abs(a.elevation.number - b.elevation.number)
+    return math.hypot(arc, gap) < _flange_radius(a) + _flange_radius(b) + CLEAR_MM
+
+
+def _spread_default_orientations(eq: Equipment, radius_out: float) -> None:
+    """A defaulted orientation (the side a nozzle is drawn on, or 0) is a guess, but two
+    nozzles at one guessed spot would be drawn inside each other: turn each guessed one, in
+    steps from its guess, to the first angle clear of the nozzles already placed."""
+    shell = [
+        n
+        for n in eq.nozzles
+        if n.location.value == "shell"
+        and _was_read(n.elevation)
+        and n.orientation.number is not None
+        and n.state.value != "deleted"
+    ]
+    placed = [n for n in shell if _was_read(n.orientation)]
+    guessed = [n for n in shell if not _was_read(n.orientation)]
+    # The largest keep their guess: a manhole stays on its side, instruments move around it.
+    guessed.sort(key=lambda n: -(n.size_dn.number or 0.0))
+    for nozzle in guessed:
+        guess = nozzle.orientation.number
+        turns = [k * SPREAD_STEP_DEG * sign for k in range(SPREAD_STEPS + 1) for sign in (1, -1)]
+        angle = next(
+            (
+                (guess + turn) % 360
+                for turn in turns
+                if not any(_clash(nozzle, (guess + turn) % 360, o, radius_out) for o in placed)
+            ),
+            guess,
+        )
+        if angle != guess:
+            note = f"{nozzle.orientation.sources[0].raw_text}; turned to clear the nozzles there"
+            nozzle.orientation = _default(round(angle, 1), "deg", note)
+        placed.append(nozzle)
 
 
 def _normalize_elevation(eq: Equipment, value: Value) -> None:
@@ -635,18 +944,19 @@ def _check(eq: Equipment, value: Value, path: str, ok: bool, name: str, message:
 
 def _check_courses(eq: Equipment) -> None:
     """Courses stack along their whole part: their lengths add up to the TL-TL (shell) or to
-    the support height (skirt). If not, a course was missed or misread: every course length
-    loses confidence and one warning says by how much."""
-    for group, total, name in (
-        ("shell", eq.shell.tangent_length, "TL-TL"),
-        ("support", eq.support.height, "skirt height"),
+    the support height (skirt), less the heads' straight flanges (shell) or the joint of the
+    skirt on its head below the tangent line. If not, a course was missed or misread: every
+    course length loses confidence and one warning says by how much."""
+    for group, total, name, short in (
+        ("shell", eq.shell.tangent_length, "TL-TL", COURSES_SHORT_OF_TL),
+        ("support", eq.support.height, "skirt height", SKIRT_SHORT_OF_HEIGHT),
     ):
         lengths = [course.length for course in getattr(eq, group).courses]
         if not lengths or total.number is None or any(v.number is None for v in lengths):
             continue
         summed = sum(v.number for v in lengths)
         check = f"courses add up to the {name}"
-        ok = _agree(summed, total.number)
+        ok = _agree(summed, total.number) or (total.number * (1 - short) <= summed <= total.number)
         for value in lengths:
             was_failed = f"fail: {check}" in value.checks
             value.checks = [c for c in value.checks if not c.endswith(check)]
@@ -706,7 +1016,7 @@ def refresh_derived(eq: Equipment) -> Equipment:
     paths += [
         f"nozzles.{n.mark}.{field}"
         for n in eq.nozzles
-        for field in ("location", "projection", "offset")
+        for field in ("location", "projection", "offset", "outlet")
     ]
     for path in paths:
         value = get_value(eq, path)
@@ -743,6 +1053,22 @@ def _derive_package(eq: Equipment) -> None:
     defaults = DEFAULT_PACKAGE_MM.get(str(eq.equipment_type.value), DEFAULT_PACKAGE_MM["pump"])
     for field, value in defaults.items():
         _fill(eq, f"package.{field}", _default(value, "mm", f"typical {eq.equipment_type.value}"))
+    base, height = eq.package.base_height, eq.package.height
+    if eq.package.shaft_height.known or base.number is None or not height.number:
+        return
+    shaft = round(base.number + SHAFT_HEIGHT_RATIO * (height.number - base.number), 1)
+    note = f"{SHAFT_HEIGHT_RATIO} of the height over the base"
+    inputs = [base, height]
+    # Terminal points are measured from the shaft line: the lowest one is still on the package.
+    lowest = min((n.z for n in eq.nozzles if n.z.number is not None), key=lambda v: v.number,
+                 default=None)  # fmt: skip
+    if lowest is not None and -lowest.number + TERMINAL_CLEARANCE_MM > shaft:
+        shaft = -lowest.number + TERMINAL_CLEARANCE_MM
+        note = (
+            f"lowest terminal point {lowest.number:g} below the shaft + {TERMINAL_CLEARANCE_MM:g}"
+        )
+        inputs = [lowest]
+    _fill(eq, "package.shaft_height", _derived(shaft, "mm", inputs, note))
 
 
 def _to_base(eq: Equipment, cand: Candidate) -> Candidate:
@@ -761,9 +1087,12 @@ def _infer_frames(
     eq: Equipment, elevations: dict[str, list[Candidate]]
 ) -> dict[tuple[str, int | None], str]:
     """Move the elevations of a page that does not say what they are measured from (a data
-    sheet sketch with `EL.+0.00` on the tangent line but no `T.L.` word) to the bottom tangent
-    line when, moved there, they match another document on FRAME_MATCHES nozzles and on more
-    nozzles than as read. Returns the check to add to the fields of each moved page."""
+    sheet sketch with `EL.+0.00` on the tangent line but no `T.L.` word, a GA whose `B.T.L.`
+    is drawn as lines) to the bottom tangent line when, moved there, they match another
+    document on FRAME_MATCHES nozzles and on more nozzles than as read; or, with no other
+    document to match, when as read most of them would leave the vessel (below its bottom head,
+    under grade) and moved nearly all land on it. Returns the check to add to the fields of
+    each moved page."""
     offset = None if eq.horizontal else eq.support.height.number
     if not offset:
         return {}
@@ -771,16 +1100,19 @@ def _infer_frames(
     inferred = {}
     for page in sorted(p for p in pages if p[1] is not None):
         as_read = moved = 0
+        own_values = []
         for cands in elevations.values():
             own = [
                 c.value
                 for c in cands
                 if _unframed(c) and (c.source.document, c.source.page) == page
             ]
+            own_values += own[:1]
             others = [c.value for c in cands if not _unframed(c) and c.source.document != page[0]]
             as_read += any(_agree(v, o) for v in own for o in others)
             moved += any(_agree(v + offset, o) for v in own for o in others)
-        if moved < FRAME_MATCHES or moved <= as_read:
+        matched = moved >= FRAME_MATCHES and moved > as_read
+        if not matched and not _lands_when_moved(eq, own_values, offset):
             continue
         for path, cands in elevations.items():
             elevations[path] = [
@@ -792,8 +1124,28 @@ def _infer_frames(
         inferred[page] = (
             f"frame inferred: {page[0]} p{page[1]} read from the bottom tangent line, where it "
             f"matches the other documents on {moved} nozzles ({as_read} as written)"
+            if matched
+            else f"frame inferred: {page[0]} p{page[1]} read from the bottom tangent line, "
+            "where its nozzles land on the vessel (as written most would be off it)"
         )
     return inferred
+
+
+def _lands_when_moved(eq: Equipment, values: list[float], offset: float) -> bool:
+    """Elevations as written put most nozzles off the vessel (under its bottom head, below
+    grade) and moved up by the support height nearly all on it: they were measured from the
+    bottom tangent line."""
+    tls = _tangent_lines(eq)
+    diameter = eq.shell.inner_diameter.number
+    if tls is None or diameter is None or len(values) < FRAME_MATCHES:
+        return False
+    head = HEAD_DEPTH_RATIO[DEFAULT_HEAD_KIND] * diameter
+    low, high = tls[0] - head, tls[1] + head + HEAD_STANDOUT_ALLOWANCE_MM
+    on_as_read = sum(low <= v <= high for v in values)
+    on_moved = sum(low <= v + offset <= high for v in values)
+    return on_as_read <= OFF_VESSEL_SHARE * len(values) and on_moved >= ON_VESSEL_SHARE * len(
+        values
+    )
 
 
 def _assemble_mechanical(eq: Equipment, by_path: dict[str, list[Candidate]], tag: str) -> Equipment:
@@ -808,6 +1160,32 @@ def _assemble_mechanical(eq: Equipment, by_path: dict[str, list[Candidate]], tag
     _derive_package(eq)
     _run_checks(eq)
     return eq
+
+
+def _one_course_set(by_path: dict[str, list[Candidate]]) -> None:
+    """Courses come as a set: two documents dividing the shell differently (a data sheet's
+    early sketch, the GA's bill of materials) cannot be merged course by course. Keep the
+    preferred document's set (the GA) and drop the other's."""
+    for group in ("shell", "support"):
+        paths = [p for p in by_path if p.startswith(f"{group}.courses.")]
+        docs = {c.doc_kind for p in paths for c in by_path[p]}
+        if len(docs) < 2:
+            continue
+        keep = DEFAULT_DOC if DEFAULT_DOC in docs else sorted(docs)[0]
+        for path in paths:
+            by_path[path] = [c for c in by_path[path] if c.doc_kind == keep]
+            if not by_path[path]:
+                del by_path[path]
+
+
+def _plausible(eq: Equipment, path: str, cand: Candidate) -> bool:
+    """Readings no vessel can have: a shell plate thicker than a tenth of its diameter is a
+    length or a course size read as a thickness (`3000 x 26 THK` read as 3000)."""
+    diameter = eq.shell.inner_diameter.number
+    if path not in THICKNESS_PATHS or not isinstance(cand.value, int | float):
+        return True
+    limit = MAX_THICKNESS_SHARE * diameter if diameter else MAX_THICKNESS_MM
+    return 0 < cand.value <= min(limit, MAX_THICKNESS_MM)
 
 
 def assemble(
@@ -832,8 +1210,12 @@ def assemble(
     types = by_path.get("equipment_type")
     if types and resolve("equipment_type", types)[0].value in MECHANICAL_TYPES:
         by_path = {p: c for p, c in by_path.items() if not p.startswith(VESSEL_ONLY_PATHS)}
+    _one_course_set(by_path)
     for path in sorted(p for p in by_path if not p.startswith("nozzles.")):
-        value, finding = resolve(path, by_path[path])
+        cands = [c for c in by_path[path] if _plausible(eq, path, c)]
+        if not cands:
+            continue
+        value, finding = resolve(path, cands)
         set_value(eq, path, value)
         if finding:
             eq.findings.append(finding)

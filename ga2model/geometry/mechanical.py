@@ -1,56 +1,397 @@
 """Machine package (pump or compressor with its driver on a base) as a simplified model.
 
-The least data that still places the package: a base frame (length x width x base height), the
-machine train as one envelope above it, and the connections from the schedule, each sized by the
-standards. Connections whose position the drawing does not give stand in a row on top of the
-envelope, flagged for review, so the model shows what the package connects without pretending
-to know where.
+Frame (schema conventions): X along the shaft from the left end of the base, Y across it centred
+on the base, Z up from the bottom of the base.
 
-Frame: X along the shaft from one end of the base, Y across it (centred), Z up from the bottom.
+The train stands on the shaft line (`package.shaft_height`, `shaft_offset`): the driver, a
+coupling and the driven machine (a pump's casing with its bearing housing; a compressor's barrel
+behind a gearbox). Their lengths and diameters are typical shares of the base and of the shaft
+height, not read, and the parts say so for review. When a terminal point table places the
+process connections, the machine is centred under them.
+
+A pump's motor is a drum with a fan cowl, a large motor a box frame; a compressor is a barrel
+with a bearing housing at each end; couplings sit in a guard.
+
+Connections stand where the drawing puts them: at the table's X/Y/Z from the datum, facing out
+of the package from that point, their neck run from the casing when they stand over it. The
+package piping that carries the others is not modelled, so they stand alone where the table puts
+them. A connection whose position is not read has no geometry until an engineer places it, as a
+vessel nozzle (an element in the IFC, listed for review), never drawn at an invented spot.
 """
 
 from __future__ import annotations
 
-from ga2model.geometry.model import UP, Box, Part, flanged_nozzle, nozzle_paths
+import math
+import re
+from dataclasses import dataclass
+
+from ga2model.geometry.model import (
+    NOZZLE_SPEC_FIELDS,
+    UNPLACED_NOTE,
+    Box,
+    Cylinder,
+    Part,
+    Solid,
+    Vec3,
+    flanged_nozzle,
+    nozzle_paths,
+)
 from ga2model.schema import Equipment, Nozzle
 
-TRAIN_LENGTH_RATIO = 0.9  # the machine train covers this share of the base length
-TRAIN_WIDTH_RATIO = 0.6  # and this share of its width
-CONNECTION_STANDOUT_MM = 250.0  # flange face above the envelope top
-PACKAGE_PATHS = ["package.length", "package.width", "package.height", "package.base_height"]
-UNPLACED = "position not read from the drawing: placed in a row on top for review"
+# Shares of the base length along the shaft, from the driver end (typical, not read).
+TRAIN = {
+    "pump": {"margin": 0.04, "driver": 0.42, "coupling": 0.1, "gear": 0.0, "machine": 0.3},
+    "compressor": {"margin": 0.03, "driver": 0.3, "coupling": 0.05, "gear": 0.1, "machine": 0.25},
+}
+TRAIN_ORDER = ("driver", "coupling", "gear", "coupling2", "machine")
+FREE_END_SHARE = 0.2  # of the base past the machine when the driver stands off it
+MIN_DRIVER_SHARE = 0.5  # a machine placed so near the driver end leaves too little: lay it anew
+CASING_SHARE = 0.45  # of a pump's length: the casing; the rest is its bearing housing
+BEARING_RADIUS = 0.35  # of the casing radius
+MACHINE_RADIUS = 0.9  # of the shaft height over the base
+MAX_RADIUS_WIDTH = 0.42  # of the base width
+COUPLING_RADIUS = 0.2  # of the driver radius
+GEAR_WIDTH = 0.5  # of the base width
+FOOT_WIDTH = 1.2  # of a radius: the feet and pedestals under a machine
+FOOT_TOP = 0.5  # of a radius below the shaft: feet stop under the body, not beside it
+BODY_LENGTH = 0.85  # of a pump motor: the rest is its fan cowl
+COWL_RADIUS = 0.85  # of the motor radius
+BOX_MOTOR_WIDTH = 2.2  # of the radius: a large motor's frame is a box, not a drum
+SHAFT_RADIUS = 0.15  # of the radius: shaft ends between machines
+BARREL_SHARE = 0.7  # of a compressor's length: the barrel; bearing housings at both ends
+PEDESTAL_SHARE = 0.15  # of the barrel: each end pedestal when the process flanges point down
+END_BEARING_RADIUS = 0.45  # of the barrel radius
+GUARD_SIDE = 2.4  # coupling guard side, in coupling radii
+EMBED_MM = 30.0  # a neck runs this far into the casing it leaves
+UNROUTED_MM = 250.0  # a connection this far over the base stands on piping not modelled
+COOLER_LENGTH = 0.8  # of the driver: the housing over a large motor when the height says so
+TERMINAL_BOX = 0.35  # of the driver radius
+MIN_HOUSING = 0.5  # of the driver radius: less height over it is a flange or a box, not a housing
+STANDOUT_MM = 300.0  # flange face beyond the surface a connection leaves
+EDGE_MM = 300.0  # a terminal point this close to the base outline faces out of the base
+DEFAULT_DATUM_SHARE = 0.5  # datum X when the drawing gives coordinates but not their datum
+
+TEMPLATE_NOTE = "proportions typical of the machine, not read from the drawing"
+PLACED = "faces out of the package from where the terminal point table puts it"
+UNROUTED = "stands where the table puts it: the package piping to it is not modelled"
+POSITION_FIELDS = ("x", "y", "z")
+
+PROCESS = re.compile(r"SUCTION|DISCHARGE|PROCESS|STAGE")
+NOT_PROCESS = re.compile(r"SEAL|VENT|DRAIN|LUBE|OIL|AIR|PLAN|FILTER|SCRUBBER|SEPARATION")
+
+UP: Vec3 = (0.0, 0.0, 1.0)
+DOWN: Vec3 = (0.0, 0.0, -1.0)
 
 
-def _size(eq: Equipment, field: str) -> float:
+def _plus(a: Vec3, b: Vec3, k: float = 1.0) -> Vec3:
+    return (a[0] + k * b[0], a[1] + k * b[1], a[2] + k * b[2])
+
+
+@dataclass
+class Layout:
+    """The package's main sizes, with what each one stands on (read, derived or typical)."""
+
+    length: float
+    width: float
+    height: float
+    base: float
+    shaft_z: float
+    shaft_y: float
+    driver_at_start: bool
+    height_read: bool  # the overall height is the drawing's, not a typical one
+    shares: dict[str, float]
+    machine_centre: float | None  # X, when the process connections place the machine
+    radius_cap: float | None  # the casing stays inside the process flanges the table places
+    driver_off: float  # foundation beyond the base at the driver end: the driver stands on it
+
+    @property
+    def sign(self) -> float:
+        """+1 when the train runs along +X from the driver, -1 when it runs back."""
+        return 1.0 if self.driver_at_start else -1.0
+
+    def x(self, from_driver_end: float) -> float:
+        return from_driver_end if self.driver_at_start else self.length - from_driver_end
+
+    def along(self) -> Vec3:
+        return (self.sign, 0.0, 0.0)
+
+    @property
+    def radius(self) -> float:
+        rise = self.shaft_z - self.base
+        radius = min(MACHINE_RADIUS * rise, MAX_RADIUS_WIDTH * self.width)
+        if self.radius_cap is not None:
+            radius = min(radius, self.radius_cap)
+        return max(1.0, radius)
+
+    def shaft(self, x: float) -> Vec3:
+        return (x, self.shaft_y, self.shaft_z)
+
+
+def _number(eq: Equipment, field: str) -> float:
     value = getattr(eq.package, field).number
     if value is None:
         raise ValueError(f"package needs package.{field}; it has no default")
     return float(value)
 
 
-def _connection(nozzle: Nozzle, at: tuple[float, float, float]) -> Part:
-    solids, notes = flanged_nozzle(nozzle, at, UP, CONNECTION_STANDOUT_MM)
-    return Part(nozzle.mark, "nozzle", solids, nozzle_paths(nozzle, ()), [UNPLACED, *notes])
+def _process(nozzle: Nozzle) -> bool:
+    service = str(nozzle.service.value or "").upper()
+    return bool(PROCESS.search(service)) and not NOT_PROCESS.search(service)
+
+
+def _placed(nozzle: Nozzle) -> bool:
+    return all(getattr(nozzle, axis).number is not None for axis in ("x", "y", "z"))
+
+
+def _layout(eq: Equipment, connections: list[Nozzle]) -> Layout:
+    length, width = _number(eq, "length"), _number(eq, "width")
+    base, height = _number(eq, "base_height"), _number(eq, "height")
+    shaft_z = _number(eq, "shaft_height")
+    shaft_y = eq.package.shaft_offset.number or 0.0
+    kind = str(eq.equipment_type.value)
+    datum = _datum_x(eq)
+    process = [n for n in connections if _placed(n) and _process(n)]
+    centre = datum + sum(n.x.number for n in process) / len(process) if process else None
+    reach = min((math.hypot(n.y.number, n.z.number) for n in process), default=0.0)
+    cap = reach - STANDOUT_MM if reach > STANDOUT_MM else None
+    driver_end = eq.package.driver_end.value
+    if driver_end in ("start", "end"):
+        at_start = driver_end == "start"
+    else:  # the driver stands on the longer side of a placed machine, else at the left end
+        at_start = centre is None or centre >= length / 2
+    sources = eq.package.height.sources
+    height_read = bool(sources) and sources[0].method != "default"
+    shares = TRAIN.get(kind, TRAIN["pump"])
+    foundation = eq.package.foundation_length.number or 0.0
+    extra = foundation - length
+    off = extra if centre is None and extra >= shares["driver"] * length else 0.0
+    return Layout(
+        length, width, height, base, shaft_z, shaft_y, at_start, height_read, shares, centre, cap,
+        off,
+    )  # fmt: skip
+
+
+def _datum_x(eq: Equipment) -> float:
+    datum = eq.package.datum_x.number
+    return datum if datum is not None else DEFAULT_DATUM_SHARE * _number(eq, "length")
+
+
+def _train_spans(lay: Layout) -> dict[str, tuple[float, float]]:
+    """(start, end) of each machine of the train, measured from the driver end of the base:
+    laid from the driver end, or back from a machine the process connections place."""
+    total, shares = lay.length, lay.shares
+    sizes = {name: shares[name.rstrip("2")] * total for name in TRAIN_ORDER}
+    if not shares["gear"]:
+        sizes["gear"] = sizes["coupling2"] = 0.0
+    margin = shares["margin"] * total
+    spans: dict[str, tuple[float, float]] = {}
+    if lay.machine_centre is not None:
+        centre = lay.machine_centre if lay.driver_at_start else total - lay.machine_centre
+        end = centre - sizes["machine"] / 2
+        spans["machine"] = (end, end + sizes["machine"])
+        for name in reversed(TRAIN_ORDER[1:-1]):
+            spans[name] = (end - sizes[name], end)
+            end -= sizes[name]
+        driver = (max(margin, end - sizes["driver"]), end)
+        if driver[1] - driver[0] >= MIN_DRIVER_SHARE * sizes["driver"]:
+            spans["driver"] = driver
+            return spans
+    at = margin
+    if lay.driver_off:  # driver and coupling on their own foundation, before the base
+        spans["driver"] = (margin - lay.driver_off, -sizes["coupling"])
+        spans["coupling"] = (-sizes["coupling"], margin)
+        # The machines left on the base share its length out to the free end.
+        on_base = sum(sizes[n] for n in TRAIN_ORDER[2:])
+        room = total * (1 - 2 * shares["margin"] - FREE_END_SHARE)
+        for name in TRAIN_ORDER[2:]:
+            sizes[name] *= room / on_base
+    for name in TRAIN_ORDER:
+        if name in spans:
+            continue
+        spans[name] = (at, at + sizes[name])
+        at += sizes[name]
+    return spans
+
+
+def _driver_foundation(lay: Layout) -> Part:
+    """The block a driver off the base frame stands on, level with the top of the base."""
+    size = (lay.driver_off, lay.width, lay.base)
+    box = Box((lay.x(-lay.driver_off / 2), 0.0, lay.base / 2), size)
+    paths = ["package.foundation_length", "package.base_height"]
+    note = "driver off the base frame: block from the foundation length, level with the base"
+    return Part("Driver foundation", "support", [box], paths, [note])
+
+
+def _feet(lay: Layout, x_mid: float, length: float, radius: float) -> Box:
+    """Feet or pedestal from the top of the base up under the body of a machine."""
+    rise = max(1.0, lay.shaft_z - FOOT_TOP * radius - lay.base)
+    width = min(FOOT_WIDTH * radius, lay.width)
+    return Box((x_mid, lay.shaft_y, lay.base + rise / 2), (length, width, rise))
+
+
+def _driver(lay: Layout, span: tuple[float, float], drum: bool) -> Part:
+    """A pump motor is a drum with a fan cowl; a large motor a box frame with its cooler on
+    top when the read height leaves room for one."""
+    length = span[1] - span[0]
+    radius = lay.radius
+    x_mid = lay.x((span[0] + span[1]) / 2)
+    top = lay.shaft_z + radius
+    if drum:
+        body = BODY_LENGTH * length
+        solids: list[Solid] = [
+            Cylinder(lay.shaft(lay.x(span[1] - body)), lay.along(), body, radius),
+            Cylinder(lay.shaft(lay.x(span[0])), lay.along(), length - body, COWL_RADIUS * radius),
+        ]
+        box = TERMINAL_BOX * radius
+        solids.append(Box((x_mid, lay.shaft_y + radius, lay.shaft_z), (2 * box, 2 * box, 2 * box)))
+    else:
+        width = min(BOX_MOTOR_WIDTH * radius, lay.width)
+        frame = top - lay.base
+        solids = [Box((x_mid, lay.shaft_y, lay.base + frame / 2), (length, width, frame))]
+        housing = lay.height - top
+        if lay.height_read and housing >= MIN_HOUSING * radius:
+            size = (COOLER_LENGTH * length, width, housing)
+            solids.append(Box((x_mid, lay.shaft_y, top + housing / 2), size))
+    solids.append(_feet(lay, x_mid, length * 0.8, radius))
+    paths = ["package.height", "package.shaft_height", "package.shaft_offset", "package.driver_end"]
+    if lay.driver_off:
+        paths.append("package.foundation_length")
+    return Part("Driver", "driver", solids, paths, [TEMPLATE_NOTE])
+
+
+def _coupling(lay: Layout, span: tuple[float, float], name: str) -> Part:
+    """The shaft ends and the guard over the coupling between them."""
+    length = span[1] - span[0]
+    shaft = Cylinder(lay.shaft(lay.x(span[0])), lay.along(), length, SHAFT_RADIUS * lay.radius)
+    side = GUARD_SIDE * COUPLING_RADIUS * lay.radius
+    guard = Box(lay.shaft(lay.x((span[0] + span[1]) / 2)), (0.6 * length, side, side))
+    return Part(name, "coupling", [shaft, guard], ["package.shaft_height"], [TEMPLATE_NOTE])
+
+
+def _gearbox(lay: Layout, span: tuple[float, float]) -> Part:
+    rise = lay.shaft_z - lay.base
+    height = rise + 0.6 * lay.radius
+    size = (span[1] - span[0], GEAR_WIDTH * lay.width, height)
+    box = Box((lay.x((span[0] + span[1]) / 2), lay.shaft_y, lay.base + height / 2), size)
+    return Part("Gearbox", "gearbox", [box], ["package.shaft_height"], [TEMPLATE_NOTE])
+
+
+def _machine(eq: Equipment, lay: Layout, span: tuple[float, float]) -> Part:
+    """The driven machine: a pump's casing and bearing housing, a compressor's barrel."""
+    length, radius = span[1] - span[0], lay.radius
+    paths = ["package.shaft_height", "package.shaft_offset"]
+    if lay.machine_centre is not None:
+        paths.append("package.datum_x")
+    notes = [TEMPLATE_NOTE]
+    if eq.equipment_type.value == "pump":
+        casing = CASING_SHARE * length
+        bearing = length - casing
+        x_bearing, x_casing = lay.x(span[0]), lay.x(span[0] + bearing)
+        solids: list[Solid] = [
+            Cylinder(lay.shaft(x_bearing), lay.along(), bearing, BEARING_RADIUS * radius),
+            Cylinder(lay.shaft(x_casing), lay.along(), casing, radius),
+            _feet(lay, lay.x(span[0] + bearing + casing / 2), casing, radius),
+        ]
+    else:
+        barrel = BARREL_SHARE * length
+        end = (length - barrel) / 2
+        bearing = END_BEARING_RADIUS * radius
+        solids = [
+            Cylinder(lay.shaft(lay.x(span[0])), lay.along(), end, bearing),
+            Cylinder(lay.shaft(lay.x(span[0] + end)), lay.along(), barrel, radius),
+            Cylinder(lay.shaft(lay.x(span[1] - end)), lay.along(), end, bearing),
+        ]
+        if eq.package.process_outlet.value == "down":  # the flanges leave between two pedestals
+            pedestal = PEDESTAL_SHARE * barrel
+            for at in (span[0] + end + pedestal / 2, span[1] - end - pedestal / 2):
+                solids.append(_feet(lay, lay.x(at), pedestal, radius))
+        else:
+            solids.append(_feet(lay, lay.x((span[0] + span[1]) / 2), barrel, radius))
+    name = "Pump" if eq.equipment_type.value == "pump" else "Compressor"
+    return Part(name, "machine", solids, paths, notes)
+
+
+def _connection(
+    nozzle: Nozzle,
+    face: Vec3,
+    axis: Vec3,
+    placement: tuple[str, ...],
+    note: str,
+    length: float = STANDOUT_MM,
+) -> Part:
+    start = _plus(face, axis, -length)
+    solids, notes = flanged_nozzle(nozzle, start, axis, length)
+    return Part(nozzle.mark, "nozzle", solids, nozzle_paths(nozzle, placement), [note, *notes])
+
+
+def _outward(lay: Layout, point: Vec3, on_casing: bool) -> Vec3:
+    """A terminal point at the edge of the base faces out of it; one over the casing faces
+    away from the shaft, up or down; the rest stand up from the base."""
+    x, y, z = point
+    edges = [
+        (y - (-lay.width / 2), (0.0, -1.0, 0.0)),
+        (lay.width / 2 - y, (0.0, 1.0, 0.0)),
+        (x, (-1.0, 0.0, 0.0)),
+        (lay.length - x, (1.0, 0.0, 0.0)),
+    ]
+    gap, direction = min(edges, key=lambda e: e[0])
+    if gap <= EDGE_MM:
+        return direction
+    if on_casing and z < lay.shaft_z:
+        return DOWN
+    return UP
+
+
+def _placed_part(eq: Equipment, lay: Layout, nozzle: Nozzle, casing: tuple[float, float]) -> Part:
+    """A connection at its table position: its neck runs from the casing when it stands over
+    it; one up off the base stands on piping that is not modelled, so it is drawn alone there."""
+    datum = _datum_x(eq)
+    point = (
+        datum + float(nozzle.x.number or 0.0),
+        lay.shaft_y + float(nozzle.y.number or 0.0),
+        lay.shaft_z + float(nozzle.z.number or 0.0),
+    )
+    across = point[1] - lay.shaft_y
+    on_casing = casing[0] <= point[0] <= casing[1] and abs(across) < lay.radius
+    axis = _outward(lay, point, on_casing)
+    placement = ("x", "y", "z")
+    if on_casing and axis[2]:
+        surface = math.sqrt(lay.radius**2 - across**2)
+        length = max(abs(point[2] - lay.shaft_z) - surface + EMBED_MM, EMBED_MM)
+        return _connection(nozzle, point, axis, placement, PLACED, length)
+    part = _connection(nozzle, point, axis, placement, PLACED)
+    if _plus(point, axis, -STANDOUT_MM)[2] - lay.base >= UNROUTED_MM:
+        part.notes.append(UNROUTED)
+    return part
+
+
+def _unplaced(nozzle: Nozzle) -> Part:
+    """A connection whose position was not read: an element without geometry, its position
+    paths last so the review finding points at what is missing (as a vessel's nozzle)."""
+    base = f"nozzles.{nozzle.mark}"
+    paths = [f"{base}.{f}" for f in (*NOZZLE_SPEC_FIELDS, *POSITION_FIELDS)]
+    return Part(nozzle.mark, "nozzle", [], paths, [UNPLACED_NOTE])
 
 
 def build_mechanical_parts(eq: Equipment) -> list[Part]:
-    length, width = _size(eq, "length"), _size(eq, "width")
-    height, base = _size(eq, "height"), _size(eq, "base_height")
-    base_frame = Box((length / 2, 0.0, base / 2), (length, width, base))
-    train_height = max(height - base, base)
-    train = Box(
-        (length / 2, 0.0, base + train_height / 2),
-        (length * TRAIN_LENGTH_RATIO, width * TRAIN_WIDTH_RATIO, train_height),
-    )
-    parts = [
-        Part("Base frame", "support", [base_frame], PACKAGE_PATHS),
-        Part("Machine train", "machine", [train], PACKAGE_PATHS, ["envelope of the machines"]),
-    ]
     connections = [n for n in eq.nozzles if n.state.value != "deleted"]
-    top = base + train_height
-    for i, nozzle in enumerate(connections, start=1):
-        x = length * (1 - TRAIN_LENGTH_RATIO) / 2 + length * TRAIN_LENGTH_RATIO * i / (
-            len(connections) + 1
-        )
-        parts.append(_connection(nozzle, (x, 0.0, top)))
+    lay = _layout(eq, connections)
+    base = Box((lay.length / 2, 0.0, lay.base / 2), (lay.length, lay.width, lay.base))
+    base_paths = ["package.length", "package.width", "package.base_height"]
+    parts = [Part("Base frame", "support", [base], base_paths)]
+    if lay.driver_off:
+        parts.append(_driver_foundation(lay))
+    spans = _train_spans(lay)
+    parts.append(_driver(lay, spans["driver"], eq.equipment_type.value == "pump"))
+    parts.append(_coupling(lay, spans["coupling"], "Coupling"))
+    if spans["gear"][1] > spans["gear"][0]:
+        parts.append(_gearbox(lay, spans["gear"]))
+        parts.append(_coupling(lay, spans["coupling2"], "Coupling 2"))
+    parts.append(_machine(eq, lay, spans["machine"]))
+    casing = sorted(lay.x(at) for at in spans["machine"])
+    for nozzle in connections:
+        if _placed(nozzle):
+            parts.append(_placed_part(eq, lay, nozzle, (casing[0], casing[1])))
+        else:
+            parts.append(_unplaced(nozzle))
     return parts

@@ -9,6 +9,10 @@ Conventions (to be checked against the reference IFCs once the TR dataset is ava
 - Nozzle `elevation` is the Z of the nozzle axis (shell nozzles) or of the flange face
   (head nozzles), measured from that origin. `projection` is the distance from the vessel axis to
   the flange face (shell nozzles); `offset` the radial distance of a head nozzle from the axis.
+- A head nozzle with `outlet` = `side` leaves its head at `offset`, turns 90 deg and runs level
+  to a flange facing out at `orientation`: `elevation` is the Z of that level run's axis and
+  `projection` the distance from the vessel axis to its flange face (a gooseneck over the top
+  head, an outlet through the skirt). Without it a head nozzle runs straight along the axis.
 - Plan angle (`orientation`): 0 deg = plant North = +Y, growing clockwise seen from above.
 
 Horizontal vessels (`equipment_type = horizontal_vessel`, on saddles) reuse the same fields:
@@ -19,6 +23,19 @@ Horizontal vessels (`equipment_type = horizontal_vessel`, on saddles) reuse the 
   clockwise looking along +X (90 deg = -Y). `offset` keeps its meaning for head nozzles.
 - `support.spacing` is the centre-to-centre distance between the two saddles, centred on the
   shell.
+- `support.orientation` (legs): plan angle of the first leg; the others follow evenly round.
+- `heads.top.flange_diameter`: outside diameter of the body flange a flat top cover is bolted
+  to (the cover closes the shell at the top tangent line, which is the flange face).
+- `heads.top.kind` = `dome`: a storage tank's dome roof, a spherical cap of `crown_radius`
+  standing `depth` above the top of the shell.
+
+Machine packages (`equipment_type` pump or compressor) use `package` instead of shell and heads:
+- Frame: X along the shaft from the end of the base drawn on the left of the front view, Y across
+  it (+Y the side the plan view draws on top), centred on the base, Z up from the bottom of the
+  base.
+- `package.shaft_height` / `shaft_offset`: Z and Y of the shaft centreline.
+- Connection `x`, `y`, `z` (terminal point tables) are the flange face measured from the
+  drawing's datum: a point on the shaft centreline at `package.datum_x` along the base.
 """
 
 from __future__ import annotations
@@ -86,6 +103,10 @@ class Course(BaseModel):
     length: Value = Field(default_factory=Value)
     thickness: Value = Field(default_factory=Value)
     material: Value = Field(default_factory=Value)
+    # A shell of several diameters (a column wider at the bottom): the course's own inside
+    # diameter, and for a cone the one at its top end (empty: the same as at its bottom).
+    inner_diameter: Value = Field(default_factory=Value)
+    top_inner_diameter: Value = Field(default_factory=Value)
 
 
 class Shell(BaseModel):
@@ -101,6 +122,8 @@ class Head(BaseModel):
     kind: Value = Field(default_factory=Value)
     depth: Value = Field(default_factory=Value)
     thickness: Value = Field(default_factory=Value)
+    flange_diameter: Value = Field(default_factory=Value)  # bolted flat cover: body flange OD
+    crown_radius: Value = Field(default_factory=Value)  # dome roof: radius of its sphere
 
 
 class Nozzle(BaseModel):
@@ -116,6 +139,11 @@ class Nozzle(BaseModel):
     orientation: Value = Field(default_factory=Value)
     projection: Value = Field(default_factory=Value)
     offset: Value = Field(default_factory=Value)  # head nozzles: radial distance from the axis
+    # Machine packages: flange face from the drawing's datum (see the package conventions).
+    x: Value = Field(default_factory=Value)
+    y: Value = Field(default_factory=Value)
+    z: Value = Field(default_factory=Value)
+    outlet: Value = Field(default_factory=Value)  # head nozzles: side when it turns out level
     # Flange specification from the nozzle schedule; dimensions come from the standards.
     flange_type: Value = Field(default_factory=Value)  # WN, LWN, SO, SW, LJ, BL, IRN, THREADED
     schedule: Value = Field(default_factory=Value)  # SCH80, STD, XS...
@@ -128,6 +156,7 @@ class Support(BaseModel):
     kind: Value = Field(default_factory=Value)
     height: Value = Field(default_factory=Value)
     spacing: Value = Field(default_factory=Value)  # saddles: centre-to-centre distance
+    orientation: Value = Field(default_factory=Value)  # legs: plan angle of the first leg
     courses: list[Course] = Field(default_factory=list)  # skirt courses, from the base up
 
 
@@ -140,6 +169,13 @@ class Package(BaseModel):
     width: Value = Field(default_factory=Value)
     height: Value = Field(default_factory=Value)
     base_height: Value = Field(default_factory=Value)
+    shaft_height: Value = Field(default_factory=Value)
+    shaft_offset: Value = Field(default_factory=Value)
+    datum_x: Value = Field(default_factory=Value)
+    driver_end: Value = Field(default_factory=Value)  # start | end of the base along X
+    process_outlet: Value = Field(default_factory=Value)  # up | down: process flanges' side
+    # Foundation block longer than the base: the driver stands off the base frame, on it.
+    foundation_length: Value = Field(default_factory=Value)
 
 
 class DesignData(BaseModel):

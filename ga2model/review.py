@@ -17,6 +17,12 @@ REVIEW_FILE = "review.json"
 REVIEW_LOG_FILE = "review_log.jsonl"  # every decision in order, with the value as it stood before
 # Values the geometry cannot do without: when missing they are queued for the engineer to fill.
 REQUIRED = {"shell.inner_diameter": "mm", "shell.tangent_length": "mm"}
+# A pump or compressor package is built from its base and shaft line instead (no defaults).
+PACKAGE_FIELDS = ("length", "width", "height", "base_height", "shaft_height")
+PACKAGE_REQUIRED = {f"package.{field}": "mm" for field in PACKAGE_FIELDS}
+# Where a nozzle stands: on a vessel its elevation and angle, on a package X/Y/Z from its datum.
+POSITION_FIELDS = ("elevation", "orientation")
+PACKAGE_POSITION_FIELDS = ("x", "y", "z")
 # Checks that send a value back to the engineer whatever its confidence: one they marked as
 # wrong without knowing the right value, and one approved in an earlier revision that changed.
 FLAG_CHECK = "flagged by engineer"
@@ -30,12 +36,14 @@ def needs_engineer(value: Value) -> bool:
 
 
 def review_queue(eq: Equipment) -> list[str]:
-    missing = [p for p in REQUIRED if not (v := get_value(eq, p)) or not v.known]
+    required = PACKAGE_REQUIRED if eq.mechanical else REQUIRED
+    position = PACKAGE_POSITION_FIELDS if eq.mechanical else POSITION_FIELDS
+    missing = [p for p in required if not (v := get_value(eq, p)) or not v.known]
     missing += [
         f"nozzles.{n.mark}.{field}"
         for n in eq.nozzles
         if n.state.value != "deleted" and n.kind.value != "surface_sensor"
-        for field in ("size_dn", "elevation", "orientation", "state")
+        for field in ("size_dn", *position, "state")
         if not getattr(n, field).known
     ]
     weak = [
@@ -263,7 +271,7 @@ def apply_review(eq: Equipment, decisions: dict[str, dict]) -> Equipment:
             **{
                 **current.model_dump(),
                 "value": new,
-                "unit": current.unit or REQUIRED.get(path),
+                "unit": current.unit or (REQUIRED | PACKAGE_REQUIRED).get(path),
                 "confidence": 1.0,
                 "review": "corrected",
                 "sources": [source, *(s for s in current.sources if s.method != "human")],

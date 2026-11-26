@@ -63,7 +63,7 @@ commit message to **"Pull request title"**, and leave "Automatically delete head
 
 ## Run it
 By default (`--reader auto`) the pipeline reads with rules on the PDF text layer and vector lines
-**plus** the vision model `databricks-claude-haiku-5-5` on the team's Databricks workspace, for the
+**plus** the vision model `databricks-claude-opus-5-5` on the team's Databricks workspace, for the
 key fields and what the rules miss. The token comes from the Databricks CLI (`databricks auth login
 -p hack`, it lasts ~1 h); with no token or no network it says so and runs rules only. Force one with
 `--reader rules` (offline, free, deterministic) or `--reader rules+local`.
@@ -71,12 +71,13 @@ key fields and what the rules miss. The token comes from the Databricks CLI (`da
 Another model on the same workspace is one variable away:
 
 ```bash
-GA2MODEL_VLM_MODEL=databricks-claude-opus-5-5 uv run python -m ga2model.pipeline --tag BF-C-0003
+GA2MODEL_VLM_MODEL=databricks-claude-haiku-5-5 uv run python -m ga2model.pipeline --tag BF-C-0003
 databricks serving-endpoints list -p hack    # every endpoint the workspace serves
 ```
 
-Keep Haiku for `--all`: measured on the 6 hand-labelled TR GAs it matched Sonnet / Opus 5.5 at a
-fraction of the cost (Opus 5.5: ~6 s per drawing tile, BF-C-0003 rev1 end to end in 73 s).
+Haiku 5.5 is the cheap option for big `--all` runs: measured on the 6 hand-labelled TR GAs it
+matched Sonnet / Opus 5.5 at a fraction of the cost (Opus 5.5: ~6 s per drawing tile, BF-C-0003
+rev1 end to end in 73 s).
 
 For outlined or damaged PDF text, install the English language data once with
 `uv run python scripts/setup_ocr.py` (about 4 MB, cached outside git). PyMuPDF then runs OCR
@@ -97,7 +98,7 @@ GA2MODEL_OUTPUTS=outputs/tr uv run python -m ga2model.versioning log BF-C-0003  
 uv run uvicorn viewer.app:app --port 8000                     # viewer + review queue at http://localhost:8000
 ```
 
-Another vision model instead of Haiku (`GA2MODEL_VLM_URL`, `GA2MODEL_VLM_MODEL`, `GA2MODEL_VLM_KEY`): any
+Another vision model instead of Opus (`GA2MODEL_VLM_URL`, `GA2MODEL_VLM_MODEL`, `GA2MODEL_VLM_KEY`): any
 server with an OpenAI-compatible API. Tested with llama.cpp (CUDA build) + Qwen2.5-VL-7B Q4 on an 8 GB laptop GPU:
 
 ```bash

@@ -15,6 +15,9 @@ from ga2model.extract.vocab import clean_mark, marks_of
 from ga2model.ingest import Page, Token, union_bbox
 
 MIN_TANK_HEIGHT = 5000.0
+# `R30000`: a radius written bare (a radius in brackets is a reference dimension).
+CROWN_RADIUS = re.compile(r"R\s?(\d{4,6})")
+MIN_CROWN_RADIUS_MM = 5000.0
 MARK_TOL_HEIGHTS = 2.0
 
 
@@ -197,6 +200,24 @@ def _saddles(context: DrawingContext, dimensions: list[Dimension]) -> list[Candi
     return found
 
 
+def _dome_roof(context: DrawingContext) -> list[Candidate]:
+    """A storage tank's dome roof: its sphere radius, the largest radius the general view
+    writes (`R30000` over the roof; `R10000` is the shell, `(R8600)` places a roof nozzle).
+    Reconcile checks it is a roof's (about the tank's diameter) before it makes the roof a
+    dome of that radius."""
+    radii = [
+        (value, token)
+        for token in context.page.tokens
+        if (match := CROWN_RADIUS.fullmatch(normalize(token.text)))
+        and (value := numbers(match.group(1))[0]) >= MIN_CROWN_RADIUS_MM
+    ]
+    if not radii:
+        return []
+    value, token = max(radii, key=lambda r: r[0])
+    source = context.source([token], component="top_head")
+    return [Candidate("heads.top.crown_radius", value, "mm", source, "label")]
+
+
 def _tank_base(context: DrawingContext) -> tuple[list[Token], str] | None:
     zeros = [
         run
@@ -280,6 +301,7 @@ def frame_candidates(page: Page) -> list[Candidate]:
                     origin,
                 ),
             ]
+        found += _dome_roof(context)
         heights = [
             d
             for d in dimensions

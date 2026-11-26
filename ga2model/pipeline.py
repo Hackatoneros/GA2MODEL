@@ -3,7 +3,7 @@
     uv run python -m ga2model.pipeline --tag <TAG> [--rev rev1|rev2|all] [--reader auto]
     uv run python -m ga2model.pipeline --all
 
-Reader `auto` (default): rules + the vision model when it is reachable (Databricks Haiku 5.5 by
+Reader `auto` (default): rules + the vision model when it is reachable (Databricks Opus 5.5 by
 default, token from the `databricks` CLI), else rules only, saying so. `rules` forces rules only
 (fast, free, deterministic: what eval.check compares); `rules+local` requires the model.
 `rules+words` (opt-in, docs/HYBRID_READER.md): the model reads every text page as located
@@ -144,25 +144,8 @@ def publish(
         ifc_path.unlink(missing_ok=True)
         (out_dir / EQUIPMENT_FILE).write_text(eq.model_dump_json(indent=2), encoding="utf-8")
         return [f"no IFC: {err}"]
-    rendered = {part.name for part in parts if part.role == "nozzle"}
+    # Every active nozzle is a part (one not placed has no solids and says so in its notes).
     messages = {finding.message for finding in eq.findings}
-    for nozzle in eq.nozzles:
-        if (
-            nozzle.mark in rendered
-            or nozzle.state.value == "deleted"
-            or nozzle.kind.value == "surface_sensor"
-        ):
-            continue
-        message = f"geometry: {nozzle.mark} omitted from IFC: elevation is missing"
-        if message not in messages:
-            eq.findings.append(
-                Finding(
-                    path=f"nozzles.{nozzle.mark}.elevation",
-                    severity="warning",
-                    message=message,
-                    sources=nozzle.state.sources,
-                )
-            )
     for part in parts:
         for note in part.notes:
             message = f"geometry: {part.name}: {note}"
