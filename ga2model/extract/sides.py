@@ -80,6 +80,17 @@ def _on_axis(page: Page, view: _View, y: float) -> Segment | None:
     return None
 
 
+def _face_on(page: Page, view: _View, y: float) -> bool:
+    """A flange drawn face on, centred on the vessel axis at height `y` (pointing at or away
+    from the viewer)."""
+    return any(
+        abs(c.cx - view.axis) <= FACE_TOL_PT
+        and abs(c.cy - y) <= FACE_TOL_PT
+        and FLANGE_PT[0] <= 2 * c.r <= FLANGE_PT[1]
+        for c in page.circles
+    )
+
+
 def _drawn_at(faces: list[Segment], y: float) -> bool:
     return any(min(s.y0, s.y1) <= y <= max(s.y0, s.y1) for s in faces)
 
@@ -200,5 +211,45 @@ def side_candidates(page: Page, schedule: list[Candidate], positions: list[Candi
             Candidate(
                 f"nozzles.{mark}.orientation", angle, "deg", source, "dimension", SETTLE_BONUS
             )
+        )
+    settled = {c.path.split(".")[1] for c in found if c.path.endswith(".orientation")}
+    found += _spare_slots(page, view, written, angles, projections, placed, settled)
+    return found
+
+
+def _spare_slots(
+    page: Page,
+    view: _View,
+    written: dict[str, float],
+    angles: dict[str, set[float]],
+    projections: dict[str, float],
+    placed: dict[float, list[float]],
+    settled: set[str],
+) -> list[Candidate]:
+    """A nozzle the plan never names, drawn face on on the axis line, takes the axis direction
+    whose stack holds a spare mark: one the plan also writes, and the drawing places,
+    elsewhere (`L1` under 180° and 270° while `L3` is missing)."""
+    elsewhere = {m for angle, _ in placed.items() for m in angles if angle in angles[m]}
+    spare = {
+        angle
+        for angle in ON_AXIS
+        for m, options in angles.items()
+        if angle in options and len(options) > 1 and m not in settled and m in elsewhere
+    }
+    if len(spare) != 1:
+        return []
+    angle = spare.pop()
+    found = []
+    for mark, elevation in written.items():
+        if mark in angles or mark in settled or mark not in projections:
+            continue
+        if not _face_on(page, view, view.y(elevation)):
+            continue
+        y = view.y(elevation)
+        face = Segment(view.axis, y - FACE_TOL_PT, view.axis, y + FACE_TOL_PT)
+        text = f"drawn face on on the axis line, in the {angle:g}° stack's spare place"
+        source = _source(page, face, mark, text)
+        found.append(
+            Candidate(f"nozzles.{mark}.orientation", angle, "deg", source, "dimension", GUESS_BONUS)
         )
     return found
