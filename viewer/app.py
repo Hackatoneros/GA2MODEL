@@ -25,11 +25,13 @@ from ga2model.pipeline import EQUIPMENT_FILE, IFC_FILE, load_equipment, publish,
 from ga2model.review import record_decision, review_queue
 from ga2model.schema import Delta, get_value
 from ga2model.versioning import commit
+from viewer.chat_api import router as chat_router
 from viewer.insight_api import router as insight_router
 from viewer.versioning_api import router as versioning_router
 
 STATIC = Path(__file__).parent / "static"
 app = FastAPI(title="GA2MODEL viewer")
+app.include_router(chat_router)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 app.include_router(versioning_router)
 app.include_router(insight_router)
