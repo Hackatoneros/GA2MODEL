@@ -653,10 +653,42 @@ function conflictSides(f) {
   const side = (value, docs, pick) => {
     const names = docs.split(", ");
     const from = (f.sources || []).filter((s) => names.includes(s.document));
-    return { value: plainText(value), docs: names, source: pick(from), where: [...new Set(names.map(docKind))].join(" + ") };
+    return { raw: value, value: plainText(value), docs: names, source: pick(from), where: [...new Set(names.map(docKind))].join(" + ") };
   };
   return { a: side(m[1], m[2], (l) => l[0]), b: side(m[3], m[4], (l) => l[l.length - 1]), older: !!m[5] };
 }
+const choiceText = (v, raw) => (typeof v.value === "number" ? String(parseFloat(raw)) : raw);
+// Which document the 3D uses now, by its value: the pipeline picked A, but a decision may have
+// changed it (approving keeps whatever value is there, so the value is what counts).
+function chosenSide(path, { a, b }) {
+  const v = valueAt(path);
+  const byYou = v?.review === "approved" || v?.review === "corrected";
+  if (!v || !byYou) return { side: "a", byYou: false };
+  const side = [a, b].find((s) => choiceText(v, s.raw) === String(v.value));
+  return { side: side === a ? "a" : side === b ? "b" : null, byYou };
+}
+// One line per document: what it says and, for the one the 3D uses, a tag; for the other, a button.
+function sideLine(f, i, sides, key) {
+  const side = sides[key];
+  const { side: used, byYou } = chosenSide(f.path, sides);
+  const busy = state.saving.has(f.path);
+  const tag =
+    used === key
+      ? `<span class="chip used">${byYou ? "✓ your choice" : "used in 3D"}</span>`
+      : `<button class="secondary use-this" data-i="${i}" data-side="${key}"${busy ? " disabled" : ""} title="Use ${escapeHtml(side.value)} in the 3D and the JSON">Use this</button>`;
+  return `<span class="finding-side${used === key ? " used" : ""}">${escapeHtml(side.where)}: <b>${escapeHtml(side.value)}</b> ${tag}</span>`;
+}
+function chooseSide(f, sides, key) {
+  // Untouched, the 3D already uses A: approving it is enough. Otherwise send the value itself, since
+  // approving would keep an earlier correction.
+  const v = valueAt(f.path);
+  const untouched = key === "a" && chosenSide(f.path, sides).side === "a";
+  if (untouched) send([f.path], "review", { path: f.path, action: "approve" });
+  else send([f.path], "review", { path: f.path, action: "correct", value: choiceText(v ?? {}, sides[key].raw) });
+  renderFindings();
+  decisions.then(renderFindings); // also on failure, to show the error
+}
+
 // "nozzles.B1.size_dn" -> "Nozzle B1 · size", "heads.top.kind" -> "Top head · head type".
 function findingName(path) {
   const [group, item] = path.split(".");
@@ -674,7 +706,9 @@ function renderFindings() {
   const others = all.filter((x) => !x.sides);
   const conflictCard = ({ f, i, sides: { a, b, older } }) => `<div class="card finding sev-${f.severity}" data-i="${i}">
       <div class="finding-name"><b>${escapeHtml(findingName(f.path))}</b>${older ? ` <span class="chip" title="The ${escapeHtml(b.where)} is older than the ${escapeHtml(a.where)}">${escapeHtml(b.where)} is older: it may have changed since</span>` : ""}</div>
-      <div class="finding-sides"><span>${escapeHtml(a.where)}: <b>${escapeHtml(a.value)}</b></span><span>${escapeHtml(b.where)}: <b>${escapeHtml(b.value)}</b></span></div>
+      <div class="finding-sides">${sideLine(f, i, { a, b }, "a")}${sideLine(f, i, { a, b }, "b")}</div>
+      ${state.saving.has(f.path) ? `<div class="muted">Saving your choice…</div>` : ""}${state.reviewErrors.has(f.path) ? `<div class="error-note">${escapeHtml(state.reviewErrors.get(f.path))}</div>` : ""}
+      ${chosenSide(f.path, { a, b }).side === null ? `<div class="muted">You typed another value in Review: ${escapeHtml(fmt(valueAt(f.path)))}</div>` : ""}
       <button class="secondary see-both" data-i="${i}">See both</button></div>`;
   const otherCard = ({ f, i }) =>
     `<div class="card finding sev-${f.severity}" data-i="${i}"><b>${escapeHtml(findingName(f.path))}</b><div>${escapeHtml(f.message.replace(/^geometry: /, ""))}</div></div>`;
@@ -683,7 +717,7 @@ function renderFindings() {
       ? `<details class="findings-group"${open ? " open" : ""}><summary><b>${title}</b> · ${items.length}</summary><p class="muted">${hint}</p>${items.map(card).join("")}</details>`
       : "";
   $("tab-findings").innerHTML = all.length
-    ? group("GA drawing and data sheet disagree", "The same value says one thing in one document and another in the other. Press See both to compare them.", between, conflictCard, true) +
+    ? group("GA drawing and data sheet disagree", "The same value says one thing in one document and another in the other. Press See both to compare them, and Use this on the one that is right.", between, conflictCard, true) +
       group("Two readings in the same document", "Two different numbers were read for the same value: usually one of them belongs to something else.", within, conflictCard, !between.length) +
       group("How the 3D was drawn", "What was missing and how the 3D model filled it in.", others, otherCard, false)
     : `<p class="muted">No conflicts or failed checks.</p>`;
@@ -691,6 +725,8 @@ function renderFindings() {
     card.addEventListener("click", (e) => {
       const x = all[card.dataset.i];
       if (e.target.closest(".see-both")) return openCompare(x.f, x.sides);
+      const use = e.target.closest(".use-this");
+      if (use) return chooseSide(x.f, x.sides, use.dataset.side);
       showEvidence(x.f.path, valueAt(x.f.path) ?? { confidence: 0, sources: x.f.sources, checks: [] });
     }),
   );
@@ -699,9 +735,10 @@ function renderFindings() {
 // The two places that disagree, side by side, each zoomed to its box.
 function openCompare(f, { a, b, older }) {
   const box = drawingBox();
-  const col = (side) => {
+  const i = state.eq.findings.indexOf(f);
+  const col = (side, key) => {
     const s = side.source;
-    const cap = `<div class="compare-cap">${escapeHtml(side.where)}${s?.page ? ` · page ${s.page}` : ""}: <b>${escapeHtml(side.value)}</b>${s?.raw_text ? ` <span class="muted">“${escapeHtml(s.raw_text)}”</span>` : ""}</div>`;
+    const cap = `<div class="compare-cap" data-side="${key}">${sideLine(f, i, { a, b }, key)}${s?.page ? ` <span class="muted">page ${s.page}</span>` : ""}${s?.raw_text ? ` <span class="muted">“${escapeHtml(s.raw_text)}”</span>` : ""}</div>`;
     if (!s?.page || !s?.bbox)
       return `<div class="compare-col">${cap}<p class="muted">Not read at a place on a page${s?.method ? ` (${escapeHtml(s.method)})` : ""}.</p></div>`;
     const q = new URLSearchParams({ tag: state.tag, doc: s.document, page: s.page });
@@ -710,10 +747,24 @@ function openCompare(f, { a, b, older }) {
   box.innerHTML = `<div class="drawing-head"><b>${escapeHtml(findingName(f.path))}</b>
       <span class="muted">${older ? `the ${escapeHtml(b.where)} is older: it may have changed since` : a.docs.some((d) => b.docs.includes(d)) ? "two different readings: one of them is probably something else" : "the two documents say different things"}</span>
       <button class="close" title="Close">✕</button></div>
-    <div class="compare">${col(a)}${col(b)}</div>
+    <div class="compare">${col(a, "a")}${col(b, "b")}</div>
     <div class="muted drawing-hint">Each picture is zoomed to where the value was read · wheel to zoom · drag to move</div>`;
   box.classList.remove("hidden");
   box.querySelector(".close").addEventListener("click", closeDrawing);
+  // Choosing here keeps the pictures where they are: only the two captions change.
+  const refresh = () =>
+    box.querySelectorAll(".compare-cap").forEach((cap) => {
+      cap.querySelector(".finding-side").outerHTML = sideLine(f, i, { a, b }, cap.dataset.side);
+    });
+  box.querySelector(".compare").addEventListener("click", (e) => {
+    const use = e.target.closest(".use-this");
+    if (!use) return;
+    chooseSide(f, { a, b }, use.dataset.side);
+    refresh();
+    decisions.then(() => {
+      if (state.eq.findings.some((g) => g.path === f.path && g.message === f.message)) refresh();
+    });
+  });
   box.querySelectorAll(".compare-col .drawing-scroll").forEach((scroll) => {
     const stage = scroll.querySelector(".drawing-stage");
     const img = stage.querySelector("img");

@@ -205,3 +205,6 @@ button.validate:disabled { opacity: 0.5; cursor: default; }
 .compare { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; min-height: 0; }
 .compare-col { display: flex; flex-direction: column; gap: 4px; min-height: 0; min-width: 0; }
 .compare-cap { font-size: 13px; }
+.finding-side .use-this { padding: 0 6px; font-size: 11px; margin-left: 4px; }
+.finding-side.used b { color: var(--good, #2f9e44); }
+.chip.used { border-color: var(--good, #2f9e44); color: var(--good, #2f9e44); }
