@@ -48,6 +48,13 @@ CROSS_TOL = 0.15  # 90° / 270° label distance from the centre, as a share of t
 RING_SEARCH = (0.2, 0.95)  # the vessel ring lies within these shares of the label distance
 RING_BAND_SHARE = 0.3  # the ring's outer edge: where the drawing density falls below this share
 MIN_RING_POINTS = 40  # segment ends needed to call a ring the vessel outline
+# Head nozzles: inside the vessel circle, a mark's leader points at the nozzle's flange circle.
+LEADER_REACH = 2.0  # a leader starts within this many text heights of its mark
+LEADER_JOIN_PT = 1.0  # a line going on from a leader's end starts this close to it
+TIP_TOL = (1.5, 0.15)  # leader tip off the flange rim: at most max(pt, share of the radius)
+HEAD_NOZZLE_RING = 0.9  # a head nozzle's flange lies within this share of the vessel radius
+MIN_FLANGE_PT = 2.0  # smaller circles are bolt holes or dots
+ON_AXIS_SHARE = 0.05  # a nozzle this close to the centre sits on the axis: it has no angle
 
 
 def _bearing(circle: Circle, x: float, y: float) -> float:
@@ -78,20 +85,40 @@ def _stubs(circle: Circle, segments: list[Segment]) -> list[tuple[float, float, 
 
 
 def _label_bearing(circle: Circle, tokens: list[Token], labels: tuple[str, ...]) -> float | None:
-    for token in tokens:
-        dist = _distance(circle, token.cx, token.cy) / circle.r
-        if normalize(token.text) in labels and LABEL_RING[0] <= dist <= LABEL_RING[1]:
-            return _bearing(circle, token.cx, token.cy)
+    """Bearing of the view's own label: the nearest one, as a sheet often has several views
+    whose labels reach into each other's ring."""
+    found = [
+        (dist, token)
+        for token in tokens
+        if normalize(token.text) in labels
+        and LABEL_RING[0]
+        <= (dist := _distance(circle, token.cx, token.cy) / circle.r)
+        <= LABEL_RING[1]
+    ]
+    if not found:
+        return None
+    token = min(found, key=lambda f: f[0])[1]
+    return _bearing(circle, token.cx, token.cy)
+
+
+def _first_label_bearing(
+    circle: Circle, tokens: list[Token], labels: tuple[str, ...]
+) -> float | None:
+    """Bearing of the first kind of label in `labels` the view has."""
+    for label in labels:
+        if (bearing := _label_bearing(circle, tokens, (label,))) is not None:
+            return bearing
     return None
 
 
 def _frame(circle: Circle, tokens: list[Token]) -> tuple[float, int]:
     """(bearing of 0°, +1 clockwise / -1 counter-clockwise) from the drawing's own labels.
 
-    Labels sit beside the axis, not on it, so the zero is snapped to the nearest quarter turn."""
-    label = _label_bearing(circle, tokens, ZERO_LABELS)
+    Labels sit beside the axis, not on it, so the zero is snapped to the nearest quarter turn.
+    Degree labels win over compass letters: a lone `N` or `E` is often a word of a note."""
+    label = _first_label_bearing(circle, tokens, ZERO_LABELS)
     zero = (round(label / 90) * 90) % 360 if label is not None else 0.0
-    quarter = _label_bearing(circle, tokens, QUARTER_LABELS)
+    quarter = _first_label_bearing(circle, tokens, QUARTER_LABELS)
     if quarter is None:
         return zero, 1
     return zero, 1 if (quarter - zero) % 360 < 180 else -1
@@ -277,6 +304,82 @@ def _labelled_circles(page: Page) -> list[Circle]:
     return circles
 
 
+def _far_ends(page: Page, x: float, y: float, reach: float) -> list[tuple[float, float]]:
+    """Far ends of the segments that start within `reach` of a point and leave that reach."""
+    ends = []
+    for seg in page.segments:
+        a, b = (seg.x0, seg.y0), (seg.x1, seg.y1)
+        for start, end in ((a, b), (b, a)):
+            if math.hypot(start[0] - x, start[1] - y) <= reach < math.hypot(end[0] - x, end[1] - y):
+                ends.append(end)
+    return ends
+
+
+def _leader_tips(page: Page, token: Token) -> list[list[tuple[float, float]]]:
+    """Ends of the lines leaving a mark: first the lines that start at it, then the lines that
+    go on from those (a leader drawn from a corner of the mark's bubble, or with a bend)."""
+    direct = _far_ends(page, token.cx, token.cy, LEADER_REACH * token.height)
+    onward = [end for x, y in direct for end in _far_ends(page, x, y, LEADER_JOIN_PT)]
+    return [direct, onward]
+
+
+def _pointed_flange(page: Page, view: Circle, token: Token) -> Circle | None:
+    """The flange circle inside the plan view that a mark's leader ends on, if any."""
+    flanges = [
+        c
+        for c in page.circles
+        if c.r >= MIN_FLANGE_PT and _distance(view, c.cx, c.cy) + c.r <= HEAD_NOZZLE_RING * view.r
+    ]
+    for tips in _leader_tips(page, token):
+        best, gap = None, math.inf
+        for x, y in tips:
+            for flange in flanges:
+                off = abs(math.hypot(x - flange.cx, y - flange.cy) - flange.r)
+                if off <= max(TIP_TOL[0], TIP_TOL[1] * flange.r) and off < gap:
+                    best, gap = flange, off
+        if best is not None:
+            return best
+    return None
+
+
+def _head_nozzle_candidates(
+    page: Page, view: Circle, frame: tuple[float, int], mark: str, token: Token
+) -> list[Candidate]:
+    """Where a head nozzle stands in plan: its offset from the axis, as a share of the vessel
+    radius (reconcile turns it into mm with the shell radius), and its angle."""
+    flange = _pointed_flange(page, view, token)
+    if flange is None:
+        return []
+    share = _distance(view, flange.cx, flange.cy) / view.r
+    source = Source(
+        document=page.document,
+        page=page.number,
+        bbox=token.bbox,
+        raw_text=f"{mark}: flange at {share:.3f} of the vessel radius in plan",
+        method="vector",
+        component="nozzle",
+        region_kind="drawing",
+        reference="plan_radius",
+        view_bbox=(view.cx - view.r, view.cy - view.r, view.cx + view.r, view.cy + view.r),
+    )
+    found = [Candidate(f"nozzles.{mark}.offset", round(share, 4), None, source, "plan_offset")]
+    if share < ON_AXIS_SHARE:
+        return found
+    zero, sense = frame
+    measured = round(((_bearing(view, flange.cx, flange.cy) - zero) * sense) % 360, 1) % 360
+    angle = round(measured) % 360 if _angle_gap(measured, round(measured)) <= 0.5 else measured
+    angle_source = source.model_copy(
+        update={
+            "raw_text": f"{mark}: {angle:g}° to its flange from the plan centre",
+            "reference": "plan_zero",
+            "original_value": measured,
+            "original_unit": "deg",
+        }
+    )
+    found.append(Candidate(f"nozzles.{mark}.orientation", angle, "deg", angle_source, "plan_angle"))
+    return found
+
+
 def _beside_written_angle(page: Page, circle: Circle, mark: Token) -> tuple[float, Token] | None:
     """(angle, its label) of the angle written nearest a mark's bubble, in the same direction
     from the view centre: drawings stack the marks of a direction next to its angle (`A1 L6`
@@ -350,6 +453,13 @@ def read_plan_views(page: Page, allowed_marks: set[str] | None = None) -> list[C
     views = [(circle, _stubs(circle, page.segments)) for circle in circles]
     found = []
     for mark, token in nozzle_marks(page, allowed_marks):
+        inside = [i for i, c in enumerate(circles) if _distance(c, token.cx, token.cy) < c.r]
+        if inside:
+            i = min(inside, key=lambda i: circles[i].r)
+            view = circles[i]
+            frame = _frame(view, page.tokens)
+            found += _head_nozzle_candidates(page, view, frame, mark, token)
+            continue
         nearby = [
             (circle, stubs)
             for circle, stubs in views

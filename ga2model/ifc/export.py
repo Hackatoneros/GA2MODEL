@@ -21,7 +21,7 @@ from pathlib import Path
 import ifcopenshell
 import ifcopenshell.guid
 
-from ga2model.geometry import Box, Cylinder, HeadSolid, Part
+from ga2model.geometry import Bend, Box, Cylinder, HeadSolid, Part
 from ga2model.schema import Change, Delta, DocumentRef, Equipment, Value, get_value, iter_values
 
 HEAD_PROFILE_SEGMENTS = 16
@@ -212,6 +212,33 @@ class _Writer:
             Angle=2 * math.pi,
         )
 
+    def bend(self, solid: Bend):
+        """A quarter turn of a pipe section: the section starts in the plane normal to the flow
+        and revolves about a line `bend_radius` away towards the turn."""
+        if solid.inner_radius:
+            profile = self.f.create_entity(
+                "IfcCircleHollowProfileDef",
+                ProfileType="AREA",
+                Radius=solid.radius,
+                WallThickness=solid.radius - solid.inner_radius,
+            )
+        else:
+            profile = self.f.create_entity(
+                "IfcCircleProfileDef", ProfileType="AREA", Radius=solid.radius
+            )
+        axis = self.f.create_entity(
+            "IfcAxis1Placement",
+            Location=self.point((solid.bend_radius, 0.0, 0.0)),
+            Axis=self.direction((0, 1, 0)),
+        )
+        return self.f.create_entity(
+            "IfcRevolvedAreaSolid",
+            SweptArea=profile,
+            Position=self._placement3d(solid.start, solid.axis, solid.turn),
+            Axis=axis,
+            Angle=math.pi / 2,
+        )
+
     def shape(self, part: Part):
         items = []
         for solid in part.solids:
@@ -221,6 +248,8 @@ class _Writer:
                 items.append(self.box(solid))
             elif isinstance(solid, HeadSolid):
                 items.append(self.head(solid))
+            elif isinstance(solid, Bend):
+                items.append(self.bend(solid))
         rep = self.f.create_entity(
             "IfcShapeRepresentation",
             ContextOfItems=self.body,

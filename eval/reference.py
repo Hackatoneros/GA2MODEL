@@ -24,6 +24,8 @@ from pathlib import Path
 import ifcopenshell
 
 from ga2model.config import CACHE_DIR, DATA_DIR
+from ga2model.extract.units import NPS_TO_DN
+from ga2model.geometry import standards
 from ga2model.ifc.mesh import Mesh, tessellate
 from ga2model.ingest import discover
 
@@ -35,14 +37,20 @@ NOZZLE_FLANGE_MARK = "BRIDA"  # flange labels; nozzle necks are "BRIDA LWN RF"
 NOZZLE_NECK_MARKS = ("LWN", "WN")  # long / weld neck: a nozzle flange, not an internal pipe
 BLIND_FLANGE_MARK = "CIEGA"  # blind flanges are not nozzles
 DN_IN_LABEL = re.compile(r'(\d+)"')  # flange labels carry the size in inches
+RATING_IN_LABEL = re.compile(r"(\d{3,4})#")  # and the class: `300#`
 # TR part codes in the fabrication-detail reference: V01.. = shell courses, F01A/F02B = heads
 # (FONDO), ANILLO BASE = skirt base ring. Platform / ladder / piping parts fall outside.
 VESSEL_COURSE_CODE = re.compile(r"^(V\d{2}|CONO|ANILLO BASE)$")
 VESSEL_HEAD_CODE = re.compile(r"^F\d{2}")
 SHELL_COURSE_CODE = re.compile(r"^V\d{2}$")  # courses between the tangent lines set the diameter
 VESSEL_MARKS = ("VIROLA", "CONO", "ANILLO BASE")
-CACHE_VERSION = "8"  # summary fields changed -> old cache entries are stale
+CACHE_VERSION = "11"  # summary fields changed -> old cache entries are stale
 AXIS_NOZZLE_MM = 400.0  # a nozzle this close to the vessel axis has no direction in plan
+FULL_RADIUS_TOL_MM = 0.5  # head vertices this close to its largest radius are on the cylinder
+FACE_BAND = 0.05  # share of a nozzle's height that counts as its end
+AXIAL_FACE_SHARE = 0.9  # an end this wide (share of the nozzle's plan size) is a flange face
+FACE_TOL_MM = 1.0
+FLAT_FLANGE_SHARE = 0.5  # a flange lower than this share of its OD lies flat (head nozzle)
 
 
 @dataclass
@@ -140,9 +148,21 @@ def _is_vessel_part(label: str) -> bool:
     )
 
 
-def _flange(label: str, mesh: Mesh) -> dict:
+def _flange(label: str, mesh: Mesh, mid_z: float) -> dict:
+    """A reference nozzle flange: its centre, or its face when it lies flat on a head nozzle
+    (our nozzles are measured at the face too). Standing on a shell nozzle a flange is as tall
+    as its outside diameter; lying flat, only as tall as its thickness and hub."""
     dn = DN_IN_LABEL.search(label)
-    return {"centre": list(mesh.centre), "dn": float(dn.group(1)) if dn else None}
+    centre = list(mesh.centre)
+    if dn:
+        rating = RATING_IN_LABEL.search(label)
+        size = NPS_TO_DN.get(float(dn.group(1)), float(dn.group(1)) * 25)
+        flange = standards.flange(size, f"CL{rating.group(1)}" if rating else None)
+        outside = flange.outside_diameter
+        (_, _, z0), (_, _, z1) = mesh.bbox
+        if z1 - z0 < FLAT_FLANGE_SHARE * outside:
+            centre[2] = z1 if centre[2] >= mid_z else z0
+    return {"centre": centre, "dn": float(dn.group(1)) if dn else None}
 
 
 def _vessel(
@@ -153,17 +173,19 @@ def _vessel(
     if not vessel:
         return None, None, None, None
     lo, hi = _part_extents(vessel)
-    centre = tuple((lo[i] + hi[i]) / 2 for i in (0, 1))
+    courses = [m for m in vessel if SHELL_COURSE_CODE.match(part_labels.get(m.guid, ""))]
+    # The axis through the courses: bands and attachments labelled VIROLA are not symmetric.
+    around = _part_extents(courses) if courses else (lo, hi)
+    centre = tuple((around[0][i] + around[1][i]) / 2 for i in (0, 1))
     heads = [m for m in vessel if VESSEL_HEAD_CODE.match(part_labels.get(m.guid, ""))]
     mid_z = (lo[2] + hi[2]) / 2
     top = [m for m in heads if m.centre[2] > mid_z]
     bottom = [m for m in heads if m.centre[2] <= mid_z]
     length = None
-    if top and bottom:  # the tangent line is where a head meets the courses
-        length = min(m.bbox[0][2] for m in top) - max(m.bbox[1][2] for m in bottom)
-    courses = [
-        m for m in vessel if SHELL_COURSE_CODE.match(part_labels.get(m.guid, ""))
-    ]  # V01.. are the courses; the file also labels stiffener bands VIROLA
+    if top and bottom:
+        top_tl, bottom_tl = _tangent_line(top, centre, True), _tangent_line(bottom, centre, False)
+        if top_tl is not None and bottom_tl is not None:
+            length = top_tl - bottom_tl
     if top and bottom:  # the skirt courses are outside the shell: keep the tangent lines only
         low, high = max(m.bbox[1][2] for m in bottom), min(m.bbox[0][2] for m in top)
         inside = [m for m in courses if m.bbox[0][2] >= low - 1 and m.bbox[1][2] <= high + 1]
@@ -173,28 +195,63 @@ def _vessel(
     return hi[2] - lo[2], diameter, length, centre
 
 
+def _axial_face(mesh: Mesh, mid_z: float) -> tuple[float, float, float] | None:
+    """The flange face of a nozzle standing up or down from a head, on the axis or off it:
+    its end away from the vessel middle is a whole flange, as wide as the nozzle in plan.
+    A radial nozzle's top or bottom is only the rim of its flange."""
+    (x0, y0, z0), (x1, y1, z1) = mesh.bbox
+    top = mesh.centre[2] >= mid_z
+    end = z1 if top else z0
+    band = max(FACE_TOL_MM, FACE_BAND * (z1 - z0))
+    ring = [
+        (x, y)
+        for x, y, z in zip(mesh.verts[0::3], mesh.verts[1::3], mesh.verts[2::3], strict=True)
+        if abs(z - end) <= band
+    ]
+    xs, ys = [x for x, _ in ring], [y for _, y in ring]
+    span = max(max(xs) - min(xs), max(ys) - min(ys))
+    if span < AXIAL_FACE_SHARE * max(x1 - x0, y1 - y0):
+        return None
+    return ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2, end)
+
+
 def _face_point(mesh: Mesh, axis: tuple[float, float], mid_z: float) -> tuple[float, float, float]:
     """The nozzle port: on the element's own axis, at the flange face, not mid-neck.
 
-    A radial nozzle reaches furthest from the vessel axis; a head nozzle has no direction in
-    plan, so it reaches up or down away from the shell. The face is that outermost plane; the
-    angle and the radius stay those of the nozzle axis (a flange rim vertex would skew them)."""
+    A head nozzle reaches up or down away from the shell; a radial one (or a bottom outlet
+    turned out through the skirt) reaches furthest from the vessel axis, and its port stands
+    at the height of that outermost face. The angle and the radius stay those of the nozzle
+    axis (a flange rim vertex would skew them)."""
+    if face := _axial_face(mesh, mid_z):
+        return face
     dx, dy = mesh.centre[0] - axis[0], mesh.centre[1] - axis[1]
-    verts = mesh.verts
-    if math.hypot(dx, dy) < AXIS_NOZZLE_MM:
-        top = mesh.centre[2] >= mid_z
-        face_z = max(verts[2::3]) if top else min(verts[2::3])
-        return (mesh.centre[0], mesh.centre[1], face_z)
-    reach = math.hypot(dx, dy)
-    direction = (dx / reach, dy / reach, 0.0)
-    face_r = max(
-        verts[i] * direction[0] + verts[i + 1] * direction[1] for i in range(0, len(verts), 3)
-    )
+    reach = math.hypot(dx, dy) or 1.0
+    direction = (dx / reach, dy / reach)
+    points = list(zip(mesh.verts[0::3], mesh.verts[1::3], mesh.verts[2::3], strict=True))
+    radial = [x * direction[0] + y * direction[1] for x, y, _ in points]
+    face_r = max(radial)
+    face = [z for (_, _, z), r in zip(points, radial, strict=True) if r >= face_r - FACE_TOL_MM]
     return (
         axis[0] + direction[0] * face_r,
         axis[1] + direction[1] * face_r,
-        mesh.centre[2],
+        (min(face) + max(face)) / 2,
     )
+
+
+def _tangent_line(heads: list[Mesh], centre: tuple[float, float], top: bool) -> float | None:
+    """Where a head meets the shell: the end of its straight flange, the last vertices at the
+    head's full radius. TR models the straight flange with the head, so the head part starts
+    below the tangent line and the courses alone are short of TL-TL."""
+    points = [
+        (math.hypot(x - centre[0], y - centre[1]), z)
+        for m in heads
+        for x, y, z in zip(m.verts[0::3], m.verts[1::3], m.verts[2::3], strict=True)
+    ]
+    if not points:
+        return None
+    radius = max(r for r, _ in points)
+    ring = [z for r, z in points if r >= radius - FULL_RADIUS_TOL_MM]
+    return max(ring) if top else min(ring)
 
 
 def _from_meshes(meshes: list[Mesh], part_labels: dict[str, str] | None = None) -> GeometrySummary:
@@ -218,6 +275,11 @@ def _from_meshes(meshes: list[Mesh], part_labels: dict[str, str] | None = None) 
         for m in meshes
         if _is_nozzle(m)
     }
+    if not part_labels:  # our own model: the vessel is every part but the nozzles
+        vessel = [m for m in meshes if not _is_nozzle(m)]
+        if vessel:
+            lo, hi = _part_extents(vessel)
+            summary.vessel_height = hi[2] - lo[2]
     if part_labels:
         vessel_height, vessel_diameter, vessel_length, vessel_centre = _vessel(meshes, part_labels)
         summary.vessel_height = vessel_height
@@ -231,7 +293,7 @@ def _from_meshes(meshes: list[Mesh], part_labels: dict[str, str] | None = None) 
             m.centre for m in meshes if _is_nozzle_part(part_labels.get(m.guid, ""))
         ]
         summary.flanges = [
-            _flange(part_labels.get(m.guid, ""), m)
+            _flange(part_labels.get(m.guid, ""), m, mid_z)
             for m in meshes
             if _is_nozzle_part(part_labels.get(m.guid, ""))
         ]
