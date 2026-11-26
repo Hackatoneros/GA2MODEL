@@ -87,6 +87,9 @@ UNPLACED = "position not read from the drawing: placed by service on the templat
 PLACED = "faces out of the package from where the terminal point table puts it"
 RISER = "pipe from the base up to the terminal point: route not read"
 DATUM_GUESS = "connection X datum not read: measured from the middle of the base, a guess"
+IN_PLAN = "faces down into the foundation where the drawing places it in plan: height not given"
+OVERHANG = "driver past the end of the base where the read machine leaves it: block level with it"
+FOUNDATION = "driver off the base frame: block from the foundation length, level with the base"
 
 POSITION_FIELDS = ("x", "y", "z")
 
@@ -125,6 +128,8 @@ class Layout:
     machine_centre: float | None  # X, when the process connections place the machine
     radius_cap: float | None  # the casing stays inside the process flanges the table places
     driver_off: float  # foundation beyond the base at the driver end: the driver stands on it
+    machine_length: float  # the driven machine along the shaft
+    datum_read: bool  # the drawing's datum is read: what it places is not a guess
 
     @property
     def sign(self) -> float:
@@ -165,6 +170,18 @@ def _placed(nozzle: Nozzle) -> bool:
     return all(getattr(nozzle, axis).number is not None for axis in ("x", "y", "z"))
 
 
+def _in_plan(eq: Equipment, nozzle: Nozzle) -> bool:
+    """A process flange facing down into the foundation: the drawing places it in plan (its X,
+    maybe its Y) but gives it no height."""
+    down = eq.package.process_outlet.value == "down"
+    return down and _process(nozzle) and nozzle.x.number is not None and nozzle.z.number is None
+
+
+def _located(eq: Equipment, connections: list[Nozzle]) -> list[Nozzle]:
+    """The process connections the drawing places along the shaft: they place the machine."""
+    return [n for n in connections if _process(n) and (_placed(n) or _in_plan(eq, n))]
+
+
 def _layout(eq: Equipment, connections: list[Nozzle]) -> Layout:
     length, width = _number(eq, "length"), _number(eq, "width")
     base, height = _number(eq, "base_height"), _number(eq, "height")
@@ -172,9 +189,11 @@ def _layout(eq: Equipment, connections: list[Nozzle]) -> Layout:
     shaft_y = eq.package.shaft_offset.number or 0.0
     kind = str(eq.equipment_type.value)
     datum = _datum_x(eq)
-    process = [n for n in connections if _placed(n) and _process(n)]
-    centre = datum + sum(n.x.number for n in process) / len(process) if process else None
-    reach = min((math.hypot(n.y.number, n.z.number) for n in process), default=0.0)
+    process = _located(eq, connections)
+    xs = [float(n.x.number or 0.0) for n in process]
+    centre = datum + sum(xs) / len(xs) if xs else None
+    placed = [n for n in process if _placed(n)]
+    reach = min((math.hypot(n.y.number, n.z.number) for n in placed), default=0.0)
     cap = reach - STANDOUT_MM if reach > STANDOUT_MM else None
     driver_end = eq.package.driver_end.value
     if driver_end in ("start", "end"):
@@ -184,14 +203,19 @@ def _layout(eq: Equipment, connections: list[Nozzle]) -> Layout:
     sources = eq.package.height.sources
     height_read = bool(sources) and sources[0].method != "default"
     shares = TRAIN.get(kind, TRAIN["pump"])
+    machine = shares["machine"] * length
     if centre is not None and kind == "pump":
-        centre = _pump_centre(datum, process, shares["machine"] * length, at_start)
+        centre = _pump_centre(datum, process, machine, at_start)
+    elif len(xs) > 1:  # the barrel covers every process flange the drawing places on it
+        centre = datum + (min(xs) + max(xs)) / 2
+        machine = max(machine, (max(xs) - min(xs) + 2 * STANDOUT_MM) / BARREL_SHARE)
     foundation = eq.package.foundation_length.number or 0.0
     extra = foundation - length
     off = extra if centre is None and extra >= shares["driver"] * length else 0.0
+    datum_read = eq.package.datum_x.number is not None
     return Layout(
         length, width, height, base, shaft_z, shaft_y, at_start, height_read, shares, centre, cap,
-        off,
+        off, machine, datum_read,
     )  # fmt: skip
 
 
@@ -214,6 +238,7 @@ def _train_spans(lay: Layout) -> dict[str, tuple[float, float]]:
     laid from the driver end, or back from a machine the process connections place."""
     total, shares = lay.length, lay.shares
     sizes = {name: shares[name.rstrip("2")] * total for name in TRAIN_ORDER}
+    sizes["machine"] = lay.machine_length
     if not shares["gear"]:
         sizes["gear"] = sizes["coupling2"] = 0.0
     margin = shares["margin"] * total
@@ -228,6 +253,9 @@ def _train_spans(lay: Layout) -> dict[str, tuple[float, float]]:
         driver = (max(margin, end - sizes["driver"]), end)
         if driver[1] - driver[0] >= MIN_DRIVER_SHARE * sizes["driver"]:
             spans["driver"] = driver
+            return spans
+        if lay.datum_read:  # the drawing places the machine: the driver stands off the base
+            spans["driver"] = (end - sizes["driver"], end)
             return spans
     at = margin
     if lay.driver_off:  # driver and coupling on their own foundation, before the base
@@ -271,13 +299,13 @@ def _read_spans(eq: Equipment, lay: Layout) -> dict[str, tuple[float, float]] | 
     return spans
 
 
-def _driver_foundation(lay: Layout) -> Part:
-    """The block a driver off the base frame stands on, level with the top of the base."""
-    size = (lay.driver_off, lay.width, lay.base)
-    box = Box((lay.x(-lay.driver_off / 2), 0.0, lay.base / 2), size)
-    paths = ["package.foundation_length", "package.base_height"]
-    note = "driver off the base frame: block from the foundation length, level with the base"
-    return Part("Driver foundation", "support", [box], paths, [note])
+def _driver_foundation(lay: Layout, off: float) -> Part:
+    """The block a driver off the base frame stands on, level with the top of the base: as long
+    as the foundation the drawing gives, else as far as the driver reaches past the base."""
+    box = Box((lay.x(-off / 2), 0.0, lay.base / 2), (off, lay.width, lay.base))
+    read = "package.foundation_length" if lay.driver_off else "package.datum_x"
+    note = FOUNDATION if lay.driver_off else OVERHANG
+    return Part("Driver foundation", "support", [box], [read, "package.base_height"], [note])
 
 
 def _feet(lay: Layout, x_mid: float, length: float, radius: float) -> Box:
@@ -464,6 +492,21 @@ def _placed_part(eq: Equipment, lay: Layout, nozzle: Nozzle, casing: tuple[float
     return part
 
 
+def _plan_part(eq: Equipment, lay: Layout, nozzle: Nozzle) -> Part:
+    """A process flange facing down where the drawing places it in plan, shown just over the
+    base: its neck runs down from the casing above it."""
+    across = float(nozzle.y.number or 0.0)
+    face = (_datum_x(eq) + float(nozzle.x.number or 0.0), lay.shaft_y + across,
+            lay.base + FLANGE_CLEARANCE_MM)  # fmt: skip
+    surface = math.sqrt(max(lay.radius**2 - across**2, 0.0))
+    length = max(lay.shaft_z - surface - face[2] + EMBED_MM, EMBED_MM)
+    read = ("x", "y") if nozzle.y.number is not None else ("x",)
+    part = _connection(nozzle, face, DOWN, read, IN_PLAN, length)
+    # the unread coordinates last: the review finding points at them
+    part.paths.extend(f"nozzles.{nozzle.mark}.{f}" for f in POSITION_FIELDS if f not in read)
+    return part
+
+
 def _group(nozzle: Nozzle) -> str:
     if _process(nozzle):
         return "inlet" if INLET.search(str(nozzle.service.value).upper()) else "outlet"
@@ -570,13 +613,15 @@ def build_mechanical_parts(eq: Equipment) -> list[Part]:
     base = Box((lay.length / 2, 0.0, lay.base / 2), (lay.length, lay.width, lay.base))
     base_paths = ["package.length", "package.width", "package.base_height"]
     parts = [Part("Base frame", "support", [base], base_paths)]
-    if eq.package.datum_x.number is None and any(_placed(n) for n in connections):
+    positioned = {n.mark for n in connections if _placed(n) or _in_plan(eq, n)}
+    if eq.package.datum_x.number is None and positioned:
         parts[0].paths.append("package.datum_x")  # the review finding points at what to read
         parts[0].notes.append(DATUM_GUESS)
-    if lay.driver_off:
-        parts.append(_driver_foundation(lay))
     read = _read_spans(eq, lay) if lay.machine_centre is None else None
     spans = read or _train_spans(lay)
+    off = max(lay.driver_off, -spans["driver"][0])
+    if off > 0:
+        parts.append(_driver_foundation(lay, off))
     train = [
         _driver(lay, spans["driver"], eq.equipment_type.value == "pump"),
         _coupling(lay, spans["coupling"], "Coupling"),
@@ -592,11 +637,13 @@ def build_mechanical_parts(eq: Equipment) -> list[Part]:
             part.notes = [READ_NOTE if n == TEMPLATE_NOTE else n for n in part.notes]
     parts += train
     casing = sorted(lay.x(at) for at in spans["machine"])
-    unplaced = [n for n in connections if not _placed(n)]
+    unplaced = [n for n in connections if n.mark not in positioned]
     template = _template_points(eq, lay, anchors, unplaced)
     for nozzle in connections:
         if _placed(nozzle):
             parts.append(_placed_part(eq, lay, nozzle, (casing[0], casing[1])))
+        elif _in_plan(eq, nozzle):
+            parts.append(_plan_part(eq, lay, nozzle))
         else:
             face, axis, length = template[nozzle.mark]
             part = _connection(nozzle, face, axis, (), UNPLACED, length)
