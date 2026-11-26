@@ -30,6 +30,8 @@ MIN_VIEW_RADIUS = 0.25  # the vessel circle is at least this fraction of the lab
 MARK_RING = (1.0, 6.0)  # bubbles naming nozzles of the view sit this far out, in radii
 BUBBLE_SNAP_DEG = 25.0  # a bubble names the stub nearest in angle within this tolerance
 BUBBLE_PENALTY = -0.25  # named by direction only, not by a leader to the stub
+SAME_DIRECTION_DEG = 1.0  # stub lines this close in direction draw the same nozzle
+DIRECTION_SPREAD_DEG = 8.0  # how fast a direction loses weight as it turns away from a bubble
 GA_ANGLE_ROUNDING_DEG = 0.25
 
 
@@ -104,11 +106,36 @@ def _stub_for(circle: Circle, stubs, token: Token) -> tuple[float, float] | None
     dist = _distance(circle, token.cx, token.cy) / circle.r
     if not MARK_RING[0] <= dist <= MARK_RING[1]:
         return None
-    direction = _bearing(circle, token.cx, token.cy)
-    bearing = min((s[0] for s in stubs), key=lambda b: _angle_gap(b, direction))
-    if _angle_gap(bearing, direction) > BUBBLE_SNAP_DEG:
+    bearing = _supported_bearing(stubs, _bearing(circle, token.cx, token.cy))
+    return None if bearing is None else (bearing, BUBBLE_PENALTY)
+
+
+def _supported_bearing(stubs, direction: float) -> float | None:
+    """The stub direction a bubble most likely names: the best drawn one near its direction.
+
+    A nozzle is drawn with several radial lines (both pipe edges, the flange), a stray line
+    (a davit arm, a leader) with one or two, so directions are weighed by how many lines
+    support them, discounted by how far they turn away from the bubble."""
+    offsets = sorted(
+        (b - direction + 180) % 360 - 180
+        for b, _, _ in stubs
+        if _angle_gap(b, direction) <= BUBBLE_SNAP_DEG
+    )
+    if not offsets:
         return None
-    return bearing, BUBBLE_PENALTY
+    groups = [[offsets[0]]]
+    for offset in offsets[1:]:
+        if offset - groups[-1][-1] <= SAME_DIRECTION_DEG:
+            groups[-1].append(offset)
+        else:
+            groups.append([offset])
+
+    def support(group: list[float]) -> float:
+        mean = sum(group) / len(group)
+        return len(group) * math.exp(-((mean / DIRECTION_SPREAD_DEG) ** 2))
+
+    best = max(groups, key=support)
+    return (direction + min(best, key=abs)) % 360
 
 
 def read_page(page: Page) -> list[Candidate]:
