@@ -1,10 +1,6 @@
 /* Engineer chat panel (chat.js). Uses the viewer's theme variables from style.css. */
 .chat-open {
-  position: fixed;
-  right: 20px;
-  bottom: 20px;
-  z-index: 20;
-  padding: 10px 16px;
+  padding: 6px 14px;
   border: none;
   border-radius: var(--radius-pill);
   background: var(--primary);
@@ -12,22 +8,16 @@
   font-weight: var(--fw-medium);
   font-size: var(--fs-md);
   cursor: pointer;
-  box-shadow: var(--shadow-float), inset 0 -3px 0 var(--band);
 }
+/* Third column of <main>, next to the 3D view. */
 .chat-panel {
-  position: fixed;
-  right: 20px;
-  bottom: 70px;
-  z-index: 20;
   display: flex;
   flex-direction: column;
-  width: min(400px, calc(100vw - 40px));
-  max-height: min(640px, calc(100vh - 100px));
-  border: 1px solid var(--border);
+  flex: 0 0 min(400px, 38vw);
+  min-height: 0;
+  border-left: 1px solid var(--border);
   border-top: var(--header-band) solid var(--band);
-  border-radius: var(--radius-sm);
   background: var(--surface);
-  box-shadow: var(--shadow-float);
 }
 .chat-panel.hidden { display: none; }
 .chat-panel header {
