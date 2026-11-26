@@ -13,6 +13,7 @@ import re
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
 
 from ga2model.config import OUTPUTS_DIR
 from ga2model.versioning import store
@@ -23,7 +24,7 @@ CONTEXT_LINES = 3
 SAFE_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
-def _tag_dir(tag: str) -> Path:
+def tag_dir(tag: str) -> Path:
     if not SAFE_NAME.match(tag):
         raise HTTPException(400, "bad tag")
     folder = (OUTPUTS_DIR / tag).resolve()
@@ -32,11 +33,11 @@ def _tag_dir(tag: str) -> Path:
     return folder
 
 
-def _revision_file(tag_dir: Path, rev: str, name: str) -> Path:
+def revision_file(folder: Path, rev: str, name: str) -> Path:
     if not SAFE_NAME.match(rev):
         raise HTTPException(400, "bad revision")
-    path = (tag_dir / rev / name).resolve()
-    if tag_dir not in path.parents or not path.is_file():
+    path = (folder / rev / name).resolve()
+    if folder not in path.parents or not path.is_file():
         raise HTTPException(404, f"{rev} has no {name}")
     return path
 
@@ -61,15 +62,44 @@ def _state(tag_dir: Path, rev: str) -> dict:
 @router.get("/{tag}/versioning")
 def history(tag: str) -> dict:
     """Commits newest first, the tags pointing at them and whether each revision is dirty."""
-    tag_dir = _tag_dir(tag)
-    log = store.read_log(tag_dir)
+    folder = tag_dir(tag)
+    log = store.read_log(folder)
     revisions = sorted({e["revision"] for e in log if e.get("revision")})
     return {
         "tag": tag,
-        "commits": list(reversed(log)),
-        "tags": store.read_tags(tag_dir),
-        "revisions": {rev: _state(tag_dir, rev) for rev in revisions},
+        "commits": [{**entry, "artefacts": _artefacts(folder, entry)} for entry in reversed(log)],
+        "tags": store.read_tags(folder),
+        "revisions": {rev: _state(folder, rev) for rev in revisions},
     }
+
+
+def _artefacts(folder: Path, entry: dict) -> list[dict]:
+    """The files a commit indexed, with their size and where to download them."""
+    base = folder / entry["revision"] if entry.get("revision") else folder
+    artefacts = []
+    for name, digest in entry["files"].items():
+        path = base / name
+        exists = path.is_file()
+        artefacts.append(
+            {
+                "name": name,
+                "path": str(path.relative_to(folder)),
+                "sha256": digest,
+                "size": path.stat().st_size if exists else None,
+                "exists": exists,
+            }
+        )
+    return artefacts
+
+
+@router.get("/{tag}/download")
+def download(tag: str, path: str) -> FileResponse:
+    """One artefact of the tag folder (`rev2/model.ifc`, `report_rev1_rev2.pdf`)."""
+    folder = tag_dir(tag)
+    candidate = (folder / path).resolve()
+    if folder not in candidate.parents or not candidate.is_file():
+        raise HTTPException(404, "no such artefact")
+    return FileResponse(candidate, filename=candidate.name)
 
 
 def _is_value(node: dict) -> bool:
@@ -137,9 +167,9 @@ def line_diff(tag: str, old: str, new: str, file: str = DIFF_FILE, view: str = "
         raise HTTPException(400, f"only {DIFF_FILE} can be diffed line by line")
     if view not in {"values", "file"}:
         raise HTTPException(400, "view must be values or file")
-    tag_dir = _tag_dir(tag)
-    old_path = _revision_file(tag_dir, old, file)
-    new_path = _revision_file(tag_dir, new, file)
+    folder = tag_dir(tag)
+    old_path = revision_file(folder, old, file)
+    new_path = revision_file(folder, new, file)
     if view == "values":
         name = f"{file} (values)"
         return _diff(value_lines(old_path), value_lines(new_path), old, new, name, view)

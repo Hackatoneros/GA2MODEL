@@ -31,3 +31,26 @@
 #tab-history .views button:first-child { border-radius: 6px 0 0 6px; }
 #tab-history .views button:last-child { border-radius: 0 6px 6px 0; border-left: none; }
 #tab-history .views button.active { color: var(--accent); border-color: var(--accent); }
+#tab-history .files { margin-bottom: 6px; }
+#tab-history .files table { width: 100%; border-collapse: collapse; font-size: 11px; }
+#tab-history .files td { padding: 2px 6px 2px 0; border-bottom: 1px solid var(--border); }
+#tab-history .files td.num { text-align: right; white-space: nowrap; }
+#tab-history .files a { color: var(--accent); }
+#tab-history .dline.clickable { cursor: pointer; }
+#tab-history .dline.clickable:hover { outline: 1px solid var(--accent); outline-offset: -1px; }
+#tab-history #traceview:not(:empty) {
+  margin-top: 8px; padding: 8px 10px; background: var(--surface);
+  border: 1px solid var(--accent); border-radius: 8px; max-height: 40vh; overflow: auto;
+}
+#tab-history .tracehead { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+#tab-history .tracehead .close { margin-left: auto; font: inherit; font-size: 11px; cursor: pointer; }
+#tab-history .checks { margin: 6px 0; padding-left: 18px; font-size: 11px; color: var(--muted); }
+#tab-history .cluster { margin-top: 6px; font-size: 12px; }
+#tab-history .cluster table { width: 100%; border-collapse: collapse; font-size: 11px; }
+#tab-history .cluster td { padding: 2px 6px 2px 0; border-bottom: 1px solid var(--border); }
+#tab-history .cluster td.num { text-align: right; }
+/* The history tab needs the room: hide the 3D view while it is open (a ResizeObserver in
+   app.js restores the canvas when the tab changes back). */
+main:has(#tab-history.active) #panel { width: auto; max-width: none; flex: 1; }
+main:has(#tab-history.active) #view { display: none; }
+main:has(#tab-history.active) #tab-history.active { grid-template-columns: 240px 1fr; }

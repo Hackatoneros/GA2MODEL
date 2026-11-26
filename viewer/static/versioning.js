@@ -1,4 +1,5 @@
-// Version history panel: diffy commits and, per commit, a git-style line diff of the JSON.
+// Version history panel: diffy commits, the artefacts each one indexed, a git-style line diff
+// of the JSON and, per value, every candidate the extractor read for it (trace.jsonl).
 const KIND = { "+": "add", "-": "del", "@": "hunk", " ": "ctx" };
 const panel = () => document.getElementById("tab-history");
 const esc = (t) => String(t).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
@@ -63,41 +64,69 @@ function renderList(pick) {
   const list = history.commits
     .map((entry, i) => {
       const state = entry.revision ? history.revisions[entry.revision] : null;
-      const badge = state && !state.clean ? ` <span class="badge DRAFT">dirty</span>` : "";
-      const what = entry.kind === "delta" ? "delta" : entry.status || "";
+      const dirty = state && !state.clean ? ` <span class="badge DRAFT">dirty</span>` : "";
+      const what = entry.kind === "delta" ? "delta" : entry.status || "commit";
       return `<button class="commit${i === pick ? " active" : ""}" data-i="${i}">
         <code>${esc(entry.commit)}</code>
         <span>${esc(commitLabel(entry))}</span>
-        <span class="badge ${esc(what)}">${esc(what || "commit")}</span>
-        <span class="muted">${esc(when(entry.timestamp))}${badge}</span>
+        <span class="badge ${esc(what)}">${esc(what)}</span>
+        <span class="muted">${esc(when(entry.timestamp))}${dirty}</span>
       </button>`;
     })
     .join("");
   const states = Object.entries(history.revisions)
     .map(([rev, s]) => `${rev}: ${s.clean ? "clean" : "dirty"}`)
     .join(" · ");
-  const tags = Object.entries(history.tags).map(([n, c]) => `${n} → ${c.slice(0, 12)}`).join(" · ");
+  const tags = Object.entries(history.tags)
+    .map(([name, sha]) => `${name} → ${sha.slice(0, 12)}`)
+    .join(" · ");
   panel().innerHTML = `
-    <div class="commits">${list || `<p class="muted">No commits yet: the pipeline commits each run.</p>`}</div>
+    <div class="commits">${list || `<p class="muted">No commits yet: the pipeline commits each run.</p>`}
+      <p class="muted">${esc(states)}${tags ? ` · tags: ${esc(tags)}` : ""}</p></div>
     <div class="diffpanel" id="diffbody"></div>`;
   panel().querySelectorAll(".commit").forEach((el) =>
     el.addEventListener("click", () => select(Number(el.dataset.i))),
   );
-  const foot = [`<p class="muted">${esc(states)}${tags ? ` · tags: ${esc(tags)}` : ""}</p>`];
-  panel().querySelector(".commits").insertAdjacentHTML("beforeend", foot.join(""));
+}
+
+function renderFiles(entry) {
+  const files = entry.artefacts || [];
+  if (!files.length) return "";
+  const rows = files
+    .map((file) => {
+      const size = file.size === null ? "—" : `${(file.size / 1024).toFixed(1)} KB`;
+      const url = `/api/${encodeURIComponent(history.tag)}/download?path=${encodeURIComponent(file.path)}`;
+      const name = file.exists
+        ? `<a href="${url}" download>${esc(file.name)}</a>`
+        : `<span class="muted">${esc(file.name)}</span>`;
+      return `<tr><td>${name}</td><td class="num">${size}</td>
+        <td><code class="muted">${esc(file.sha256.slice(0, 10))}</code></td></tr>`;
+    })
+    .join("");
+  return `<details class="files"><summary>${files.length} file(s)</summary>
+    <table><tbody>${rows}</tbody></table></details>`;
+}
+
+function diffHead(diff, old, now) {
+  return `<div class="diffhead">
+    <strong>${esc(diff.file)}</strong>
+    <span class="count add">+${diff.added}</span>
+    <span class="count del">−${diff.removed}</span>
+    <span class="muted">${esc(old)} → ${esc(now)}</span>
+  </div>`;
 }
 
 function renderDiff(entry, pair) {
-  const body = document.getElementById("diffbody");
+  const box = document.getElementById("diffview");
   if (!pair) {
     const why = history.commits.some((c) => c.commit === entry.parent)
       ? "re-run of the same revision: diffy keeps the hashes, not the old content"
       : "first commit of the tag: nothing before it to compare";
-    body.innerHTML = `<p class="muted">${esc(commitLabel(entry))}: ${esc(why)}.</p>`;
+    box.innerHTML = `<p class="muted">${esc(commitLabel(entry))}: ${esc(why)}.</p>`;
     return;
   }
   const [old, now] = pair;
-  body.innerHTML = `
+  box.innerHTML = `
     <div class="diffhead">
       <span class="muted">${esc(old)} → ${esc(now)}</span>
       <span class="views">
@@ -106,7 +135,7 @@ function renderDiff(entry, pair) {
       </span>
     </div>
     <div id="difflines"><p class="muted">loading…</p></div>`;
-  body.querySelectorAll(".views button").forEach((button) =>
+  box.querySelectorAll(".views button").forEach((button) =>
     button.addEventListener("click", () => {
       view = button.dataset.view;
       renderDiff(entry, pair);
@@ -116,19 +145,70 @@ function renderDiff(entry, pair) {
   api(`/api/${encodeURIComponent(history.tag)}/versioning/diff?${query}`)
     .then((diff) => {
       const lines = diff.lines
-        .map((l) => `<div class="dline ${KIND[l.kind] || "ctx"}">${esc(l.text)}</div>`)
+        .map((line) => {
+          const path = diff.view === "values" ? line.text.slice(1).split(" = ")[0].trim() : "";
+          const clickable = path && !path.startsWith("@") ? " clickable" : "";
+          const data = path && !path.startsWith("@") ? ` data-path="${esc(path)}"` : "";
+          return `<div class="dline ${KIND[line.kind] || "ctx"}${clickable}"${data}>${esc(line.text)}</div>`;
+        })
         .join("");
-      document.getElementById("difflines").innerHTML = `
-        <div class="diffhead">
-          <strong>${esc(diff.file)}</strong>
-          <span class="count add">+${diff.added}</span>
-          <span class="count del">−${diff.removed}</span>
-        </div>
+      document.getElementById("difflines").innerHTML = `${diffHead(diff, old, now)}
         <div class="diff">${lines || `<div class="dline ctx">no line changed</div>`}</div>`;
+      document.querySelectorAll("#difflines .dline.clickable").forEach((el) =>
+        el.addEventListener("click", () => showTrace(el.dataset.path, now)),
+      );
     })
     .catch((err) => {
       document.getElementById("difflines").innerHTML = `<p class="muted">${esc(err.message)}</p>`;
     });
+}
+
+function renderTrace(record) {
+  const unit = record.unit ? ` ${record.unit}` : "";
+  const checks = (record.checks || []).map((check) => `<li>${esc(check)}</li>`).join("");
+  const clusters = (record.clusters || [])
+    .map((cluster) => {
+      const readings = (cluster.readings || [])
+        .map(
+          (reading) => `<tr>
+            <td>${esc(reading.document)}</td>
+            <td>${reading.page ? `p${reading.page}` : esc(reading.origin || "")}</td>
+            <td class="num">${esc(String(reading.score))}</td>
+            <td><code>${esc(reading.raw_text || "")}</code></td>
+          </tr>`,
+        )
+        .join("");
+      return `<div class="cluster">
+        <div><b>${esc(String(cluster.value))}${esc(cluster.unit || "")}</b>
+          <span class="muted">strength ${esc(String(cluster.strength))} · ${esc(cluster.reason || "")}</span></div>
+        <table><tbody>${readings}</tbody></table>
+      </div>`;
+    })
+    .join("");
+  return `<div class="tracehead">
+      <strong>${esc(record.path)}</strong>
+      <span class="muted">${esc(record.rev)} · chosen ${esc(String(record.value))}${esc(unit)}
+        · confidence ${esc(String(record.confidence))} · ${esc(record.method || "")}</span>
+      <button class="close">close</button>
+    </div>
+    ${checks ? `<ul class="checks">${checks}</ul>` : ""}
+    ${clusters || `<p class="muted">no candidates recorded</p>`}`;
+}
+
+async function showTrace(path, rev) {
+  const box = document.getElementById("traceview");
+  box.innerHTML = `<p class="muted">reading ${esc(path)}…</p>`;
+  try {
+    const record = await api(
+      `/api/${encodeURIComponent(history.tag)}/${encodeURIComponent(rev)}/trace?path=${encodeURIComponent(path)}`,
+    );
+    box.innerHTML = renderTrace(record);
+    box.querySelector(".close").addEventListener("click", () => {
+      box.innerHTML = "";
+    });
+  } catch (err) {
+    box.innerHTML = `<p class="muted">${esc(err.message)}</p>`;
+  }
 }
 
 function select(i) {
@@ -136,6 +216,10 @@ function select(i) {
   panel().querySelectorAll(".commit").forEach((el) =>
     el.classList.toggle("active", Number(el.dataset.i) === i),
   );
+  document.getElementById("diffbody").innerHTML = `
+    <div id="artefacts">${renderFiles(entry)}</div>
+    <div id="diffview"></div>
+    <div id="traceview"></div>`;
   renderDiff(entry, pairOf(entry, history.commits));
 }
 
