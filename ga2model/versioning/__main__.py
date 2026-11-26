@@ -1,4 +1,4 @@
-"""Command line for the versioning store: log, status, diff, blame, tag."""
+"""diffy command line: log, status, diff, blame, tag (see docs/DIFFY.md)."""
 
 from __future__ import annotations
 
@@ -131,7 +131,9 @@ def cmd_tag(args) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="git-style versioning for equipment models")
+    parser = argparse.ArgumentParser(
+        prog="diffy", description="git-style versioning for equipment models"
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("log", help="the commit history of a TAG")

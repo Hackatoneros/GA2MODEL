@@ -93,6 +93,7 @@ uv run python -m eval.check                                   # real TR drawings
 uv run python -m eval.check --save-baseline                   # make this run the reference the next ones compare to
 uv run python -m eval.show --tag BF-C-0003                    # by eye: GA with every value boxed + our model's views
 uv run python -m eval.show --random                           # random TAG + 6 random zooms: drawing vs what was read
+GA2MODEL_OUTPUTS=outputs/tr uv run python -m ga2model.versioning log BF-C-0003   # diffy: the outputs history (docs/DIFFY.md)
 uv run uvicorn viewer.app:app --port 8000                     # viewer + review queue at http://localhost:8000
 ```
 

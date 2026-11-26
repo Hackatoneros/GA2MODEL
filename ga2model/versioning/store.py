@@ -1,6 +1,7 @@
-"""Git-style versioning for the pipeline outputs, stdlib only.
+"""diffy: git-style versioning for the pipeline outputs, stdlib only.
 
-A *commit* is one revision of one equipment as the pipeline produced it: the artefacts
+diffy is the project's version controller (see docs/DIFFY.md). A *commit* is one revision of
+one equipment as the pipeline produced it: the artefacts
 (equipment.json, model.ifc, ...) hashed, the source documents, the draft/approved
 status and a link to the previous commit. A *delta commit* is one revision pair: the
 delta_*.json / .md / .ifc artefacts hashed, with both revision commits as parents.
