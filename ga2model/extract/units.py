@@ -31,6 +31,8 @@ def normalize(text: str) -> str:
     text = text.replace("º", "°").replace("’", "'").replace("”", '"').replace("″", '"')
     text = unicodedata.normalize("NFKD", text)
     text = "".join(c for c in text if not unicodedata.combining(c))
+    # A fraction broken over two words or lines (`1-1/ 2"`) is one size.
+    text = re.sub(r"(?<=\d/)\s+(?=\d)", "", text)
     return " ".join(text.upper().split())
 
 
