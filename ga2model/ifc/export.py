@@ -350,6 +350,8 @@ class _Writer:
         return port
 
     def aggregate(self, parent, children) -> None:
+        if not children:
+            return
         self.f.create_entity(
             "IfcRelAggregates",
             GlobalId=self.guid(f"{parent.GlobalId}/aggregates"),
