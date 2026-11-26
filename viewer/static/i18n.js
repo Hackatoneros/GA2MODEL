@@ -395,6 +395,8 @@ const EXACT = {
   "The Data sheet is older than the GA drawing": "La hoja de datos es anterior al plano general",
   Language: "Idioma",
   Theme: "Tema",
+  "Switch to light": "Cambiar a claro",
+  "Switch to dark": "Cambiar a oscuro",
   "Nothing yet: what you confirm or correct will show up here.": "Todavía no hay nada: lo que confirmes o corrijas aparecerá aquí.",
   // header: short labels, the export menu, the chat in the 3D and the glyphs of a row
   Marks: "Marcas",
@@ -620,37 +622,57 @@ function translateNode(node) {
 }
 
 // The switch itself, in the header; changing it reloads the page in the other language.
+// Language as a slider: the thumb slides from EN to ES, so the pair reads as one control.
 function addSwitch() {
-  const select = document.createElement("select");
-  select.id = "lang";
-  select.title = "Language";
-  select.innerHTML = `<option value="en">EN</option><option value="es">ES</option>`;
-  select.value = lang;
-  select.addEventListener("change", () => {
-    localStorage.setItem(LANG_KEY, select.value);
-    location.reload();
-  });
-  document.querySelector("header .spacer").before(select);
+  const seg = document.createElement("div");
+  seg.id = "lang";
+  seg.className = "seg";
+  seg.setAttribute("role", "group");
+  seg.setAttribute("aria-label", "Language");
+  seg.dataset.lang = lang;
+  seg.innerHTML = `<span class="thumb" aria-hidden="true"></span>
+    <button type="button" data-lang="en" class="${lang === "en" ? "on" : ""}" aria-pressed="${lang === "en"}">EN</button>
+    <button type="button" data-lang="es" class="${lang === "es" ? "on" : ""}" aria-pressed="${lang === "es"}">ES</button>`;
+  seg.querySelectorAll("button").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      if (btn.dataset.lang === lang) return;
+      localStorage.setItem(LANG_KEY, btn.dataset.lang);
+      location.reload();
+    }),
+  );
+  document.querySelector("header .spacer").before(seg);
 }
 
 // For the search box: the words of the screen as they are shown.
 window.ga2modelSay = lang === "es" ? t : (text) => text;
 // Light or dark, next to the language: symbols, because the header has no room for two more words.
 const THEME_KEY = "ga2model.theme";
+// One button, two states: the icon is the theme you are in, the title is what a click does.
 function addThemeSwitch() {
-  const select = document.createElement("select");
-  select.id = "theme";
-  select.title = "Theme";
-  select.setAttribute("aria-label", "Theme");
-  select.innerHTML = `<option value="light">☀</option><option value="dark">☾</option>`;
-  select.value = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
-  select.addEventListener("change", () => {
-    localStorage.setItem(THEME_KEY, select.value);
-    document.documentElement.dataset.theme = select.value;
+  const button = document.createElement("button");
+  button.id = "theme";
+  button.type = "button";
+  button.className = "theme-toggle";
+  // Drawn, not typed: the sun and moon characters land on whatever font the system has.
+  const MOON = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg>`;
+  const SUN = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"/></svg>`;
+  const paint = () => {
+    const dark = document.documentElement.dataset.theme === "dark";
+    button.innerHTML = dark ? MOON : SUN;
+    button.title = dark ? "Switch to light" : "Switch to dark";
+    button.setAttribute("aria-label", button.title);
+    button.setAttribute("aria-pressed", String(dark));
+  };
+  button.addEventListener("click", () => {
+    const dark = document.documentElement.dataset.theme === "dark";
+    document.documentElement.dataset.theme = dark ? "light" : "dark";
+    localStorage.setItem(THEME_KEY, document.documentElement.dataset.theme);
+    paint();
     // app.js listens: the 3D keeps its own copy of the theme colours.
     window.dispatchEvent(new CustomEvent("ga2model:theme"));
   });
-  document.getElementById("lang").before(select);
+  paint();
+  document.getElementById("lang").before(button);
 }
 
 addSwitch();

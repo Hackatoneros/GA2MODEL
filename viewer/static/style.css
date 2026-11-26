@@ -195,7 +195,33 @@ header select { font-family: var(--font-display); font-weight: var(--fw-regular)
 select:hover, input[type="text"]:hover { border-color: var(--muted); }
 select:focus-visible, input[type="text"]:focus-visible { border-color: var(--accent); box-shadow: var(--focus); }
 input[type="text"]::placeholder { color: var(--muted); opacity: 1; }
-input[type="checkbox"] { accent-color: var(--primary); width: 15px; height: 15px; margin: 0; }
+/* Marks and Confidence: a switch, not a native checkbox. The input keeps its id and wiring. */
+input[type="checkbox"] {
+  appearance: none;
+  position: relative;
+  width: 30px;
+  height: 17px;
+  margin: 0;
+  border-radius: var(--radius-pill);
+  background: var(--border-strong);
+  cursor: pointer;
+  transition: background-color var(--ease);
+  flex: 0 0 auto;
+}
+input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--surface);
+  transition: transform var(--ease);
+}
+input[type="checkbox"]:checked { background: var(--accent); }
+input[type="checkbox"]:checked::after { transform: translateX(13px); }
+input[type="checkbox"]:focus-visible { box-shadow: var(--focus); }
 input:disabled, select:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .spacer { flex: 1; }
@@ -409,6 +435,9 @@ tr.row.highlight td:first-child { box-shadow: inset 3px 0 var(--accent); }
   box-shadow: var(--shadow-overlay);
 }
 #selection { left: 12px; top: 12px; max-width: 380px; max-height: 45%; overflow: auto; }
+/* Under the label of the part: the two things worth doing next, in a row. */
+.selection-actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+.selection-actions button { flex: 1; min-width: 0; padding: 4px 10px; font-size: var(--fs-sm); }
 #selection > b { font-family: var(--font-display); font-size: var(--fs-lg); font-weight: var(--fw-regular); color: var(--text-strong); }
 #selection table { margin-top: 6px; }
 #evidence { right: 12px; bottom: 12px; max-width: 520px; max-height: 60%; overflow: auto; }
@@ -722,5 +751,13 @@ nav button.done .step-n::after { content: "✓"; font-size: var(--fs-xs); }
 #scaleBar i { display: block; height: 6px; border: 1px solid var(--text); border-top: none; }
 #kindNote { bottom: 44px; }
 header #tag { max-width: 200px; }
-/* The two switches are one glyph each: they do not need the padding of a data field. */
-header #theme, header #lang { padding: 5px 4px 5px 6px; }
+/* Language: two labels and a thumb that slides. Theme: one button, two states. */
+.seg { position: relative; display: inline-flex; align-items: center; padding: 2px; border: 1px solid var(--border-strong); border-radius: var(--radius-pill); background: var(--surface); }
+.seg .thumb { position: absolute; top: 2px; bottom: 2px; left: 2px; width: calc(50% - 2px); border-radius: var(--radius-pill); background: var(--accent-tint); border: 1px solid var(--accent); transition: left 160ms ease; }
+.seg[data-lang="es"] .thumb { left: 50%; }
+.seg button { position: relative; z-index: 1; min-height: 22px; padding: 0 9px; border: none; border-radius: var(--radius-pill); background: none; color: var(--muted); font-size: var(--fs-xs); font-weight: var(--fw-medium); letter-spacing: 0.02em; }
+.seg button:hover { background: none; color: var(--text-strong); }
+.seg button.on { color: var(--text-strong); }
+.theme-toggle { width: 30px; min-height: 26px; padding: 0; border-radius: var(--radius-pill); background: var(--surface); color: var(--text-strong); border: 1px solid var(--border-strong); font-size: 13px; line-height: 1; }
+.theme-toggle:hover { border-color: var(--accent); color: var(--accent); background: var(--surface); }
+
