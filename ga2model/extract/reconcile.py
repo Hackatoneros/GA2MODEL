@@ -11,10 +11,12 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from dataclasses import replace
+from difflib import SequenceMatcher
 
 from ga2model.config import AGREE_ABS_MM, AGREE_REL
 from ga2model.extract.candidates import Candidate
 from ga2model.extract.units import STANDARD_DN, normalize
+from ga2model.extract.vocab import TYPO_MATCH, TYPO_MIN_LEN
 from ga2model.schema import (
     HORIZONTAL_VESSEL,
     DocumentRef,
@@ -65,14 +67,49 @@ def _agree(a: float | str, b: float | str) -> bool:
     return normalize(str(a)) == normalize(str(b))
 
 
-def _clusters(cands: list[Candidate]) -> list[list[Candidate]]:
+def _words(text: str) -> set[str]:
+    """Words of a description, singular: `MANHOLES` and `MANHOLE` are one word."""
+    return {
+        re.sub(r"(?<=[A-Z]{3})S$", "", w)
+        for w in re.findall(r"[A-Z0-9/-]+", text)
+        if any(c.isalnum() for c in w)
+    }
+
+
+def _same_word(a: str, b: str) -> bool:
+    return a == b or (
+        min(len(a), len(b)) >= TYPO_MIN_LEN and SequenceMatcher(None, a, b).ratio() >= TYPO_MATCH
+    )
+
+
+def _same_service(a: str, b: str) -> bool:
+    """One description says what the other does, maybe with more words, in another order or
+    with a typo: `Manholes` and `MANHOLE W/BLIND FLANGE & DAVIT`, `MINIMUN FLOW RETURN` and
+    `Return Minimum Flow`. Data sheets name the service shorter than the GA."""
+    short, long = sorted((_words(normalize(a)), _words(normalize(b))), key=len)
+    return bool(short) and all(any(_same_word(w, o) for o in long) for w in short)
+
+
+def _clusters(path: str, cands: list[Candidate]) -> list[list[Candidate]]:
+    service = path.endswith(".service")
     clusters: list[list[Candidate]] = []
     for cand in sorted(cands, key=lambda c: -c.score):
-        home = next((cl for cl in clusters if _agree(cl[0].value, cand.value)), None)
+        home = next(
+            (
+                cl
+                for cl in clusters
+                if _agree(cl[0].value, cand.value)
+                or (service and _same_service(str(cl[0].value), str(cand.value)))
+            ),
+            None,
+        )
         if home is None:
             clusters.append([cand])
         else:
             home.append(cand)
+    if service:  # the fullest description speaks for its cluster
+        for cluster in clusters:
+            cluster.sort(key=lambda c: (-len(_words(normalize(str(c.value)))), -c.score))
     return clusters
 
 
@@ -91,7 +128,7 @@ def _strength(cluster: list[Candidate]) -> float:
 
 def _preferred(path: str, cluster: list[Candidate]) -> bool:
     wanted = PREFERRED_DOC.get(path.split(".")[0], DEFAULT_DOC)
-    return any(c.doc_kind == wanted for c in cluster)
+    return any(c.doc_kind == wanted and not c.superseded for c in cluster)
 
 
 def _context_rank(path: str, cluster: list[Candidate]) -> int:
@@ -140,7 +177,7 @@ def _describe(cluster: list[Candidate]) -> str:
 
 def resolve(path: str, cands: list[Candidate]) -> tuple[Value, Finding | None]:
     clusters = sorted(
-        _clusters(cands),
+        _clusters(path, cands),
         key=lambda cl: (_context_rank(path, cl), _preferred(path, cl), _strength(cl)),
     )
     clusters.reverse()
@@ -151,13 +188,17 @@ def resolve(path: str, cands: list[Candidate]) -> tuple[Value, Finding | None]:
     finding = None
     if len(clusters) > 1:
         rival = clusters[1]
-        if _context_rank(path, rival) == _context_rank(path, best):
+        # An older document that says otherwise tells what changed, not that the reading is
+        # in doubt: no penalty, and an info finding instead of a conflict.
+        outdated = all(c.superseded for c in rival) and not any(c.superseded for c in best)
+        if _context_rank(path, rival) == _context_rank(path, best) and not outdated:
             confidence *= 1 - CONFLICT_PENALTY * _strength(rival)
-        checks.append(f"conflict: {_describe(rival)}")
+        checks.append(f"{'changed since' if outdated else 'conflict'}: {_describe(rival)}")
         finding = Finding(
             path=path,
-            severity="conflict",
-            message=f"{path}: {_describe(best)} vs {_describe(rival)}",
+            severity="info" if outdated else "conflict",
+            message=f"{path}: {_describe(best)} vs {_describe(rival)}"
+            + (" (older document)" if outdated else ""),
             sources=_sources(best) + _sources(rival),
         )
     value = Value(
@@ -173,7 +214,7 @@ def resolve(path: str, cands: list[Candidate]) -> tuple[Value, Finding | None]:
 def explain(path: str, cands: list[Candidate]) -> list[dict]:
     """The clusters `resolve` weighed for `path`, winner first, with why each other one lost."""
     clusters = sorted(
-        _clusters(cands),
+        _clusters(path, cands),
         key=lambda cl: (_context_rank(path, cl), _preferred(path, cl), _strength(cl)),
     )
     clusters.reverse()

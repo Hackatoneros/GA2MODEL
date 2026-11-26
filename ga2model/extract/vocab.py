@@ -109,7 +109,8 @@ NOZZLE_COLUMNS: dict[str, tuple[str, ...]] = {
 MIN_HEADER_COLUMNS = 3
 
 NOZZLE_MARK = re.compile(r"^[A-Z]{1,3}-?\d{1,3}[A-Z]?$")
-MARK_RANGE = re.compile(r"^([A-Z]{1,3})(\d{1,3})-(\d{1,3})$")  # `L1-6`: L1 to L6, one row
+# `L1-6` or `N18-N21`: every mark from the first to the last, in one row
+MARK_RANGE = re.compile(r"^([A-Z]{1,3})(\d{1,3})-(?:\1)?(\d{1,3})$")
 MARK_SERIES = re.compile(r"^([A-Z]{1,3})(\d{1,3}(?:-\d{1,3}){2,})$")  # `L1-3-5`: L1, L3 and L5
 MAX_RANGE = 12
 TANGENT_MARKS = ("TL", "T.L.", "T.L", "LT", "L.T.", "L.T./T.L.", "T.L./L.T.")
@@ -150,8 +151,13 @@ def material_grade(text: str) -> str | None:
     return None
 
 
+OCR_MATCH = 0.8
+TYPO_MATCH = 0.85
+TYPO_MIN_LEN = 6
+
+
 def column_for(header_word: str, *, ocr: bool = False) -> str | None:
-    word = header_word.strip("().:")
+    word = header_word.strip("().:,")
     for column, words in NOZZLE_COLUMNS.items():
         if word in words:
             return column
@@ -167,17 +173,20 @@ def column_for(header_word: str, *, ocr: bool = False) -> str | None:
         "PIECE",
     }:
         return None
-    if ocr and len(word) >= 4:
+    # A typed header can carry a typo too (`Serivce`): long words of the same length only, so
+    # plurals in notes (`NOZZLES`, `PROJECTIONS`) do not read as headers.
+    if (ocr and len(word) >= 4) or len(word) >= TYPO_MIN_LEN:
+        threshold = OCR_MATCH if ocr else TYPO_MATCH
         matches = sorted(
             (
                 (SequenceMatcher(None, word, alias).ratio(), name)
                 for name, aliases in NOZZLE_COLUMNS.items()
                 for alias in aliases
-                if len(alias) >= 4 and abs(len(alias) - len(word)) <= 1
+                if len(alias) >= 4 and abs(len(alias) - len(word)) <= (1 if ocr else 0)
             ),
             reverse=True,
         )
-        if matches and matches[0][0] >= 0.8:
+        if matches and matches[0][0] >= threshold:
             best = matches[0]
             rivals = [score for score, name in matches if name != best[1]]
             if not rivals or best[0] - max(rivals) >= 0.08:
