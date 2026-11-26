@@ -48,8 +48,9 @@ ID_LIST = {"type": "array", "items": {"type": "integer"}}
 NOZZLE_CELLS = ("size", "rating", "facing")
 # A bare number in a schedule row is as likely the quantity as the size: the size shows its unit.
 SIZE_UNIT = re.compile(r"\"|''|\bDN\b|\bNPS\b|\bIN(?:CH)?\b", re.IGNORECASE)
-MAX_REQUESTS = 3  # pages asked at once: the serving endpoint refuses more (429)
+MAX_REQUESTS = 2  # pages asked at once: the serving endpoint refuses more (429)
 NOT_A_READING = ("default", "derived")
+INVENTORY_FIELDS = ("state", "kind", "size_dn", "service")
 
 PROMPT = """You read one page of a pressure vessel document: a General Arrangement drawing or
 a mechanical data sheet. The page is given as located words, one line per row of text:
@@ -118,6 +119,22 @@ def _prompt(page: Page) -> str:
     return PROMPT.format(fields=fields, cells=", ".join(NOZZLE_CELLS), page=page_text(page))
 
 
+def _answer(payload: dict, prompt: str, schema: dict, model: str) -> dict:
+    try:
+        return _post(payload)
+    except urllib.error.HTTPError as err:
+        if err.code != HTTP_BAD_REQUEST:
+            raise
+        # Servers that reject temperature, seed or schema output get the schema in the text.
+        instruction = "\n\nReply with only a JSON object matching this JSON schema:\n"
+        plain = {
+            "model": model,
+            "messages": [{"role": "user", "content": prompt + instruction + json.dumps(schema)}],
+            "max_tokens": MAX_ANSWER_TOKENS,
+        }
+        return _post(plain)
+
+
 def _ask(page: Page, model: str) -> dict:
     """One request per page, cached by its exact content: re-runs never call the model again."""
     prompt, schema = _prompt(page), _schema()
@@ -137,18 +154,11 @@ def _ask(page: Page, model: str) -> dict:
         },
     }
     try:
-        choice = _post(payload)
-    except urllib.error.HTTPError as err:
-        if err.code != HTTP_BAD_REQUEST:
-            raise
-        # Servers that reject temperature, seed or schema output get the schema in the text.
-        instruction = "\n\nReply with only a JSON object matching this JSON schema:\n"
-        plain = {
-            "model": model,
-            "messages": [{"role": "user", "content": prompt + instruction + json.dumps(schema)}],
-            "max_tokens": MAX_ANSWER_TOKENS,
-        }
-        choice = _post(plain)
+        choice = _answer(payload, prompt, schema, model)
+    except (urllib.error.URLError, TimeoutError, ConnectionError) as err:
+        # A page the server would not answer is a page only the rules read: never a failed run.
+        print(f"  word reader: no answer for {page.document} p{page.number} ({err})")
+        return EMPTY_ANSWER
     try:
         answer = json.loads(_answer_text(choice))
     except json.JSONDecodeError:
@@ -219,7 +229,8 @@ def _read_by_rules(eq: Equipment, path: str) -> Value | None:
 
 def _fills_or_confirms(candidate: Candidate, eq: Equipment, marks: set[str]) -> bool:
     """The model fills what the rules left empty and confirms what they read. It never
-    overrules them and never adds a nozzle: the published value stays the deterministic one."""
+    overrules them and never changes which nozzles exist: the published value stays the
+    deterministic one."""
     if candidate.path.startswith("nozzles.") and candidate.path.split(".")[1] not in marks:
         return False
     read = _read_by_rules(eq, candidate.path)
@@ -232,7 +243,13 @@ def read_pages(pages: list[Page], eq: Equipment, model: str) -> list[Candidate]:
     readable = [page for page in pages if page.has_text]
     with ThreadPoolExecutor(max_workers=MAX_REQUESTS) as pool:
         answers = list(pool.map(lambda page: _ask(page, model), readable))
-    marks = {nozzle.mark for nozzle in eq.nozzles}
+    # `reconcile.assemble` takes the nozzles named by these fields as the inventory and drops
+    # the rest: a model reading must not be what names a nozzle, or the others would vanish.
+    marks = {
+        nozzle.mark
+        for nozzle in eq.nozzles
+        if any(_read_by_rules(eq, f"nozzles.{nozzle.mark}.{f}") for f in INVENTORY_FIELDS)
+    }
     return [
         candidate
         for page, answer in zip(readable, answers, strict=True)
