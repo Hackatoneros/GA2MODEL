@@ -26,6 +26,14 @@ Horizontal vessels (`equipment_type = horizontal_vessel`, on saddles) reuse the 
 - `support.orientation` (legs): plan angle of the first leg; the others follow evenly round.
 - `heads.top.flange_diameter`: outside diameter of the body flange a flat top cover is bolted
   to (the cover closes the shell at the top tangent line, which is the flange face).
+
+Machine packages (`equipment_type` pump or compressor) use `package` instead of shell and heads:
+- Frame: X along the shaft from the end of the base drawn on the left of the front view, Y across
+  it (+Y the side the plan view draws on top), centred on the base, Z up from the bottom of the
+  base.
+- `package.shaft_height` / `shaft_offset`: Z and Y of the shaft centreline.
+- Connection `x`, `y`, `z` (terminal point tables) are the flange face measured from the
+  drawing's datum: a point on the shaft centreline at `package.datum_x` along the base.
 """
 
 from __future__ import annotations
@@ -124,6 +132,10 @@ class Nozzle(BaseModel):
     orientation: Value = Field(default_factory=Value)
     projection: Value = Field(default_factory=Value)
     offset: Value = Field(default_factory=Value)  # head nozzles: radial distance from the axis
+    # Machine packages: flange face from the drawing's datum (see the package conventions).
+    x: Value = Field(default_factory=Value)
+    y: Value = Field(default_factory=Value)
+    z: Value = Field(default_factory=Value)
     outlet: Value = Field(default_factory=Value)  # head nozzles: side when it turns out level
     # Flange specification from the nozzle schedule; dimensions come from the standards.
     flange_type: Value = Field(default_factory=Value)  # WN, LWN, SO, SW, LJ, BL, IRN, THREADED
@@ -150,6 +162,11 @@ class Package(BaseModel):
     width: Value = Field(default_factory=Value)
     height: Value = Field(default_factory=Value)
     base_height: Value = Field(default_factory=Value)
+    shaft_height: Value = Field(default_factory=Value)
+    shaft_offset: Value = Field(default_factory=Value)
+    datum_x: Value = Field(default_factory=Value)
+    driver_end: Value = Field(default_factory=Value)  # start | end of the base along X
+    process_outlet: Value = Field(default_factory=Value)  # up | down: process flanges' side
 
 
 class DesignData(BaseModel):
