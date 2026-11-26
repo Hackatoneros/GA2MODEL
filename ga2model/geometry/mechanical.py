@@ -47,7 +47,9 @@ FREE_END_SHARE = 0.2  # of the base past the machine when the driver stands off 
 MIN_DRIVER_SHARE = 0.5  # a machine placed so near the driver end leaves too little: lay it anew
 CASING_SHARE = 0.45  # of a pump's length: the casing; the rest is its bearing housing
 BEARING_RADIUS = 0.35  # of the casing radius
-MACHINE_RADIUS = 0.9  # of the shaft height over the base
+# of the shaft height over the base: a pump's volute and its motor reach about this far round
+# the shaft (BOMBA-GA1: casing ~360 and motor ~440 over a 600 rise; 0.9 swallowed the flanges)
+MACHINE_RADIUS = 0.65
 MAX_RADIUS_WIDTH = 0.42  # of the base width
 COUPLING_RADIUS = 0.2  # of the driver radius
 GEAR_WIDTH = 0.5  # of the base width
@@ -193,7 +195,9 @@ def _layout(eq: Equipment, connections: list[Nozzle]) -> Layout:
     xs = [float(n.x.number or 0.0) for n in process]
     centre = datum + sum(xs) / len(xs) if xs else None
     placed = [n for n in process if _placed(n)]
-    reach = min((math.hypot(n.y.number, n.z.number) for n in placed), default=0.0)
+    # A flange on the shaft line (an end suction) bounds nothing round the shaft: leave it out.
+    reaches = [math.hypot(n.y.number, n.z.number) for n in placed]
+    reach = min((r for r in reaches if r > STANDOUT_MM), default=0.0)
     cap = reach - STANDOUT_MM if reach > STANDOUT_MM else None
     driver_end = eq.package.driver_end.value
     if driver_end in ("start", "end"):
@@ -484,11 +488,13 @@ def _placed_part(eq: Equipment, lay: Layout, nozzle: Nozzle, body: list[Solid]) 
     )
     across = point[1] - lay.shaft_y
     radius = _body_radius(body, point[0])
-    on_casing = abs(across) < radius
+    _, pipe, _, _ = nozzle_hardware(nozzle)
+    # A neck beside the body down to the shaft line still meets it: a tangential discharge.
+    on_casing = radius > 0 and abs(across) < radius + pipe.outside_diameter / 2 + EMBED_MM
     axis = _outward(lay, point, on_casing)
     placement = ("x", "y", "z")
     if on_casing and axis[2]:
-        surface = math.sqrt(radius**2 - across**2)
+        surface = math.sqrt(max(radius**2 - across**2, 0.0))
         length = max(abs(point[2] - lay.shaft_z) - surface + EMBED_MM, EMBED_MM)
         return _connection(nozzle, point, axis, placement, PLACED, length)
     length = max(STANDOUT_MM, _beyond_base(lay, point, axis) + EMBED_MM)
@@ -499,7 +505,6 @@ def _placed_part(eq: Equipment, lay: Layout, nozzle: Nozzle, body: list[Solid]) 
         body, start[0]
     )  # an end suction's neck leaves the casing: no pipe from the base
     if rise >= RISER_MIN_MM and not from_casing:
-        _, pipe, _, _ = nozzle_hardware(nozzle)
         foot = (start[0], start[1], lay.base)
         riser = Cylinder(foot, UP, rise, pipe.outside_diameter / 2)
         part.solids.insert(0, riser)  # the flange stays last: the port sits on its face
@@ -596,7 +601,9 @@ def _template_points(
                 out[n.mark] = _on_top(n, x, lay, r)
     seal_at, bearing_length = anchors["seal"], anchors["bearing_length"]
     seals = groups.get("seal", [])
-    xs = _spread(seal_at - bearing_length / 2, seal_at + bearing_length / 2, len(seals))
+    # Along the bearing housing from the seal chamber, never inside the wider casing.
+    toward = 1.0 if anchors["bearing"] >= seal_at else -1.0
+    xs = _spread(seal_at, seal_at + toward * bearing_length, len(seals))
     for i, (n, x) in enumerate(zip(seals, xs, strict=True)):
         stagger = (-1) ** i * bearing_r / 2  # neighbours alternate up and down the side
         out[n.mark] = _on_side(n, x, lay, bearing_r, stagger, 1.0)
