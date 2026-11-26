@@ -188,3 +188,4 @@ button.validate:disabled { opacity: 0.5; cursor: default; }
 .drawing-hint { font-size: 12px; }
 #selection .show-drawing { margin-top: 8px; }
 #evidence { z-index: 6; }
+.mark-count { font-size: 11px; opacity: 0.8; margin-left: 2px; }

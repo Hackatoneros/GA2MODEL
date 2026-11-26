@@ -126,6 +126,9 @@ function drawingPages(paths) {
   return [...pages.values()].sort((a, b) => b.marks.length - a.marks.length);
 }
 
+// "kind = skirt": the field and what was read for it, so each box says what it proves.
+const markLabel = (path) => `${path.split(".").pop()} = ${fmt(valueAt(path))}`;
+
 function drawingBox() {
   let box = $("drawing");
   if (!box) {
@@ -155,7 +158,12 @@ function renderDrawing() {
     .join("");
   const head = `<div class="drawing-head"><b>${escapeHtml(drawing.title)}</b>
     <span class="drawing-pages">${tabs}</span>
-    <span class="drawing-marks">${(current?.marks ?? []).map((m, i) => `<button class="secondary" data-mark="${i}" title="Zoom to it">${escapeHtml(m.path.split(".").pop())}</button>`).join("")}</span>
+    <span class="drawing-marks">${[...new Set((current?.marks ?? []).map((m) => m.path))]
+      .map((path) => {
+        const n = current.marks.filter((m) => m.path === path).length;
+        return `<button class="secondary" data-mark="${escapeHtml(path)}" title="${n > 1 ? `Read in ${n} places: each click goes to the next` : "Zoom to it"}">${escapeHtml(markLabel(path))}${n > 1 ? ` <span class="mark-count">${n}</span>` : ""}</button>`;
+      })
+      .join("")}</span>
     <span class="drawing-zoom"><button class="secondary" data-zoom="out" title="Zoom out">−</button><button class="secondary" data-zoom="fit" title="Back to the marked values">Fit</button><button class="secondary" data-zoom="in" title="Zoom in">+</button></span>
     <button class="close" title="Close">✕</button></div>`;
   if (!current) {
@@ -163,7 +171,7 @@ function renderDrawing() {
   } else {
     const q = new URLSearchParams({ tag: state.tag, doc: current.doc, page: current.page });
     const marks = current.marks
-      .map((m, i) => `<div class="mark" data-i="${i}" title="${escapeHtml(m.path)}: “${escapeHtml(m.raw)}”"><span>${escapeHtml(m.path.split(".").pop())}</span></div>`)
+      .map((m, i) => `<div class="mark" data-i="${i}" title="${escapeHtml(m.path)}: “${escapeHtml(m.raw)}”"><span>${escapeHtml(markLabel(m.path))}</span></div>`)
       .join("");
     box.innerHTML = `${head}<div class="drawing-scroll"><div class="drawing-stage"><img alt="drawing" src="/api/drawing?${q}">${marks}</div></div>
       <div class="muted drawing-hint">Click a box to see the value · wheel to zoom · drag to move</div>`;
@@ -199,10 +207,17 @@ function renderDrawing() {
     });
     fitDrawing(scroll, stage, img, current);
   });
-  // One button per value: zoom to where it was read and flash its box.
+  // One button per value: zoom to where it was read and flash its box; read in several places, each
+  // click goes to the next one.
+  const visits = new Map();
   box.querySelectorAll("[data-mark]").forEach((b) =>
     b.addEventListener("click", () => {
-      const i = Number(b.dataset.mark);
+      const places = current.marks.flatMap((m, i) => (m.path === b.dataset.mark ? [i] : []));
+      const visit = visits.has(b.dataset.mark) ? (visits.get(b.dataset.mark) + 1) % places.length : 0;
+      visits.set(b.dataset.mark, visit);
+      const i = places[visit];
+      const count = b.querySelector(".mark-count");
+      if (count) count.textContent = `${visit + 1}/${places.length}`;
       fitDrawing(scroll, stage, img, { marks: [current.marks[i]] });
       const el = stage.querySelector(`.mark[data-i="${i}"]`);
       el.classList.remove("flash");
