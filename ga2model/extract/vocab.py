@@ -122,7 +122,8 @@ NOZZLE_COLUMNS: dict[str, tuple[str, ...]] = {
 }
 MIN_HEADER_COLUMNS = 3
 
-NOZZLE_MARK = re.compile(r"^[A-Z]{1,3}-?\d{1,3}[A-Z]?$")
+# `Ns` / `Nd`: the suction and discharge flanges of a pump, lettered instead of numbered
+NOZZLE_MARK = re.compile(r"^(?:[A-Z]{1,3}-?\d{1,3}[A-Z]?|N[SD])$")
 # `L1-6`, `N18-N21` or `SV1÷8`: every mark from the first to the last, in one row
 MARK_RANGE = re.compile(r"^([A-Z]{1,3})(\d{1,3})\s*[-÷~]\s*(?:\1)?(\d{1,3})$")
 MARK_SERIES = re.compile(r"^([A-Z]{1,3})(\d{1,3}(?:-\d{1,3}){2,})$")  # `L1-3-5`: L1, L3 and L5
