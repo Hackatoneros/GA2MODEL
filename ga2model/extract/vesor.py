@@ -45,6 +45,8 @@ WRITTEN_ANGLE = re.compile(r"(\d{1,3}(?:[.,]\d+)?)°")
 BESIDE_HEIGHTS = 6.0  # a bubble stack sits this many text heights from its angle at most
 BESIDE_DEG = 15.0  # and in the same direction from the view centre
 BESIDE_ANGLE_BONUS = 0.0
+FRAME_CHECK_MARKS = 2  # marks whose written angles must agree on a view's turned zero
+WRITTEN_BESIDE = "written beside its bubble"
 # Plan views whose vessel circle is not a drawn curve: labels give the centre, drawing the radius.
 MIN_CROSS_PT = 40.0  # 0° and 180° labels at least this far apart
 CROSS_TOL = 0.15  # 90° / 270° label distance from the centre, as a share of the 0-180 span
@@ -398,7 +400,7 @@ def _beside_written_angle(page: Page, circle: Circle, mark: Token) -> tuple[floa
     from the view centre: drawings stack the marks of a direction next to its angle (`A1 L6`
     over `0°`, `L7 V1 L8 S1` beside `90°`, `260° M1`). It must stand in the bubble's own
     direction: in a crowded view the nearest label can belong to the next one."""
-    best = None
+    found = []
     reach = BESIDE_HEIGHTS * mark.height
     mark_bearing = _bearing(circle, mark.cx, mark.cy)
     for token in page.tokens:
@@ -413,8 +415,10 @@ def _beside_written_angle(page: Page, circle: Circle, mark: Token) -> tuple[floa
             continue
         if _angle_gap(_bearing(circle, token.cx, token.cy), mark_bearing) > BESIDE_DEG:
             continue
-        if best is None or gap < best[0]:
-            best = (gap, float(match.group(1).replace(",", ".")) % 360, token)
+        found.append((gap, float(match.group(1).replace(",", ".")) % 360, token))
+    # `260° M1 270°`: a bubble beside its axis label is named by the angle that is not an axis.
+    off_axis = [f for f in found if f[1] % 90]
+    best = min(off_axis or found, default=None, key=lambda f: f[0])
     return (best[1], best[2]) if best else None
 
 
@@ -438,7 +442,7 @@ def _beside_candidate(
         document=page.document,
         page=page.number,
         bbox=union_bbox([token.bbox, label.bbox]),
-        raw_text=f"{mark}: {angle:g}° written beside its bubble",
+        raw_text=f"{mark}: {angle:g}° {WRITTEN_BESIDE}",
         method="vector",
         component="nozzle",
         region_kind="drawing",
@@ -621,6 +625,41 @@ def _side_outlet_candidates(
     return found
 
 
+def _nearest_view(views, token: Token):
+    def reach(circle: Circle) -> float:
+        return _distance(circle, token.cx, token.cy) / circle.r
+
+    nearby = [(c, st) for c, st in views if st and MARK_RING[0] <= reach(c) <= MARK_RING[1]]
+    return min(nearby, key=lambda v: reach(v[0]), default=None)
+
+
+def _checked_frames(page: Page, views, marks: list[tuple[str, Token]]) -> dict:
+    """Each view's (zero, sense), checked against the angles written beside its bubbles. A
+    stray label (a `0°` left beside the 270° axis) turns the whole view: when the bubbles
+    with a written angle all disagree with their stubs by one same angle, the stubs are right
+    and the zero is off by that angle."""
+    frames = {circle: _frame(circle, page.tokens) for circle, _ in views}
+    offsets: dict = {}
+    for _mark, token in marks:
+        view = _nearest_view(views, token)
+        if view is None:
+            continue
+        circle, stubs = view
+        hit, beside = _stub_for(circle, stubs, token), _beside_written_angle(page, circle, token)
+        if hit is None or beside is None or hit[1] != 0:  # only marks at their own stub end
+            continue
+        zero, sense = frames[circle]
+        measured = ((hit[0] - zero) * sense) % 360
+        offsets.setdefault(circle, []).append(round((beside[0] - measured) % 360))
+    for circle, found in offsets.items():
+        shift = max(set(found), key=found.count)
+        agree = found.count(shift)
+        if shift and agree >= FRAME_CHECK_MARKS and agree * 2 > len(found):
+            zero, sense = frames[circle]
+            frames[circle] = ((zero - shift * sense) % 360, sense)
+    return frames
+
+
 def read_plan_views(
     page: Page, allowed_marks: set[str] | None = None, sizes: dict[str, float] | None = None
 ) -> list[Candidate]:
@@ -646,9 +685,11 @@ def read_plan_views(
         if not any(math.hypot(circle.cx - c.cx, circle.cy - c.cy) < c.r for c in circles):
             circles.append(circle)
     views = [(circle, _stubs(circle, page.segments)) for circle in circles]
+    marks = nozzle_marks(page, allowed_marks)
+    frames = _checked_frames(page, views, marks)
     found = []
     named: list[tuple[Circle, str, float]] = []  # (view, mark, page bearing of its direction)
-    for mark, token in nozzle_marks(page, allowed_marks):
+    for mark, token in marks:
         inside = [i for i, c in enumerate(circles) if _distance(c, token.cx, token.cy) < c.r]
         if inside:
             i = min(inside, key=lambda i: circles[i].r)
@@ -666,7 +707,7 @@ def read_plan_views(
             continue
         circle, stubs = min(nearby, key=lambda v: _distance(v[0], token.cx, token.cy) / v[0].r)
         hit = _stub_for(circle, stubs, token)
-        zero, sense = _frame(circle, page.tokens)
+        zero, sense = frames[circle]
         beside = _beside_written_angle(page, circle, token)
         measured = None if hit is None else round(((hit[0] - zero) * sense) % 360, 1) % 360
         if beside is not None and (
@@ -677,6 +718,8 @@ def read_plan_views(
             continue
         if hit is None:
             continue
+        if beside is not None and _angle_gap(beside[0], measured) <= WRITTEN_SNAP_DEG:
+            found.append(_beside_candidate(page, circle, mark, token, *beside))  # it confirms
         bearing, bonus = hit
         named.append((circle, mark, bearing))
         angle = round(((bearing - zero) * sense) % 360, 1) % 360
@@ -709,4 +752,23 @@ def read_plan_views(
         found.append(
             Candidate(f"nozzles.{mark}.orientation", angle, "deg", source, "plan_angle", bonus)
         )
-    return found + _side_outlet_candidates(page, named, sizes or {})
+    return _named_at_stub(found) + _side_outlet_candidates(page, named, sizes or {})
+
+
+def _named_at_stub(found: list[Candidate]) -> list[Candidate]:
+    """A mark named by direction only (a bubble away from the view: the elevation view's) gives
+    way to the same mark at its own stub end; and any reading gives way to the angle written
+    beside the mark's bubble, which states it (the elevation view's bubble of the same mark can
+    sit at the end of another view's stub)."""
+    angles = [c for c in found if c.path.endswith(".orientation")]
+    sure = {c.path for c in angles if c.bonus > BUBBLE_PENALTY}
+    written = {c.path: c.value for c in angles if c.source.raw_text.endswith(WRITTEN_BESIDE)}
+
+    def kept(c: Candidate) -> bool:
+        if c not in angles:
+            return True
+        if c.path in written:
+            return _angle_gap(c.value, written[c.path]) <= WRITTEN_SNAP_DEG
+        return not (c.path in sure and c.bonus <= BUBBLE_PENALTY)
+
+    return [c for c in found if kept(c)]
