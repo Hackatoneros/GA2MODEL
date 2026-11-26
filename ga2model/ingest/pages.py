@@ -341,7 +341,11 @@ def load_pages(path: Path) -> list[Page]:
             tokens = _tokens(page) if is_pdf else []
             recovery = recover(page, path, page.get_text("words") if is_pdf else [], len(drawings))
             if recovery.words:
-                tokens = [t for t in tokens if keep_digital(t.text, t.bbox, recovery.regions)]
+                tokens = [
+                    t
+                    for t in tokens
+                    if keep_digital(t.text, t.bbox, recovery.regions, recovery.garbled)
+                ]
                 next_id = max((t.id for t in tokens), default=-1) + 1
                 bounds = WordBounds([t.bbox for t in tokens])
                 for word in preferred_words(recovery.words):

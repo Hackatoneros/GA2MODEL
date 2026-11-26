@@ -115,6 +115,39 @@ TANGENT_MARKS = ("TL", "T.L.", "T.L", "LT", "L.T.", "L.T./T.L.", "T.L./L.T.")
 BASE_MARKS = ("BASE", "B.L.", "BL", "GRADE", "NPT", "N.P.T.", "BASE LINE", "LINEA BASE")
 DIAMETER_PREFIX = re.compile(r"^(?:Ø|ID|I\.D\.|DI)\s*([\d.,]+)\s*(?:MM)?$")
 
+# Standard material designations: ASME / ASTM plate and pipe specs with their grade
+# (`SA-516 Gr.60N`, `SA-516-60N`, `ASTM A240 TP316L`), EN steels (`P265GH`, `S355J2`,
+# `1.4404`), UNS numbers and AISI stainless grades. A material written this way is a grade;
+# `Killed Carbon Steel` is only a description of one.
+ASME_GRADE = re.compile(
+    r"\b(?P<spec>(?:ASME\s*)?SA|ASTM\s*A)\s*-?\s*(?P<number>\d{2,4}[A-Z]?)"
+    r"(?:\s*(?P<sep>-|GR\.?|GRADE|TP|TYPE)\s*(?P<grade>[A-Z0-9][A-Z0-9.]*))?",
+    re.IGNORECASE,
+)
+OTHER_GRADE = re.compile(
+    r"\bP\d{3}(?:GH|NL[12]|NH|QH|QL|N)\b|\bS\d{3}J[0-2R]\w*|\b1\.4\d{3}\b"
+    r"|\bUNS\s*[SNK]\d{5}\b|\b(?:AISI|SS)\s*-?\s*3\d{2}L?H?\b",
+    re.IGNORECASE,
+)
+
+
+def material_grade(text: str) -> str | None:
+    """The first standard grade in `text`, in one canonical spelling, or None.
+
+    `SA-516-60N` and `SA 516 GR.60N` both become `SA-516 Gr.60N`, so the same grade read from
+    two documents agrees."""
+    if match := ASME_GRADE.search(text):
+        spec = "SA" if match["spec"].upper().endswith("SA") else "ASTM A"
+        name = f"{spec}-{match['number'].upper()}" if spec == "SA" else f"{spec}{match['number']}"
+        grade = (match["grade"] or "").rstrip(".").upper()
+        if not grade:
+            return name
+        kind = "TP" if match["sep"].upper() in {"TP", "TYPE"} else "Gr."
+        return f"{name} {kind}{grade}"
+    if match := OTHER_GRADE.search(text):
+        return re.sub(r"\s+", " ", match.group(0).upper())
+    return None
+
 
 def column_for(header_word: str, *, ocr: bool = False) -> str | None:
     word = header_word.strip("().:")

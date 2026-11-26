@@ -13,12 +13,13 @@ from ga2model.extract.dims import dimension_candidates
 from ga2model.extract.frames import frame_candidates
 from ga2model.extract.layout import labelled_values, text_of
 from ga2model.extract.main_dims import main_dimensions
+from ga2model.extract.material import shell_material
 from ga2model.extract.nozzle_positions import nozzle_positions
 from ga2model.extract.tables import nozzle_table
 from ga2model.extract.units import normalize
 from ga2model.extract.vesor import read_plan_views
 from ga2model.extract.vocab import EQUIPMENT_TYPES, HEAD_KINDS, SUPPORT_KINDS, keyword_match
-from ga2model.ingest import Page
+from ga2model.ingest import Page, Token
 from ga2model.schema import Source
 
 KEYWORD_FIELDS = (
@@ -58,57 +59,93 @@ GENERIC_TYPE_WORDS = ("VESSEL", "RECIPIENTE", "DEPOSITO", "DRUM", "SEPARATOR")
 GENERIC_TYPE_PENALTY = -0.2
 # A vessel resting on saddles lies down: the support says more than a generic name.
 SADDLES_HORIZONTAL_BONUS = 0.1
+# Type values that state which way the vessel stands (column and tank name a kind, not this).
+ORIENTATION = {"horizontal_vessel": "horizontal", "vertical_vessel": "vertical"}
+
+
+def _keyword_reading(
+    context: DrawingContext, path: str, table: dict[str, tuple[str, ...]], run: list[Token]
+) -> Candidate | None:
+    text = normalize(text_of(run))
+    key = keyword_match(text, table)
+    if key is None:
+        return None
+    source = context.source(run)
+    if path == "equipment_type" and source.component == "nozzle":
+        return None
+    if path.startswith(("heads.", "support.")) and re.search(
+        r"\bSHALL\b|\bWILL\b|\bALL\b|\bPROVIDED\b|TRANSPORT|SHIPPING|TEMPORARY", text
+    ):
+        return None
+    if path.startswith("heads.") and source.component not in {
+        None,
+        "head",
+        "top_head",
+        "bottom_head",
+    }:
+        return None
+    if path == "support.kind" and text in {"PER SADDLE", "POR SILLETA"}:
+        return None
+    if (
+        path.startswith("heads.")
+        and source.component in {"top_head", "bottom_head"}
+        and not path.startswith(f"heads.{source.component.split('_')[0]}.")
+    ):
+        return None
+    generic = path == "equipment_type" and keyword_match(text, {"generic": GENERIC_TYPE_WORDS})
+    bonus = GENERIC_TYPE_PENALTY if generic else 0.0
+    return Candidate(path, key, None, source, "keyword", bonus)
+
+
+def _offers_orientations(type_readings: list[Candidate]) -> bool:
+    stated = {ORIENTATION[c.value] for c in type_readings if c.value in ORIENTATION and not c.bonus}
+    return len(stated) > 1
+
+
+def _without_options(path: str, readings: list[Candidate], template: bool) -> list[Candidate]:
+    """Drop the readings of a page that offers alternatives instead of stating one.
+
+    Data sheet templates print every option (`ON ONE LEG (Vertical Equipment)` next to
+    `(Horizontal Equipment)` and `(One saddle)`): a page naming exclusive values of a field
+    says nothing about which one this equipment has. On a page that offers both orientations
+    the supports are options too, since each support belongs to one orientation."""
+    if path == "support.kind" and (template or len({c.value for c in readings}) > 1):
+        return []
+    if path == "equipment_type" and template:
+        return [c for c in readings if c.value not in ORIENTATION]
+    return readings
 
 
 def _keyword_candidates(page: Page) -> list[Candidate]:
     """Weak evidence: a keyword anywhere on the page (e.g. `SKIRT` drawn as a callout)."""
     found = []
     context = DrawingContext(page)
-    for path, table in KEYWORD_FIELDS:
-        for run in context.runs:
-            text = normalize(text_of(run))
-            key = keyword_match(text, table)
-            if key is None:
-                continue
-            source = context.source(run)
-            if path == "equipment_type" and source.component == "nozzle":
-                continue
-            if path.startswith(("heads.", "support.")) and re.search(
-                r"\bSHALL\b|\bWILL\b|\bALL\b|\bPROVIDED\b|TRANSPORT|SHIPPING|TEMPORARY", text
-            ):
-                continue
-            if path.startswith("heads.") and source.component not in {
-                None,
-                "head",
-                "top_head",
-                "bottom_head",
-            }:
-                continue
-            if path == "support.kind" and text in {"PER SADDLE", "POR SILLETA"}:
-                continue
-            if (
-                path.startswith("heads.")
-                and source.component in {"top_head", "bottom_head"}
-                and not path.startswith(f"heads.{source.component.split('_')[0]}.")
-            ):
-                continue
-            generic = path == "equipment_type" and keyword_match(
-                text, {"generic": GENERIC_TYPE_WORDS}
-            )
-            bonus = GENERIC_TYPE_PENALTY if generic else 0.0
-            found.append(Candidate(path, key, None, source, "keyword", bonus))
-            if path == "support.kind" and key == "saddles":
-                found.append(
-                    Candidate(
-                        "equipment_type",
-                        "horizontal_vessel",
-                        None,
-                        source,
-                        "keyword",
-                        SADDLES_HORIZONTAL_BONUS,
-                    )
+    readings_of = {
+        path: [
+            reading
+            for run in context.runs
+            if (reading := _keyword_reading(context, path, table, run))
+        ]
+        for path, table in KEYWORD_FIELDS
+    }
+    template = _offers_orientations(readings_of["equipment_type"])
+    for path, _ in KEYWORD_FIELDS:
+        readings = _without_options(path, readings_of[path], template)
+        if not readings:
+            continue
+        first = readings[0]
+        found.append(first)
+        if path == "support.kind" and first.value == "saddles":
+            found.append(
+                Candidate(
+                    "equipment_type",
+                    "horizontal_vessel",
+                    None,
+                    first.source,
+                    "keyword",
+                    SADDLES_HORIZONTAL_BONUS,
                 )
-            break
+            )
     return found
 
 
@@ -124,6 +161,7 @@ def read_page(page: Page) -> list[Candidate]:
     ]
     return (
         labelled_values(page)
+        + shell_material(page)
         + main_dimensions(page)
         + schedule
         + positions
