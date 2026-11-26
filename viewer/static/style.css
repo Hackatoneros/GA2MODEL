@@ -553,3 +553,12 @@ button.secondary.flag { color: var(--bad); border-color: var(--bad); }
 .delta-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; }
 .delta-foot button { margin-left: auto; padding: 2px 8px; font-size: var(--fs-xs, 12px); }
 button.correcting { background: var(--accent); }
+
+/* ---------- Why this value? ---------- */
+details.why { margin-top: 8px; font-size: var(--fs-sm); }
+details.why > summary { cursor: pointer; color: var(--accent); font-family: var(--font-body); }
+.why-body { margin-top: 6px; }
+.why-body p { margin: 4px 0; }
+.why-body ul { margin: 2px 0 6px; padding-left: 18px; }
+.why-reading { padding: 4px 8px; margin: 4px 0; border-left: 3px solid var(--border-strong); background: var(--surface-2); border-radius: var(--radius-xs); }
+.why-reading.kept { border-left-color: var(--ok); }

@@ -86,12 +86,13 @@ def equipment(tag: str, rev: str) -> dict:
     out = _rev_dir(tag, rev)
     eq = load_equipment(out)
     decisions = load_review(out)
-    last = max(decisions.values(), key=lambda d: d["at"], default=None)
+    signing = [d for d in decisions.values() if d.get("signing")]
+    last = max(signing or decisions.values(), key=lambda d: d["at"], default=None)
     return {
         "equipment": eq.model_dump(),
         "queue": review_queue(eq),
         "decisions": decisions,
-        # Who closed the review and when: the last decision of an approved model.
+        # Who closed the review and when: the sign-off (or, without one, the last decision).
         "signed": last if eq.status == "APPROVED" else None,
     }
 
@@ -282,5 +283,5 @@ def sign(tag: str, rev: str, signature: Signature) -> dict:
     docs = _docs(tag)
     for path, value in iter_values(eq):
         if value.known and value.review == "draft":
-            record_decision(out, path, "approve", None, by)
+            record_decision(out, path, "approve", None, by, signing=True)
     return _regenerate(tag, rev, out, eq, docs)

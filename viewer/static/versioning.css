@@ -1,5 +1,23 @@
 /* Version history panel: commit list on the left, git-style line diff on the right. */
-#tab-history.active { display: grid; grid-template-columns: minmax(170px, 210px) 1fr; gap: 10px; }
+#techlog { display: grid; grid-template-columns: 240px 1fr; gap: 10px; margin-top: 10px; }
+.techlog > summary { cursor: pointer; color: var(--muted); margin-top: 14px; font-size: var(--fs-sm); }
+.techlog > summary:hover { color: var(--accent); }
+/* Diary: one line per thing that happened, in words. */
+.diary-row { display: flex; gap: 10px; padding: 8px 10px; margin-bottom: 6px; background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--border-strong); border-radius: var(--radius-sm); }
+.diary-row[data-i] { cursor: pointer; }
+.diary-row[data-i]:hover { border-color: var(--accent); }
+.diary-row.ok { border-left-color: var(--ok); }
+.diary-row.edit { border-left-color: var(--accent); }
+.diary-row.bad { border-left-color: var(--bad); }
+.diary-row.signed { border-left-color: var(--ok); background: color-mix(in srgb, var(--ok) 8%, var(--surface)); }
+.diary-row.run { background: var(--surface-2); }
+.diary-icon { width: 18px; text-align: center; color: var(--muted); }
+.diary-row .muted { font-size: var(--fs-xs); margin-top: 2px; }
+.diary-note { font-style: italic; color: var(--text); margin-top: 2px; }
+.diary-row details { margin-top: 4px; font-size: var(--fs-sm); }
+.diary-row summary { cursor: pointer; color: var(--muted); font-family: var(--font-body); }
+.diary-value { padding: 2px 0 2px 10px; }
+.diary-value:hover { color: var(--accent); }
 #tab-history .commits { display: flex; flex-direction: column; gap: 6px; overflow: auto; max-height: 70vh; }
 #tab-history .commit {
   display: grid; grid-template-columns: auto auto auto; gap: 4px 8px; align-items: center;
@@ -53,8 +71,8 @@
 #tab-history .cluster td.num { text-align: right; }
 /* The history tab needs the room: hide the 3D view while it is open (a ResizeObserver in
    app.js restores the canvas when the tab changes back). */
-main:has(#tab-history.active) #panel { width: auto; max-width: none; flex: 1; }
-main:has(#tab-history.active) #view { display: none; }
+main:has(#tab-history.active .techlog[open]) #panel { width: auto; max-width: none; flex: 1; }
+main:has(#tab-history.active .techlog[open]) #view { display: none; }
 main:has(#tab-history.active) #tab-history.active { grid-template-columns: 240px 1fr; }
 #tab-history .tagbtn {
   font: inherit; font-size: var(--fs-2xs); margin: 0 4px; padding: 0 7px; min-height: 0; border-radius: var(--radius-pill); cursor: pointer;

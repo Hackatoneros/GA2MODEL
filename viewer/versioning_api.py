@@ -10,6 +10,7 @@ from __future__ import annotations
 import difflib
 import json
 import re
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
@@ -17,6 +18,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from ga2model.config import OUTPUTS_DIR
+from ga2model.review import load_review
 from ga2model.versioning import store
 
 router = APIRouter(prefix="/api")
@@ -78,6 +80,89 @@ def history(tag: str) -> dict:
         "tags": store.read_tags(folder),
         "revisions": {rev: _state(folder, rev) for rev in revisions},
     }
+
+
+# Diary of a tag: decisions of the same kind taken close together by the same person are one
+# event (a Validate or a sign-off writes many at once); the commits the viewer makes right
+# after a decision belong to it; pipeline runs within RUN_GAP are one "the program read...".
+GROUP_GAP = timedelta(seconds=3)
+CONFIRM_GAP = timedelta(minutes=10)  # confirmations one after another read as one sitting
+REBUILD_GAP = timedelta(seconds=90)
+RUN_GAP = timedelta(minutes=2)
+
+
+def _decision_events(folder: Path) -> list[dict]:
+    decisions = [
+        {**decision, "path": path, "rev": rev.name, "when": datetime.fromisoformat(decision["at"])}
+        for rev in sorted(folder.iterdir())
+        if rev.is_dir()
+        for path, decision in load_review(rev).items()
+    ]
+    events: list[dict] = []
+    for d in sorted(decisions, key=lambda d: d["when"]):
+        last = events[-1] if events else None
+        signing = bool(d.get("signing"))
+        same = last and (last["action"], last["by"], last["rev"], last["signing"]) == (
+            d["action"],
+            d.get("by"),
+            d["rev"],
+            signing,
+        )
+        gap = CONFIRM_GAP if d["action"] == "approve" else GROUP_GAP
+        if same and d["when"] - last["end"] <= gap:
+            last["end"] = d["when"]
+        else:
+            last = {
+                "kind": "decision",
+                "action": d["action"],
+                "by": d.get("by"),
+                "rev": d["rev"],
+                "signing": signing,
+                "start": d["when"],
+                "end": d["when"],
+                "values": [],
+            }
+            events.append(last)
+        last["values"].append({"path": d["path"], "value": d.get("value"), "note": d.get("note")})
+    return events
+
+
+@router.get("/{tag}/activity")
+def activity(tag: str) -> list[dict]:
+    """What happened to this equipment, newest first, for people: who decided what and when,
+    and when the program read the documents. Built from review.json and the commit log."""
+    folder = tag_dir(tag)
+    events = _decision_events(folder)
+    commits = [
+        {**entry, "when": datetime.fromisoformat(entry["timestamp"])}
+        for entry in store.read_log(folder)
+    ]
+    runs: list[dict] = []
+    for index, event in enumerate(events):
+        until = events[index + 1]["start"] if index + 1 < len(events) else None
+        for entry in commits:
+            after = event["start"] - GROUP_GAP <= entry["when"] <= event["end"] + REBUILD_GAP
+            if entry.get("used") or not after or (until and entry["when"] >= until):
+                continue
+            entry["used"] = True
+            if entry.get("revision") == event["rev"]:
+                event["status"] = entry.get("status")
+    for entry in commits:
+        if entry.get("used"):
+            continue
+        if not runs or entry["when"] - runs[-1]["end"] > RUN_GAP:
+            runs.append({"kind": "run", "start": entry["when"], "revisions": [], "documents": []})
+        run = runs[-1]
+        run["end"] = entry["when"]
+        if entry.get("kind") == "delta":
+            run["compared"] = True
+        elif entry.get("revision") and entry["revision"] not in run["revisions"]:
+            run["revisions"].append(entry["revision"])
+            run["documents"] += [d["name"] for d in entry.get("documents", [])]
+    for run in runs:
+        run["documents"] = sorted(set(run["documents"]))
+    ordered = sorted([*events, *runs], key=lambda e: e["end"], reverse=True)
+    return [{**e, "start": e["start"].isoformat(), "end": e["end"].isoformat()} for e in ordered]
 
 
 def _artefacts(folder: Path, entry: dict) -> list[dict]:

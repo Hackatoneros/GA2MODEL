@@ -6,6 +6,70 @@ const esc = (t) => String(t).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt
 
 let history = null;
 let view = "values";
+let diary = [];
+
+// ---------- diary: what happened to this equipment, in words ----------
+// Names come from app.js, so a value is called the same here as in Review ("Nozzle N1 · Angle").
+const nameOf = (path) => window.ga2modelNames?.valueName(path) ?? path;
+const objectOf = (path) => window.ga2modelNames?.objectName(path) ?? path;
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const clock = (iso) => new Date(iso).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+const DOC_WORDS = { GAD: "GA drawing", HDM: "data sheet", VESOR: "vendor drawing", ESTRUCTURA: "structure drawing" };
+const DECISION_WORDS = {
+  approve: ["confirmed", "✓", "ok"],
+  correct: ["corrected", "✎", "edit"],
+  flag: ["marked as wrong", "⚑", "bad"],
+  unflag: ["removed the “wrong” mark from", "↺", "ok"],
+  note: ["left a note on", "✎", "note"],
+};
+
+function diaryEntry(event, i) {
+  const who = `<b>${esc(event.by || "The engineer")}</b>`;
+  if (event.kind === "run") {
+    const docs = [...new Set(event.documents.map((d) => DOC_WORDS[d.split("_")[0]] ?? d))].join(", ");
+    const revs = event.revisions.join(" and ");
+    const text = event.revisions.length
+      ? `<b>The program</b> read ${esc(revs)}${docs ? ` from the ${esc(docs)}` : ""}${event.compared ? " and compared the revisions" : ""}.`
+      : `<b>The program</b> compared the revisions again.`;
+    return `<div class="diary-row run"><span class="diary-icon">⚙</span><div>${text}<div class="muted">${esc(clock(event.end))}</div></div></div>`;
+  }
+  const [verb, icon, tone] = DECISION_WORDS[event.action] ?? [event.action, "•", "note"];
+  const n = event.values.length;
+  const signed = event.signing;
+  const one = event.values[0];
+  const several = new Set(event.values.map((v) => objectOf(v.path))).size > 1;
+  let text;
+  const objects = new Set(event.values.map((v) => objectOf(v.path))).size;
+  if (signed) text = `${who} <b>signed ${esc(event.rev)}</b>: the ${plural(n, "value")} read with high confidence approved, the model is APPROVED.`;
+  else if (n > 1) text = `${who} ${verb} ${plural(n, "value")} ${several ? `in ${plural(objects, "object")}` : `of <b>${esc(objectOf(one.path))}</b>`}.`;
+  else if (event.action === "correct") text = `${who} corrected <b>${esc(nameOf(one.path))}</b> to <b>${esc(String(one.value))}</b>.`;
+  else text = `${who} ${verb} <b>${esc(nameOf(one.path))}</b>.`;
+  const note = n === 1 && one.note ? `<div class="diary-note">“${esc(one.note)}”</div>` : "";
+  const list =
+    n > 1
+      ? `<details><summary>See the ${n} values</summary>${event.values.map((v) => `<div class="diary-value" data-path="${esc(v.path)}">${esc(nameOf(v.path))}${v.note ? ` · “${esc(v.note)}”` : ""}</div>`).join("")}</details>`
+      : "";
+  return `<div class="diary-row ${signed ? "signed" : tone}" data-i="${i}" title="Click to see it in the 3D"><span class="diary-icon">${signed ? "★" : icon}</span>
+    <div>${text}${note}${list}<div class="muted">${esc(clock(event.end))} · ${esc(event.rev)}</div></div></div>`;
+}
+
+function renderDiary() {
+  const rows = diary.map(diaryEntry).join("");
+  return `<div class="diary"><p class="muted">Everything that happened to this equipment, newest first: what the program read and what each person decided.</p>
+    ${rows || `<p class="muted">Nothing yet: run the pipeline first.</p>`}</div>`;
+}
+
+// A click on a decision shows its object in the 3D (app.js listens), in the revision it was taken in.
+function wireDiary() {
+  const show = (path, rev) => window.dispatchEvent(new CustomEvent("ga2model:show", { detail: { path, rev } }));
+  panel().querySelectorAll(".diary-row[data-i]").forEach((row) =>
+    row.addEventListener("click", (e) => {
+      if (e.target.closest("summary")) return;
+      const event = diary[row.dataset.i];
+      show(e.target.closest(".diary-value")?.dataset.path ?? event.values[0].path, event.rev);
+    }),
+  );
+}
 
 async function api(path) {
   const res = await fetch(path);
@@ -99,10 +163,15 @@ function renderList(pick) {
   const states = Object.entries(history.revisions)
     .map(([rev, s]) => `${rev}: ${s.clean ? "clean" : "dirty"}`)
     .join(" · ");
-  panel().innerHTML = `
-    <div class="commits">${list || `<p class="muted">No commits yet: the pipeline commits each run.</p>`}
+  // The diary is what people read; the versions, their files and the line-by-line comparison stay
+  // one click away, and take the whole width when opened.
+  const techOpen = panel().querySelector(".techlog")?.open ? " open" : "";
+  panel().innerHTML = `${renderDiary()}
+    <details class="techlog"${techOpen}><summary>Technical log: saved versions, files to download and line-by-line comparison</summary>
+    <div id="techlog"><div class="commits">${list || `<p class="muted">No commits yet: the pipeline commits each run.</p>`}
       <p class="muted">${esc(states)}</p></div>
-    <div class="diffpanel" id="diffbody"></div>`;
+    <div class="diffpanel" id="diffbody"></div></div></details>`;
+  wireDiary();
   panel().querySelectorAll(".commit").forEach((element) => {
     element.addEventListener("click", () => select(Number(element.dataset.i)));
     element.addEventListener("keydown", (event) => {
@@ -265,7 +334,7 @@ async function load(keepIndex = null) {
   const tag = currentTag();
   if (!tag) return;
   try {
-    history = await api(`/api/${encodeURIComponent(tag)}/versioning`);
+    [history, diary] = await Promise.all([api(`/api/${encodeURIComponent(tag)}/versioning`), api(`/api/${encodeURIComponent(tag)}/activity`)]);
   } catch (err) {
     panel().innerHTML = `<p class="muted">${esc(err.message)}</p>`;
     return;
@@ -278,4 +347,5 @@ async function load(keepIndex = null) {
 
 await waitTag();
 await load();
-document.getElementById("tag")?.addEventListener("change", () => load());
+// app.js says when an equipment was loaded or a decision was saved: the diary follows.
+window.addEventListener("ga2model:changed", () => load());

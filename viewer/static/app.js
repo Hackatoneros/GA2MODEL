@@ -138,8 +138,9 @@ function showEvidence(path, value) {
   const checks = (value.checks || []).map((c) => `<span class="chip">${escapeHtml(c)}</span>`).join("");
   box.innerHTML = `<button class="close" onclick="this.parentElement.classList.add('hidden')">✕</button>
     <b title="${escapeHtml(path)}">${escapeHtml(valueName(path))}</b> ${confChip(value)} ${originChip(value)}
-    <div>${checks}</div>${otherReadingNote(path)}${evidenceBlock("Value", value)}${valueAt(path) ? noteBox(path) : ""}`;
+    <div>${checks}</div>${otherReadingNote(path)}${evidenceBlock("Value", value)}${valueAt(path) ? whyBox(path) + noteBox(path) : ""}`;
   wireNotes(box);
+  wireWhy(box);
   box.classList.remove("hidden");
 }
 function showChangeEvidence(change) {
@@ -578,7 +579,7 @@ function reviewCard(path) {
   const body = isGuess(v) ? guessCard(path, v, off) : readCard(path, v, off);
   const asked = (v?.checks ?? []).find((c) => c.startsWith("changed since reviewed"));
   const again = asked ? `<div class="warn-note">↻ ${escapeHtml(cap(asked))}: check it again.</div>` : "";
-  return `<div class="card${busy ? " saving" : ""}${isGuess(v) ? " guess" : ""}${isFlagged(path) ? " flagged" : ""}" data-path="${escapeHtml(path)}">${again}${body}${note}${v ? noteBox(path, "value", true) : ""}</div>`;
+  return `<div class="card${busy ? " saving" : ""}${isGuess(v) ? " guess" : ""}${isFlagged(path) ? " flagged" : ""}" data-path="${escapeHtml(path)}">${again}${body}${note}${v ? whyBox(path) + noteBox(path, "value", true) : ""}</div>`;
 }
 
 // Decisions go to the server one at a time: each one rewrites review.json and the outputs, so two
@@ -778,6 +779,7 @@ function renderReview() {
   });
   markSelectedGroup();
   wireNotes($("tab-review"));
+  wireWhy($("tab-review"));
   $("tab-review").querySelector("button.sign")?.addEventListener("click", () => send([SIGN], "review/sign", {}));
   $("tab-review").querySelectorAll("button.validate").forEach((btn) =>
     btn.addEventListener("click", () => {
@@ -1659,6 +1661,70 @@ function renderSelection() {
   panel.querySelectorAll(".change-row").forEach((div) => div.addEventListener("click", () => showChangeEvidence(changes[div.dataset.i])));
 }
 
+// ---------- why this value ----------
+// Every reading the program found for a value and why it used one of them (trace.jsonl), in words.
+const WHY_REASON = {
+  kept: "used",
+  "non-preferred document": "not used: the other document has priority",
+  "weaker agreement": "not used: fewer readings agree on it",
+};
+const WHY_PLACE = {
+  table: "in a table",
+  label: "on a label of the drawing",
+  derived: "calculated from other values",
+  plan_angle: "in the plan view",
+  keyword: "beside its keyword",
+  dimension: "on a dimension line",
+  filename: "in the file name",
+  tag_code: "in the tag",
+};
+function whyHtml(record) {
+  const say = (value, unit) => plainValue({ value, unit });
+  if (record.method === "default" || !record.clusters?.length) {
+    const guess = record.value === null || record.value === undefined ? "" : ` The model uses ${say(record.value, record.unit)}${record.filled_by ? ` (${record.filled_by})` : ""} so that the 3D can be drawn.`;
+    return `<p><b>Nobody read it.</b> The program did not find this value in the documents.${escapeHtml(guess)}</p>`;
+  }
+  const n = record.clusters.length;
+  const readings = record.clusters
+    .map((c) => {
+      const kept = c.reason === "kept";
+      const places = c.readings
+        .map((r) => `${docKind(r.document)}${r.page ? ` page ${r.page}` : ""}, ${WHY_PLACE[r.origin] ?? r.origin ?? "read"}: “${r.raw_text ?? ""}”`)
+        .map((line) => `<li>${escapeHtml(line)}</li>`)
+        .join("");
+      return `<div class="why-reading${kept ? " kept" : ""}"><b>${escapeHtml(say(c.value, c.unit))}</b> <span class="chip${kept ? " origin-approved" : ""}">${escapeHtml(WHY_REASON[c.reason] ?? c.reason ?? "")}</span><ul>${places}</ul></div>`;
+    })
+    .join("");
+  const checks = (record.checks ?? []).map((c) => `<li>${escapeHtml(c)}</li>`).join("");
+  return `<p>The program found <b>${n === 1 ? "one reading" : `${n} different readings`}</b> for this value${n > 1 ? " and had to choose" : ""}:</p>${readings}
+    ${checks ? `<p class="muted">Checks it ran afterwards:</p><ul class="muted">${checks}</ul>` : ""}
+    <p class="muted">Confidence ${Math.round((record.confidence ?? 0) * 100)}%: how strong the reading it used is.</p>`;
+}
+const whyBox = (path) => `<details class="why" data-why="${escapeHtml(path)}"><summary>Why this value?</summary><div class="why-body muted">Looking…</div></details>`;
+function wireWhy(root) {
+  root.querySelectorAll("details.why").forEach((box) => {
+    box.addEventListener("click", (e) => e.stopPropagation());
+    box.addEventListener("toggle", async () => {
+      if (!box.open || box.dataset.loaded) return;
+      box.dataset.loaded = "1";
+      const body = box.querySelector(".why-body");
+      try {
+        const q = new URLSearchParams({ path: box.dataset.why });
+        body.innerHTML = whyHtml(await api(`/api/${state.tag}/${state.rev}/trace?${q}`));
+        body.classList.remove("muted");
+      } catch {
+        body.textContent = "The program kept no record of how it read this value.";
+      }
+    });
+  });
+}
+
+// What the History diary (versioning.js) needs from here: the same names, and a way to show an object.
+window.ga2modelNames = { valueName: (path) => (state.eq && !valueAt(path) ? objectLabel(path) : valueName(path)), objectName: (path) => objectLabel(objectKey(path)) };
+window.addEventListener("ga2model:show", (e) => {
+  if (e.detail.rev === state.rev && state.eq) showObject(e.detail.path);
+});
+
 // ---------- loading ----------
 async function applyEquipment(res) {
   state.eq = res.equipment;
@@ -1676,6 +1742,7 @@ async function applyEquipment(res) {
   renderData();
   renderReview();
   renderFindings();
+  window.dispatchEvent(new CustomEvent("ga2model:changed"));
 }
 
 // How far the review is, always in sight: values the engineer has decided against values left in the queue.

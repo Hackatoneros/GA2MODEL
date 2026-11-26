@@ -71,6 +71,7 @@ def record_decision(
     value: str | float | None,
     by: str | None = None,
     note: str | None = None,
+    signing: bool = False,
 ) -> None:
     """Keep one decision per path. A note is kept beside the decision, never instead of it:
     `note` alone (action "note") leaves an earlier approval or correction as it was."""
@@ -85,6 +86,8 @@ def record_decision(
             entry["note"] = previous["note"]
     if by:
         entry["by"] = by
+    if signing:
+        entry["signing"] = True  # approved by the sign-off, not one by one
     if note is not None:
         entry["note"] = note
     if not entry.get("note"):
