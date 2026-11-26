@@ -30,6 +30,9 @@ HEAD_NOZZLE_STANDOUT = 200.0  # flange face above the head when the elevation is
 SAME_DIRECTION_DEG = 1.0  # a head nozzle in a side outlet's direction can stand on its run
 LONG_RADIUS_ELBOW = 1.5  # elbow centreline radius / nominal size (B16.9 long radius)
 MM_PER_INCH = 25.4
+# A flat cover bolted to a body flange: thicknesses as shares of the flange diameter (typical).
+BODY_FLANGE_RATIO = 0.13
+COVER_RATIO = 0.075
 # Legs: angle profiles welded on the shell, on square base plates (typical sizes, not read).
 LEG_COUNT = 4
 DEFAULT_LEG_ANGLE_DEG = 45.0  # plan angle of the first leg when the support does not say
@@ -228,15 +231,45 @@ def _shell(frame: Frame, eq: Equipment) -> Part:
     return Part("Shell", "shell", solids, paths)
 
 
+def _bolted_cover(head: Head) -> tuple[float, float, float] | None:
+    """(flange radius, body flange thickness, cover thickness) of a flat cover bolted to a
+    body flange, or None for a welded head."""
+    diameter = head.flange_diameter.number
+    if head.kind.value != "flat" or diameter is None:
+        return None
+    return diameter / 2, BODY_FLANGE_RATIO * diameter, COVER_RATIO * diameter
+
+
+def _head_depth(frame: Frame, head: Head) -> float:
+    """How far the head stands out of its tangent line, wall included."""
+    cover = _bolted_cover(head)
+    if cover:
+        return cover[2]
+    thickness = head.thickness.number if head.thickness.known else frame.thickness
+    return (head.depth.number or 0.0) + thickness
+
+
 def _head(frame: Frame, head: Head) -> Part:
     tl, axis = _head_end(frame, head.position == "top")
-    thickness = head.thickness.number if head.thickness.known else frame.thickness
-    depth = (head.depth.number or 0.0) + thickness
-    solid = HeadSolid(
-        frame.point(tl), axis, frame.inner_radius + thickness, depth, str(head.kind.value)
-    )
     pos = head.position
     paths = [f"heads.{pos}.kind", f"heads.{pos}.depth", "shell.inner_diameter"]
+    cover = _bolted_cover(head)
+    if cover:  # the tangent line is the flange face: body flange below it, cover above
+        radius, flange, lid = cover
+        ring = Cylinder(
+            _add(frame.point(tl), axis, -flange), axis, flange, radius, frame.inner_radius
+        )
+        solids: list[Solid] = [ring, Cylinder(frame.point(tl), axis, lid, radius)]
+        note = "body flange and cover thicknesses typical, not read"
+        return Part(f"Head {pos}", "head", solids, [*paths, f"heads.{pos}.flange_diameter"], [note])
+    thickness = head.thickness.number if head.thickness.known else frame.thickness
+    solid = HeadSolid(
+        frame.point(tl),
+        axis,
+        frame.inner_radius + thickness,
+        _head_depth(frame, head),
+        str(head.kind.value),
+    )
     if head.thickness.known:
         paths.append(f"heads.{pos}.thickness")
     return Part(f"Head {pos}", "head", [solid], paths)
@@ -420,8 +453,7 @@ def _side_outlet(
 def _head_nozzle(frame: Frame, eq: Equipment, nozzle: Nozzle) -> tuple[list[Solid], list[str]]:
     top = nozzle.location.value == "top_head"
     head = next(h for h in eq.heads if h.position == ("top" if top else "bottom"))
-    thickness = head.thickness.number if head.thickness.known else frame.thickness
-    depth = (head.depth.number or 0.0) + thickness
+    depth = _head_depth(frame, head)
     tl, axis = _head_end(frame, top)
     offset = nozzle.offset.number or 0.0
     centre = _add(frame.point(tl), frame.radial(nozzle.orientation.number or 0.0), offset)
