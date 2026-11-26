@@ -32,10 +32,12 @@ from ga2model.extract.ga import read_pages, tag_from_filename, tag_type_candidat
 from ga2model.extract.hdm import read_hdm
 from ga2model.extract.mechanical import read_package
 from ga2model.extract.readers import local_vlm, word_reader
+from ga2model.extract.readers.drawing_check import apply_check, check_drawing, grounded_readings
 from ga2model.extract.reconcile import assemble, refresh_derived, trace
 from ga2model.extract.vesor import read_vesor
 from ga2model.geometry import build_parts
 from ga2model.ifc import validate_ifc, write_delta_ifc, write_ifc
+from ga2model.ifc.views import model_views_png
 from ga2model.ingest import TagDocuments, discover, load_pages
 from ga2model.memory import MemoryStore, apply_memory
 from ga2model.review import apply_review, load_review, review_queue, reviewed_status
@@ -48,6 +50,7 @@ PDF_SUFFIX = ".pdf"
 EQUIPMENT_FILE = "equipment.json"
 IFC_FILE = "model.ifc"
 TRACE_FILE = "trace.jsonl"
+DRAWING_CHECK_FILE = "drawing_check.json"
 
 
 def extract_revision(
@@ -237,7 +240,42 @@ def write_delta(
     return stem.with_suffix(".md"), report, count
 
 
-def run_tag(docs: TagDocuments, revisions: list[str], reader: str, out_root: Path) -> None:
+def verify_against_drawing(
+    docs: TagDocuments,
+    rev: str,
+    eq: Equipment,
+    readings: list[Candidate],
+    out_dir: Path,
+    previous: Equipment | None,
+) -> list[str] | None:
+    """Step 5: the vision model compares the published model with the GA. Values the drawing
+    writes where it disagrees are found on the page and re-weighed with the other readings
+    (one more reconciliation), every disagreement left becomes a finding, and the model is
+    published again. None when no model answers: the rules' output stands."""
+    model = local_vlm.served_model()
+    if model is None:
+        print(f"  drawing check skipped: no vision model at {VLM_URL}")
+        return None
+    published = load_equipment(out_dir)
+    views = model_views_png(out_dir / IFC_FILE) if (out_dir / IFC_FILE).exists() else None
+    check = check_drawing(published, load_pages(docs.ga[rev]), views, model)
+    extra = grounded_readings(published, check)
+    if extra:
+        readings.extend(extra)
+        eq = assemble(docs.tag, rev, readings, eq.documents)
+    apply_check(eq, check)
+    agree = "-" if check.agreement is None else f"{check.agreement:.0%}"
+    print(
+        f"  drawing check: {len(check.mismatches)} disagreements, {len(extra)} values found on "
+        f"the drawing, agreement {agree}, {len(check.skipped)}/{check.tiles} tiles not read"
+    )
+    (out_dir / DRAWING_CHECK_FILE).write_text(json.dumps(check.report(), indent=2))
+    return publish(eq, out_dir, previous)
+
+
+def run_tag(
+    docs: TagDocuments, revisions: list[str], reader: str, out_root: Path, verify: bool = False
+) -> None:
     tag_dir = out_root / docs.tag
     previous: Equipment | None = None
     for rev in revisions:
@@ -245,6 +283,9 @@ def run_tag(docs: TagDocuments, revisions: list[str], reader: str, out_root: Pat
         readings: list[Candidate] = []
         eq = extract_revision(docs, rev, reader, readings)
         issues = publish(eq, tag_dir / rev, previous)
+        if verify:
+            checked = verify_against_drawing(docs, rev, eq, readings, tag_dir / rev, previous)
+            issues = issues if checked is None else checked
         eq = load_equipment(tag_dir / rev)
         write_trace(trace(eq, readings), tag_dir / rev / TRACE_FILE)
         elapsed = time.perf_counter() - start
@@ -286,6 +327,12 @@ def main(argv: list[str] | None = None) -> int:
     target.add_argument("--all", action="store_true", help="every TAG found in the data folder")
     parser.add_argument("--rev", default="all", help="rev1, rev2, ... or all (default)")
     parser.add_argument("--reader", choices=READERS, default="auto")
+    parser.add_argument(
+        "--verify",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="compare the model with the drawing (default: on when the reader uses the model)",
+    )
     parser.add_argument("--data", type=Path, default=DATA_DIR)
     parser.add_argument("--out", type=Path, default=OUTPUTS_DIR)
     args = parser.parse_args(argv)
@@ -298,7 +345,8 @@ def main(argv: list[str] | None = None) -> int:
     reader = resolve_reader(args.reader)
     for docs in selected:
         revisions = docs.revisions if args.rev == "all" else [args.rev]
-        run_tag(docs, revisions, reader, args.out)
+        verify = args.verify if args.verify is not None else reader in MODEL_READERS
+        run_tag(docs, revisions, reader, args.out, verify)
     return 0
 
 
