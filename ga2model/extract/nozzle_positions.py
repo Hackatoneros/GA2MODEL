@@ -55,6 +55,15 @@ CALLOUT = re.compile(
     r"|(?:([+-])\s*(\d[\d.,]*)\s*(?:MM\s*)?(?:TO|A LA|FROM)\s*(?:THE\s*)?T\.?\s?L)"
 )
 EXPLICIT_ANGLE = re.compile(r"([+-]?\d+(?:[.,]\d+)?)°")
+BARE_LEVEL = re.compile(r"EL\.?\s*(\d{3,6}(?:[.,]\d+)?)")
+LEVEL_JOIN = 2.5  # text heights: `EL.` and its number this close are one callout
+# Words that name the top or bottom tangent line itself: a level written with them is its own.
+END_TANGENT_WORDS = ("T.T.L.", "B.T.L.", "L.T.S.", "L.T.I.", "TTL", "BTL")
+TANGENT_LABEL_REACH = 0.5  # text heights between such a word and the level beside it
+ROTATED_COLUMN = 2.0  # text heights: a bubble past a rotated callout's end, in its column
+ROTATED_SIDE = 8.0  # or a bubble stack beside the callout's column, this far at most
+MIN_SIGN_FIT = 4  # callouts needed to tell the sign of an unsigned level from its position
+SIGN_SCATTER = 3.0  # and the level must exceed this many times the bubbles' scatter
 
 
 def _source(page: Page, token: Token, raw: str) -> Source:
@@ -76,6 +85,8 @@ def nozzle_marks(page: Page, allowed_marks: set[str] | None = None) -> list[tupl
     for token in page.tokens:
         if token.vertical:
             continue
+        if token.method == "ocr" and any(c.islower() for c in token.text):
+            continue  # marks are capitals: `a3` is OCR noise from linework, not bubble A3
         marks = marks_of(normalize(token.text))
         region = context.region([token])
         if region and region.kind in {"nozzle_schedule", "loads", "materials", "accessories"}:
@@ -148,7 +159,9 @@ def _chain_candidates(page: Page, marks: list[tuple[str, Token]]) -> list[Candid
 def _callout_value(text: str) -> float | None:
     match = CALLOUT.search(text)
     if not match:
-        return None
+        # `EL. + 29340` with its `+` drawn as two lines: the level alone, positive.
+        bare = BARE_LEVEL.fullmatch(text)
+        return to_float(bare.group(1)) if bare else None
     sign, number = (match.group(1), match.group(2)) if match.group(2) else match.group(3, 4)
     value = to_float(number)
     if value is None:
@@ -266,37 +279,140 @@ def _adjacent_callout_marks(phrase: list[Token], marks: list[tuple[str, Token]])
 Callout = tuple[list[Token], float, list[tuple[str, Token]], float]
 
 
+def _stacks_of(marks: list[tuple[str, Token]]) -> list[list[tuple[str, Token]]]:
+    """Bubbles stacked in one column (`A5` over `A4`), each stack top first."""
+    stacks: list[list[tuple[str, Token]]] = []
+    for mark, token in sorted(marks, key=lambda m: (round(m[1].cx), m[1].cy)):
+        home = next(
+            (
+                s
+                for s in stacks
+                if abs(s[-1][1].cx - token.cx) <= BUBBLE_ROW_TOL * token.text_height
+                and 0 < token.cy - s[-1][1].cy <= STACK_GAP * 1.5 * token.text_height
+            ),
+            None,
+        )
+        if home is None:
+            stacks.append([(mark, token)])
+        else:
+            home.append((mark, token))
+    return stacks
+
+
+def _rotated_callout_marks(
+    callouts: list[list[Token]], marks: list[tuple[str, Token]]
+) -> dict[int, list[tuple[str, Token]]]:
+    """Marks of rotated callouts (`EL. + 29340` written up the sheet), one bubble stack per
+    callout and one callout per stack: the stack past one end of the text in its column, else
+    the stack standing beside the column. Side by side columns over a row of bubbles
+    (`EL. + 650` `EL. + 320` over `M4` `U1`) each take the nearest bubble still free."""
+    pairs = []
+    for i, phrase in enumerate(callouts):
+        height = max(t.text_height for t in phrase)
+        y0, y1 = min(t.bbox[1] for t in phrase), max(t.bbox[3] for t in phrase)
+        cx = sum(t.cx for t in phrase) / len(phrase)
+        for j, stack in enumerate(_stacks_of(marks)):
+            tokens = [t for _, t in stack]
+            sx = sum(t.cx for t in tokens) / len(tokens)
+            top, bottom = min(t.bbox[1] for t in tokens), max(t.bbox[3] for t in tokens)
+            dx = abs(sx - cx)
+            along = max(0.0, top - y1, y0 - bottom)
+            beyond = (bottom < y0 or top > y1) and along <= CALLOUT_REACH * height
+            if beyond and dx <= ROTATED_COLUMN * height:
+                pairs.append((dx / height, i, j, stack))
+            elif along == 0 and dx <= ROTATED_SIDE * height:
+                pairs.append((ROTATED_SIDE + dx / height, i, j, stack))
+    found: dict[int, list[tuple[str, Token]]] = {}
+    used: set[int] = set()
+    for _, i, j, stack in sorted(pairs, key=lambda p: p[0]):
+        if id(callouts[i]) in found or j in used:
+            continue
+        found[id(callouts[i])] = stack
+        used.add(j)
+    return found
+
+
+def _labels_tangent(phrase: list[Token], ends: list[Token]) -> bool:
+    """`T.T.L. EL. +29650`: the level of a tangent line, not of a nozzle (the `T.T.L.` may be
+    a column of its own beside the level)."""
+    box = union_bbox([t.bbox for t in phrase])
+    height = max(t.text_height for t in phrase)
+    return any(
+        max(0.0, t.bbox[0] - box[2], box[0] - t.bbox[2]) <= TANGENT_LABEL_REACH * height
+        and max(0.0, t.bbox[1] - box[3], box[1] - t.bbox[3]) <= TANGENT_LABEL_REACH * height
+        for t in ends
+    )
+
+
+def _level_phrases(found: list[list[Token]]) -> list[list[Token]]:
+    """Phrases ending in `EL.` joined to the number after it: a `+` drawn as lines leaves a gap
+    that splits `EL. + 29340` in two (and OCR may glue a stray mark of the linework before
+    the `EL.`, which then stays a phrase of its own)."""
+    out: list[list[Token]] = []
+    for phrase in found:
+        last = out[-1] if out else None
+        if (
+            last is not None
+            and re.fullmatch(r"EL\.?", normalize(last[-1].text))
+            and PLAIN_NUMBER.fullmatch(phrase[0].text)
+            and _gap(last[-1], phrase[0]) <= LEVEL_JOIN * phrase[0].text_height
+        ):
+            out[-1:] = [last[:-1]] if len(last) > 1 else []
+            out.append([last[-1], *phrase])
+        else:
+            out.append(phrase)
+    return out
+
+
+def _gap(a: Token, b: Token) -> float:
+    """Space between two tokens along their text line."""
+    if a.vertical:
+        return max(0.0, a.bbox[1] - b.bbox[3], b.bbox[1] - a.bbox[3])
+    return max(0.0, b.bbox[0] - a.bbox[2])
+
+
 def _read_callouts(
     context: DrawingContext, marks: list[tuple[str, Token]]
 ) -> tuple[list[Callout], list[tuple[Callout, float]]]:
     """Callouts that name their marks (written in the callout, beside it or just below its
     bubbles), and backup callouts given to the nearest group of bubbles, with that distance."""
     groups = _mark_groups(marks)
-    primary = [
-        (value, _adjacent_callout_marks(run, marks))
-        for run in context.runs
-        if (value := _callout_value(normalize(text_of(run)))) is not None
+    ends = [t for t in context.page.tokens if normalize(t.text) in END_TANGENT_WORDS]
+    runs = [
+        run
+        for row in context.rows
+        for run in _level_phrases(phrases(row))
+        if _callout_value(normalize(text_of(run))) is not None and not _labels_tangent(run, ends)
     ]
+    rotated = _rotated_callout_marks([r for r in runs if r[0].vertical], marks)
+
+    def adjacent_to(run: list[Token]) -> list[str]:
+        if run[0].vertical:
+            return [mark for mark, _ in rotated.get(id(run), [])]
+        return _adjacent_callout_marks(run, marks)
+
+    primary = [(_callout_value(normalize(text_of(run))), adjacent_to(run)) for run in runs]
     named, backup = [], []
-    for row in context.rows:
-        for phrase in phrases(row):
-            value = _callout_value(normalize(text_of(phrase)))
-            if value is None:
-                continue
-            adjacent = _adjacent_callout_marks(phrase, marks)
-            eligible = [g for g in groups if any(mark in adjacent for mark, _ in g)]
-            group, bonus, _ = _callout_marks(phrase, eligible)
-            levels = {v for v, ids in primary if any(mark in ids for mark, _ in group)}
-            if len(levels) > 1:
-                group = [(mark, token) for mark, token in group if mark in adjacent]
-            if len(group) > 1:
-                bonus -= 0.15
-            if group:
-                named.append((phrase, value, group, bonus))
-                continue
-            group, bonus, distance = _callout_marks(phrase, groups)
-            if group:
-                backup.append(((phrase, value, group, bonus), distance))
+    for phrase in runs:
+        value = _callout_value(normalize(text_of(phrase)))
+        if id(phrase) in rotated:  # its own bubble stack, matched one to one
+            stack = rotated[id(phrase)]
+            named.append((phrase, value, stack, -0.15 if len(stack) > 1 else 0.0))
+            continue
+        adjacent = adjacent_to(phrase)
+        eligible = [g for g in groups if any(mark in adjacent for mark, _ in g)]
+        group, bonus, _ = _callout_marks(phrase, eligible)
+        levels = {v for v, ids in primary if any(mark in ids for mark, _ in group)}
+        if len(levels) > 1:
+            group = [(mark, token) for mark, token in group if mark in adjacent]
+        if len(group) > 1:
+            bonus -= 0.15
+        if group:
+            named.append((phrase, value, group, bonus))
+            continue
+        group, bonus, distance = _callout_marks(phrase, groups)
+        if group:
+            backup.append(((phrase, value, group, bonus), distance))
     return named, backup
 
 
@@ -318,12 +434,59 @@ def _fill_unlabelled(named: list[Callout], backup: list[tuple[Callout, float]]) 
     return filled
 
 
+def _signed(callouts: list[Callout]) -> list[Callout]:
+    """Give a level written without its sign (`EL. 1200`, the `-` drawn as a line) the sign that
+    fits where its bubbles stand: along the vessel the levels grow with the page position, and
+    the line through the other callouts tells a nozzle above the tangent line from one under
+    it. Signs that cannot be told keep the level positive, as written."""
+    bare = [i for i, c in enumerate(callouts) if not CALLOUT.search(normalize(text_of(c[0])))]
+    if not bare or len(callouts) < MIN_SIGN_FIT:
+        return callouts
+    points = [
+        (median(t.cx for _, t in group), median(t.cy for _, t in group), value)
+        for _, value, group, _ in callouts
+    ]
+    fits = [_line([(p[axis], p[2]) for p in points]) for axis in (0, 1)]
+    fits = [f for f in fits if f is not None]
+    if not fits:
+        return callouts
+    axis, slope, intercept = max(
+        ((axis, *f) for axis, f in enumerate(fits)), key=lambda f: abs(f[1])
+    )
+
+    def at(i: int) -> float:
+        return points[i][axis] if len(fits) == 2 else points[i][0]
+
+    # Bubbles stand beside their nozzles, not on them: a sign is told only for a level larger
+    # than that scatter (a `215` beside the tangent line stays as written).
+    scatter = median(abs(p[2] - (slope * at(i) + intercept)) for i, p in enumerate(points))
+    out = list(callouts)
+    for i in bare:
+        phrase, value, group, bonus = callouts[i]
+        predicted = slope * at(i) + intercept
+        if value > SIGN_SCATTER * scatter and abs(-value - predicted) < abs(value - predicted):
+            out[i] = (phrase, -value, group, bonus)
+    return out
+
+
+def _line(pairs: list[tuple[float, float]]) -> tuple[float, float] | None:
+    """Least squares (slope, intercept) of value against page position, or None."""
+    n = len(pairs)
+    mean_x = sum(x for x, _ in pairs) / n
+    mean_y = sum(y for _, y in pairs) / n
+    spread = sum((x - mean_x) ** 2 for x, _ in pairs)
+    if spread == 0:
+        return None
+    slope = sum((x - mean_x) * (y - mean_y) for x, y in pairs) / spread
+    return slope, mean_y - slope * mean_x
+
+
 def _callout_candidates(page: Page, marks: list[tuple[str, Token]]) -> list[Candidate]:
     context = DrawingContext(page)
     tangent_zero = _tangent_zero(context) or _tl_at_zero(page)
     named, backup = _read_callouts(context, marks)
     found = []
-    for phrase, value, group, bonus in named + _fill_unlabelled(named, backup):
+    for phrase, value, group, bonus in _signed(named + _fill_unlabelled(named, backup)):
         raw = text_of(phrase)
         reference = (
             "tangent" if tangent_zero or re.search(r"TO|FROM|A LA", normalize(raw)) else None
