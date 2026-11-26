@@ -200,9 +200,9 @@ def _context_rank(path: str, cluster: list[Candidate]) -> int:
     if path == "equipment_type":
         return 2 if "saddles" in owners else 0
     if path.startswith("nozzles."):
-        # A radius written in the schedule beats one scaled off a plan view, whose circle may
-        # be the foundation's rather than the shell's.
-        if path.endswith(".offset") and any(
+        # A radius or an angle written in the schedule beats one read off a plan view, whose
+        # circle may be the foundation's and whose labels may belong to the next bubble.
+        if path.endswith((".offset", ".orientation")) and any(
             c.source.region_kind == "nozzle_schedule" for c in cluster
         ):
             return 3
