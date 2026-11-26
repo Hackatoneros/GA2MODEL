@@ -22,7 +22,7 @@ from pathlib import Path
 import ifcopenshell
 import ifcopenshell.guid
 
-from ga2model.geometry import Bend, Box, Cylinder, HeadSolid, Part, Prism
+from ga2model.geometry import Bend, Box, Cylinder, HeadSolid, Part, Prism, Revolved
 from ga2model.geometry.model import head_profile
 from ga2model.schema import (
     Change,
@@ -202,14 +202,20 @@ class _Writer:
         )
 
     def head(self, solid: HeadSolid):
-        pts = head_profile(solid)
-        pts.append(pts[0])
+        return self._revolve(head_profile(solid), solid.base, solid.axis)
+
+    def revolved(self, solid: Revolved):
+        return self._revolve(list(solid.points), solid.base, solid.axis)
+
+    def _revolve(self, points: list[tuple[float, float]], base, axis_direction):
+        """A profile (radial, along the axis) revolved a full turn round the axis at `base`."""
+        pts = [*points, points[0]]
         curve = self.f.create_entity("IfcPolyline", Points=[self.point(p) for p in pts])
         profile = self.f.create_entity(
             "IfcArbitraryClosedProfileDef", ProfileType="AREA", OuterCurve=curve
         )
-        radial = _perpendicular(solid.axis)
-        position = self._placement3d(solid.base, _cross(radial, solid.axis), radial)
+        radial = _perpendicular(axis_direction)
+        position = self._placement3d(base, _cross(radial, axis_direction), radial)
         axis = self.f.create_entity(
             "IfcAxis1Placement", Location=self.point((0, 0, 0)), Axis=self.direction((0, 1, 0))
         )
@@ -276,6 +282,8 @@ class _Writer:
                 items.append(self.bend(solid))
             elif isinstance(solid, Prism):
                 items.append(self.prism(solid))
+            elif isinstance(solid, Revolved):
+                items.append(self.revolved(solid))
         rep = self.f.create_entity(
             "IfcShapeRepresentation",
             ContextOfItems=self.body,

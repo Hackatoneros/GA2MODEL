@@ -11,7 +11,7 @@ values, and from there to the drawing region they were read from.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from ga2model.geometry import standards
 from ga2model.schema import Course, Equipment, Head, Nozzle, Value, find_head
@@ -111,7 +111,16 @@ class Prism:
     length: float
 
 
-Solid = Cylinder | HeadSolid | Box | Bend | Prism
+@dataclass(frozen=True)
+class Revolved:
+    """A profile (radial, along the axis) revolved round `axis` from `base`: a cone course."""
+
+    base: Vec3
+    axis: Vec3
+    points: tuple[tuple[float, float], ...]
+
+
+Solid = Cylinder | HeadSolid | Box | Bend | Prism | Revolved
 
 
 @dataclass
@@ -135,10 +144,22 @@ class Frame:
     tangent_length: float
     support_height: float
     horizontal: bool
+    # A shell of several diameters: (start, end, inner radius at start, at end) along the axis.
+    sections: tuple[tuple[float, float, float, float], ...] = ()
 
     @property
     def outer_radius(self) -> float:
         return self.inner_radius + self.thickness
+
+    def inner_at(self, position: float) -> float:
+        """Inside radius of the shell at `position` along the axis (ends held past the TLs)."""
+        if not self.sections:
+            return self.inner_radius
+        for start, end, r0, r1 in self.sections:
+            if position <= end or (start, end, r0, r1) == self.sections[-1]:
+                share = min(1.0, max(0.0, (position - start) / (end - start)))
+                return r0 + (r1 - r0) * share
+        return self.sections[-1][3]
 
     @property
     def axis(self) -> Vec3:
@@ -172,13 +193,35 @@ def _num(value: float | None, name: str) -> float:
 
 
 def _frame(eq: Equipment) -> Frame:
-    return Frame(
+    frame = Frame(
         inner_radius=_num(eq.shell.inner_diameter.number, "shell.inner_diameter") / 2,
         thickness=_num(eq.shell.thickness.number, "shell.thickness"),
         tangent_length=_num(eq.shell.tangent_length.number, "shell.tangent_length"),
         support_height=_num(eq.support.height.number, "support.height"),
         horizontal=eq.horizontal,
     )
+    return replace(frame, sections=_sections(frame, eq.shell.courses))
+
+
+def _sections(frame: Frame, courses: list[Course]) -> tuple:
+    """The courses' own diameters along the axis, when every course states one and they fill
+    the tangent length; else none (one diameter)."""
+    if not courses or any(
+        c.length.number is None or c.inner_diameter.number is None for c in courses
+    ):
+        return ()
+    total = sum(c.length.number for c in courses)
+    if abs(total - frame.tangent_length) > STRAIGHT_FLANGES * frame.tangent_length:
+        return ()
+    stretch = frame.tangent_length / total
+    sections, position = [], frame.start_tl
+    for course in courses:
+        bottom = course.inner_diameter.number / 2
+        top = (course.top_inner_diameter.number or course.inner_diameter.number) / 2
+        end = position + course.length.number * stretch
+        sections.append((position, end, bottom, top))
+        position = end
+    return tuple(sections)
 
 
 def _add(a: Vec3, b: Vec3, k: float = 1.0) -> Vec3:
@@ -243,10 +286,31 @@ def _course_paths(group: str, count: int) -> list[str]:
     ]
 
 
+def _sectioned_shell(frame: Frame, eq: Equipment, paths: list[str]) -> Part:
+    """A shell of several diameters: each course its own ring, a cone between two of them."""
+    solids: list[Solid] = []
+    for course, (start, end, r0, r1) in zip(eq.shell.courses, frame.sections, strict=True):
+        wall = course.thickness.number or frame.thickness
+        if r0 == r1:
+            solids.append(Cylinder(frame.point(start), frame.axis, end - start, r0 + wall, r0))
+        else:
+            length = end - start
+            points = ((r0, 0.0), (r0 + wall, 0.0), (r1 + wall, length), (r1, length))
+            solids.append(Revolved(frame.point(start), frame.axis, points))
+    paths += [
+        f"shell.courses.{n}.{name}"
+        for n in range(1, len(frame.sections) + 1)
+        for name in ("length", "inner_diameter", "top_inner_diameter", "thickness")
+    ]
+    return Part("Shell", "shell", solids, paths)
+
+
 def _shell(frame: Frame, eq: Equipment) -> Part:
     """One ring per course, all with the shell inside diameter: a thicker course grows
     outwards. Without courses, one ring of the shell thickness."""
     paths = ["shell.inner_diameter", "shell.thickness", "shell.tangent_length", "support.height"]
+    if frame.sections:
+        return _sectioned_shell(frame, eq, paths)
     rings = _shell_rings(frame, eq)
     if not rings:
         rings = [(frame.tangent_length, frame.thickness)]
@@ -320,7 +384,7 @@ def _head(frame: Frame, head: Head) -> Part:
     if cover:  # the tangent line is the flange face: body flange below it, cover above
         radius, flange, lid = cover
         ring = Cylinder(
-            _add(frame.point(tl), axis, -flange), axis, flange, radius, frame.inner_radius
+            _add(frame.point(tl), axis, -flange), axis, flange, radius, frame.inner_at(tl)
         )
         solids: list[Solid] = [ring, Cylinder(frame.point(tl), axis, lid, radius)]
         note = "body flange and cover thicknesses typical, not read"
@@ -329,7 +393,7 @@ def _head(frame: Frame, head: Head) -> Part:
     solid = HeadSolid(
         frame.point(tl),
         axis,
-        frame.inner_radius + thickness,
+        frame.inner_at(tl) + thickness,
         _head_depth(frame, head),
         str(head.kind.value),
         thickness,
@@ -417,7 +481,7 @@ def _support(frame: Frame, eq: Equipment) -> Part:
     else:
         rings = [(frame.support_height, frame.thickness * SKIRT_THICKNESS_RATIO)]
     solids, height = [], 0.0
-    inner = frame.inner_radius
+    inner = frame.inner_at(frame.start_tl)
     for length, thickness in rings:  # the shell's inside diameter, from the base up
         solids.append(Cylinder((0, 0, height), UP, length, inner + thickness, inner))
         height += length
@@ -482,11 +546,12 @@ def _shell_nozzle(frame: Frame, nozzle: Nozzle) -> tuple[list[Solid], list[str]]
     elevation = _num(nozzle.elevation.number, f"nozzles.{nozzle.mark}.elevation")
     projection = nozzle.projection.number or 0.0
     notes = []
-    if projection < frame.outer_radius + MIN_NECK_OUTSIDE:
-        projection = frame.outer_radius + MIN_NECK_OUTSIDE
+    inner = frame.inner_at(elevation)
+    if projection < inner + frame.thickness + MIN_NECK_OUTSIDE:
+        projection = inner + frame.thickness + MIN_NECK_OUTSIDE
         notes.append("projection shorter than the shell radius: drawn at the minimum")
-    start = _add(frame.point(elevation), direction, frame.inner_radius)
-    solids, more = flanged_nozzle(nozzle, start, direction, projection - frame.inner_radius)
+    start = _add(frame.point(elevation), direction, inner)
+    solids, more = flanged_nozzle(nozzle, start, direction, projection - inner)
     return solids, notes + more
 
 

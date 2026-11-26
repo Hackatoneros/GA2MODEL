@@ -5,8 +5,19 @@ from ga2model.geometry.model import (
     HeadSolid,
     Part,
     Prism,
+    Revolved,
     build_parts,
     plan_direction,
 )
 
-__all__ = ["Bend", "Box", "Cylinder", "HeadSolid", "Part", "Prism", "build_parts", "plan_direction"]
+__all__ = [
+    "Bend",
+    "Box",
+    "Cylinder",
+    "HeadSolid",
+    "Part",
+    "Prism",
+    "Revolved",
+    "build_parts",
+    "plan_direction",
+]
