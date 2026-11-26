@@ -8,10 +8,14 @@ const CONFIRM_WORDS = ["confirmado", "confirmar", "confirmo", "confirmed", "conf
 
 const chat = { session: null, busy: false };
 
-document.body.insertAdjacentHTML(
+// Docked side by side with the model: a third column of <main>, open by default.
+document.querySelector("header .spacer").insertAdjacentHTML(
+  "afterend",
+  `<button id="chatOpen" class="chat-open" title="Mostrar / ocultar el chat">Chat</button>`,
+);
+document.querySelector("main").insertAdjacentHTML(
   "beforeend",
-  `<button id="chatOpen" class="chat-open" title="Chat con el agente">Chat</button>
-  <aside id="chatPanel" class="chat-panel hidden" aria-label="Chat con el agente">
+  `<aside id="chatPanel" class="chat-panel" aria-label="Chat con el agente">
     <header><strong>Corregir el modelo</strong><button id="chatClose" title="Cerrar">×</button></header>
     <div id="chatLog" class="chat-log"><p class="muted">Explica qué está mal en el modelo o en los datos. Verás una vista previa antes de guardar nada.</p></div>
     <div id="chatPending" class="chat-pending hidden"></div>
