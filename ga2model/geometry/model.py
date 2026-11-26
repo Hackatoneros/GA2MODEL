@@ -27,6 +27,8 @@ FORGED_NECKS = {"LWN", "IRN"}
 FORGED_WALL_RATIO = 0.2  # of the pipe OD, when a forged neck's wall is not given
 MIN_NECK_OUTSIDE = 50.0  # minimum visible neck beyond the shell when projection is too short
 HEAD_NOZZLE_STANDOUT = 200.0  # flange face above the head when the elevation is unknown
+LONG_RADIUS_ELBOW = 1.5  # elbow centreline radius / nominal size (B16.9 long radius)
+MM_PER_INCH = 25.4
 LEG_SIZE = 200.0
 LEG_COUNT = 4
 LEG_OVERLAP = 300.0  # legs run this far up the shell
@@ -63,7 +65,20 @@ class Box:
     size: Vec3
 
 
-Solid = Cylinder | HeadSolid | Box
+@dataclass(frozen=True)
+class Bend:
+    """Pipe elbow: starts at `start` flowing along `axis` and turns a quarter towards `turn`
+    around a centreline radius of `bend_radius`."""
+
+    start: Vec3
+    axis: Vec3
+    turn: Vec3
+    bend_radius: float
+    radius: float
+    inner_radius: float | None = None
+
+
+Solid = Cylinder | HeadSolid | Box | Bend
 
 
 @dataclass
@@ -295,18 +310,51 @@ def _shell_nozzle(frame: Frame, nozzle: Nozzle) -> tuple[list[Solid], list[str]]
     return solids, notes + more
 
 
+def _side_outlet(
+    frame: Frame, nozzle: Nozzle, centre: Vec3, head_end: float
+) -> tuple[list[Solid], list[str]] | None:
+    """A bottom head nozzle whose flange stands beyond the vessel outline at an elevation below
+    the head (`B2`, out through the skirt): down from the head, a long radius elbow, then
+    level to its projection. None when the readings do not describe one."""
+    run, projection = nozzle.elevation.number, nozzle.projection.number
+    if frame.horizontal or run is None or projection is None:
+        return None
+    if projection <= frame.outer_radius:
+        return None
+    flange, pipe, _, notes = nozzle_hardware(nozzle)
+    outer = pipe.outside_diameter / 2
+    bend = LONG_RADIUS_ELBOW * standards.nps_of(nozzle.size_dn.number or DEFAULT_DN) * MM_PER_INCH
+    bend = min(bend, head_end - outer - run)  # it has to fit between the head and the run
+    if bend <= outer:
+        return None
+    direction = frame.radial(nozzle.orientation.number or 0.0)
+    reach = projection - (nozzle.offset.number or 0.0) - bend
+    if reach <= _flange_stack(flange, DEFAULT_FLANGE_TYPE):
+        return None
+    down = _scaled(UP, -1.0)
+    elbow_start = (centre[0], centre[1], run + bend)
+    neck = Cylinder(centre, down, centre[2] - elbow_start[2], outer, outer - pipe.wall)
+    elbow = Bend(elbow_start, down, direction, bend, outer, outer - pipe.wall)
+    level = _add((centre[0], centre[1], run), direction, bend)
+    solids, more = flanged_nozzle(nozzle, level, direction, reach)
+    note = f"out through the support: down, a {bend:.0f} mm radius elbow, then level"
+    return [neck, elbow, *solids], [note, *notes, *more]
+
+
 def _head_nozzle(frame: Frame, eq: Equipment, nozzle: Nozzle) -> tuple[list[Solid], list[str]]:
     top = nozzle.location.value == "top_head"
     head = next(h for h in eq.heads if h.position == ("top" if top else "bottom"))
     thickness = head.thickness.number if head.thickness.known else frame.thickness
     depth = (head.depth.number or 0.0) + thickness
     tl, axis = _head_end(frame, top)
+    offset = nozzle.offset.number or 0.0
+    centre = _add(frame.point(tl), frame.radial(nozzle.orientation.number or 0.0), offset)
+    if not top and (side := _side_outlet(frame, nozzle, centre, tl - depth)):
+        return side
     face = nozzle.elevation.number
     if face is None:
         outward = 1.0 if top else -1.0
         face = tl + (depth + HEAD_NOZZLE_STANDOUT) * outward
-    offset = nozzle.offset.number or 0.0
-    centre = _add(frame.point(tl), frame.radial(nozzle.orientation.number or 0.0), offset)
     return flanged_nozzle(nozzle, centre, axis, abs(face - tl))
 
 
