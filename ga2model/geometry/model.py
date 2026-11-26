@@ -32,7 +32,7 @@ LONG_RADIUS_ELBOW = 1.5  # elbow centreline radius / nominal size (B16.9 long ra
 MM_PER_INCH = 25.4
 # Legs: angle profiles welded on the shell, on square base plates (typical sizes, not read).
 LEG_COUNT = 4
-LEG_FIRST_DEG = 45.0  # plan angle of the first leg, the others every 90 deg
+DEFAULT_LEG_ANGLE_DEG = 45.0  # plan angle of the first leg when the support does not say
 LEG_OVERLAP = 300.0  # legs run this far up the shell
 LEG_PROFILE = 100.0  # angle flange width
 LEG_THICKNESS = 10.0  # angle flange thickness
@@ -257,7 +257,7 @@ def _saddles(frame: Frame, eq: Equipment) -> Part:
     return Part("Support saddles", "support", blocks, paths)
 
 
-def _legs(frame: Frame) -> list[Solid]:
+def _legs(frame: Frame, first: float) -> list[Solid]:
     """Each leg an angle with its heel outwards and its two flanges opening inwards, 45 deg
     either side of the radial, their toes welded on the shell; under it a square base plate
     centred on the shell wall with its sides along the flanges (the drawings' leg section)."""
@@ -267,7 +267,7 @@ def _legs(frame: Frame) -> list[Solid]:
     heel_radius = (math.sqrt(2) * LEG_PROFILE + root) / 2
     solids: list[Solid] = []
     for i in range(LEG_COUNT):
-        angle = LEG_FIRST_DEG + 90 * i
+        angle = first + 360 / LEG_COUNT * i
         heel = _scaled(plan_direction(angle), heel_radius)
         flanges = [plan_direction(angle + 135), plan_direction(angle - 135)]
         for along, inside in (flanges, flanges[::-1]):
@@ -293,7 +293,9 @@ def _support(frame: Frame, eq: Equipment) -> Part:
         )
     if kind == "legs":
         note = "legs drawn as typical 100x100x10 angles on 200x200 base plates"
-        return Part("Support legs", "support", _legs(frame), paths, [note])
+        first = eq.support.orientation.number
+        legs = _legs(frame, DEFAULT_LEG_ANGLE_DEG if first is None else first)
+        return Part("Support legs", "support", legs, [*paths, "support.orientation"], [note])
     notes = [] if kind == "skirt" else [f"support '{kind}' modelled as a skirt"]
     rings = _fitting_courses(eq.support.courses, frame.support_height)
     if rings:
