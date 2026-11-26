@@ -12,6 +12,7 @@ import numpy as np
 import pymupdf
 
 from ga2model.config import RENDER_DPI
+from ga2model.ingest.glyphs import read_unmapped
 from ga2model.ingest.ocr import WordBounds, keep_digital, preferred_words, recover
 from ga2model.schema import BBox
 
@@ -341,12 +342,26 @@ def load_pages(path: Path) -> list[Page]:
             tokens = _tokens(page) if is_pdf else []
             recovery = recover(page, path, page.get_text("words") if is_pdf else [], len(drawings))
             if recovery.words:
+                decoded, replaced = read_unmapped(page, recovery.words)
+                bare = WordBounds(replaced)
                 tokens = [
                     t
                     for t in tokens
-                    if keep_digital(t.text, t.bbox, recovery.regions, recovery.garbled)
+                    if not bare.overlaps(t.bbox)
+                    and keep_digital(t.text, t.bbox, recovery.regions, recovery.garbled)
                 ]
                 next_id = max((t.id for t in tokens), default=-1) + 1
+                for word in decoded:
+                    tokens.append(
+                        Token(
+                            id=next_id,
+                            text=word.text,
+                            bbox=word.bbox,
+                            vertical=abs(word.direction[1]) > AXIS_TOL,
+                            direction=word.direction,
+                        )
+                    )
+                    next_id += 1
                 bounds = WordBounds([t.bbox for t in tokens])
                 for word in preferred_words(recovery.words):
                     if not any(c.isalnum() for c in word.text):
