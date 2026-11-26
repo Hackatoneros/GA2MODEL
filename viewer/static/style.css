@@ -582,3 +582,13 @@ details.why > summary { cursor: pointer; color: var(--accent); font-family: var(
 #labels { z-index: 0; }
 #selection { max-width: min(380px, 52%); }
 #legend { max-width: min(300px, 42%); }
+.decided-note { color: var(--ok); margin-bottom: 4px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.decided-note .undo { padding: 0 8px; min-height: 20px; font-size: var(--fs-xs); }
+
+/* ---------- A part's drawing beside the 3D ---------- */
+#view.with-drawing #scene, #view.with-drawing #labels { width: 38%; }
+#view.with-drawing #labels { right: auto; }
+#view.with-drawing #drawing { left: calc(38% + 6px); }
+#view.with-drawing #selection, #view.with-drawing #legend, #view.with-drawing #kindNote { display: none; }
+/* The drawing needs the room: the chat column steps aside while it is open, and comes back after. */
+main:has(#view.with-drawing) #chatPanel { display: none; }
