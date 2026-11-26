@@ -90,7 +90,7 @@ const state = {
   sheetTag: null, // the equipment a revision is being added to; null for a new equipment
   files: [], // dropped files: { file, path, kind, tag, rev, named }
   unopened: [], // zips that could not be read
-  watching: new Map(), // TAG -> true when a revision was added: opened when its run ends
+  watching: new Map(), // TAG of a run we started -> when to open it: "first" revision ready, run "end", or its "delta"
   drawn: "", // the cards as last drawn: the grid is only redrawn when they change
   timer: null,
 };
@@ -106,22 +106,45 @@ async function api(path, options) {
 }
 
 // ---------- Grid ----------
+// When each equipment was last opened from this browser, to list the latest first.
+const OPENED_KEY = "ga2model.opened";
+function lastOpened() {
+  try {
+    return JSON.parse(localStorage.getItem(OPENED_KEY)) ?? {};
+  } catch {
+    return {};
+  }
+}
+function markOpened(tag) {
+  localStorage.setItem(OPENED_KEY, JSON.stringify({ ...lastOpened(), [tag]: Date.now() }));
+}
+
 async function refresh() {
   const [tags, status] = await Promise.all([api("/api/tags"), api("/api/home/status")]);
   const known = new Set(tags.map((x) => x.tag));
   const reading = Object.keys(status).filter((tag) => !known.has(tag) && status[tag].run && status[tag].run.state !== "done");
   state.cards = [...reading.map((tag) => ({ tag, revisions: [] })), ...tags].map((card) => ({ ...card, ...status[card.tag] }));
+  // The equipment last worked on comes first: opened here, or read again, whichever is later.
+  const opened = lastOpened();
+  const recency = (card) => Math.max(opened[card.tag] ?? 0, card.updated ? Date.parse(card.updated) : Date.now());
+  state.cards.sort((a, b) => recency(b) - recency(a) || a.tag.localeCompare(b.tag));
   // Redrawing an unchanged grid every few seconds makes the pictures blink.
   const cards = JSON.stringify(state.cards);
   if (cards !== state.drawn) render();
   state.drawn = cards;
-  // A single run we started is over: open the model it made. With several, the grid shows them all.
+  // A single run we started: open its model as soon as there is one to see. A new equipment opens
+  // on its first revision while the next ones are still being read; a new revision of a known one
+  // waits for the end, when its changes are ready. With several runs, the grid shows them all.
   const alone = state.watching.size === 1;
-  for (const [tag, addedRevision] of state.watching) {
+  for (const [tag, when] of state.watching) {
     const card = state.cards.find((c) => c.tag === tag);
-    if (active(card)) continue;
+    const ready = when === "first" ? card?.revisions.length > 0 : card?.run?.state === "done";
+    if (active(card) && !ready) continue;
     state.watching.delete(tag);
-    if (alone && card?.run?.state === "done" && !$("sheet").open) location.href = viewerLink(card, addedRevision ? "delta" : "");
+    if (alone && ready && !$("sheet").open) {
+      markOpened(tag);
+      location.href = viewerLink(card, when === "delta" ? "delta" : "");
+    }
   }
   clearTimeout(state.timer);
   if (state.cards.some(active)) state.timer = setTimeout(() => refresh().catch(console.error), REFRESH_MS);
@@ -147,7 +170,8 @@ function tile(card) {
   const updated = card.updated
     ? new Date(card.updated).toLocaleString(lang, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
     : "";
-  const name = card.revisions.length && !busy ? `<a class="open" href="${viewerLink(card)}">${tag}</a>` : tag;
+  // Open as soon as one revision is read, even while the next ones are still on their way.
+  const name = card.revisions.length ? `<a class="open" href="${viewerLink(card)}">${tag}</a>` : tag;
   const add = busy ? "" : `<button class="tile-add" data-add="${tag}" title="${t("Drop the next revision of the drawing")}">+ ${t("Add revision")}</button>`;
   const revs = card.revisions.map((r) => `<span class="tile-rev">${escapeHtml(r)}</span>`).join("");
   const progress = card.run?.state === "running" ? `<div class="tile-progress"><i></i></div><div class="tile-last">${escapeHtml(card.run.last)}</div>` : "";
@@ -358,7 +382,7 @@ async function send() {
     }
     for (const tag of tags) {
       await api(`/api/home/run/${encodeURIComponent(tag)}`, { method: "POST" });
-      state.watching.set(tag, addingRevision);
+      state.watching.set(tag, addingRevision ? "delta" : hasOutputs(tag) ? "end" : "first");
     }
     $("sheet").close();
     await refresh();
@@ -399,6 +423,8 @@ $("types").addEventListener("click", (event) => {
 });
 $("grid").addEventListener("click", (event) => {
   const add = event.target.closest("[data-add]");
+  const open = event.target.closest("a.open");
+  if (open) markOpened(open.textContent);
   if (add) openSheet(add.dataset.add);
   else if (event.target.closest("[data-new]")) openSheet(null);
 });
