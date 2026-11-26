@@ -552,3 +552,4 @@ button.secondary.flag { color: var(--bad); border-color: var(--bad); }
 .delta-field { text-transform: capitalize; }
 .delta-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; }
 .delta-foot button { margin-left: auto; padding: 2px 8px; font-size: var(--fs-xs, 12px); }
+button.correcting { background: var(--accent); }

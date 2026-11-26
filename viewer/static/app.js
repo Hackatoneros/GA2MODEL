@@ -546,9 +546,8 @@ function readCard(path, v, off) {
       <div><b>${escapeHtml(plainValue(v))}</b> <span class="src" title="${escapeHtml(s?.document ?? "")}">${escapeHtml(sourceText(s))} “${escapeHtml(s?.raw_text ?? "")}”</span></div>
       ${derived}${otherReadingNote(path)}${url ? `<img src="${url}" alt="evidence" loading="lazy">` : ""}
       <div class="actions">
-        <button data-act="approve"${off}>Approve</button>
-        <input type="text" placeholder="corrected value" value="${escapeHtml(v.value ?? "")}"${off}>
-        <button class="secondary" data-act="correct"${off}>Correct</button>
+        <input type="text" title="Right as it is? Press Confirm. Wrong? Type the right value, then press the button" value="${escapeHtml(v.value ?? "")}"${off}>
+        <button data-act="confirm"${off}>Confirm</button>
       </div>`;
 }
 
@@ -784,13 +783,23 @@ function renderReview() {
         return card.querySelector("input").value.trim() !== String(valueAt(card.dataset.path)?.value ?? "");
       });
       if (edited.length) {
-        state.reviewErrors.set(`object:${key}`, `you changed ${edited.length} box${edited.length > 1 ? "es" : ""}: press Correct on it first, or put the value back`);
+        state.reviewErrors.set(`object:${key}`, `you changed ${edited.length} box${edited.length > 1 ? "es" : ""}: press Save correction on it first, or put the value back`);
         return renderReview();
       }
       state.reviewErrors.delete(`object:${key}`);
       validateObject(reads);
     }),
   );
+  // The button says what it will do: confirm what was read, or save what was typed instead.
+  $("tab-review").querySelectorAll('.card[data-path] button[data-act="confirm"]').forEach((btn) => {
+    const input = btn.closest(".card").querySelector("input");
+    const read = String(valueAt(btn.closest(".card").dataset.path)?.value ?? "");
+    input.addEventListener("input", () => {
+      const edited = input.value.trim() !== read;
+      btn.textContent = edited ? "Save correction" : "Confirm";
+      btn.classList.toggle("correcting", edited);
+    });
+  });
   $("tab-review").querySelectorAll(".card[data-path]").forEach((card) => {
     card.querySelectorAll("button[data-act]").forEach((btn) =>
       btn.addEventListener("click", () => {
@@ -799,13 +808,15 @@ function renderReview() {
           state.reviewErrors.set(card.dataset.path, "type a value first");
           return renderReview();
         }
-        // Approve keeps the value that was read: an edited box would be silently thrown away.
-        const read = valueAt(card.dataset.path)?.value;
-        if (btn.dataset.act === "approve" && value !== String(read ?? "")) {
-          state.reviewErrors.set(card.dataset.path, `you changed it to "${value}": press Correct to save that, or put back ${read}`);
+        // One button for a value that was read: untouched, it approves what was read; edited, it
+        // saves what the engineer typed as a correction.
+        const read = String(valueAt(card.dataset.path)?.value ?? "");
+        if (btn.dataset.act === "confirm" && !value) {
+          state.reviewErrors.set(card.dataset.path, `type the right value, or put back ${read}`);
           return renderReview();
         }
-        decide(card.dataset.path, btn.dataset.act, value);
+        const action = btn.dataset.act === "confirm" ? (value === read ? "approve" : "correct") : btn.dataset.act;
+        decide(card.dataset.path, action, value);
       }),
     );
   });
