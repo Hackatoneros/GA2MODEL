@@ -495,3 +495,51 @@ button.validate:disabled { opacity: 0.5; cursor: not-allowed; }
 .finding-side .use-this { padding: 0 6px; font-size: 11px; margin-left: 4px; }
 .finding-side.used b { color: var(--ok); }
 .chip.used { border-color: var(--ok); color: var(--ok); }
+
+/* ---------- Intro line and review progress ---------- */
+#intro { display: flex; align-items: center; gap: var(--space-4); padding: 5px 20px; background: var(--surface-2); border-bottom: 1px solid var(--border); font-size: var(--fs-sm); color: var(--muted); flex-wrap: wrap; }
+#intro b { color: var(--text-strong); }
+.link-note { color: var(--bad); font-weight: var(--fw-semibold); }
+.progress { display: inline-flex; align-items: center; gap: 8px; color: var(--text); font-variant-numeric: tabular-nums; }
+.progress-track { width: 160px; height: 8px; border-radius: var(--radius-pill); background: var(--border); overflow: hidden; }
+.progress-track i { display: block; height: 100%; width: 0; background: var(--ok); transition: width 0.4s ease; }
+header #reviewer { width: 120px; min-height: 28px; }
+
+/* ---------- Where a value comes from, warnings, marks and notes ---------- */
+.chip.origin-assumed { color: var(--bad); border-color: var(--bad); }
+.chip.origin-calculated { color: var(--warn); border-color: var(--warn); }
+.chip.origin-corrected { color: var(--accent); border-color: var(--accent); }
+.chip.origin-approved { color: var(--ok); border-color: var(--ok); }
+.warn-note { margin-top: 6px; padding: 4px 8px; font-size: var(--fs-sm); color: var(--warn); background: color-mix(in srgb, var(--warn) 10%, var(--surface)); border-left: 3px solid var(--warn); border-radius: var(--radius-xs); }
+.warn-mark { color: var(--warn); font-size: var(--fs-xs); font-weight: var(--fw-semibold); margin-left: 4px; white-space: nowrap; }
+.flag-mark { color: var(--bad); margin-left: 4px; cursor: help; }
+.note-mark { color: var(--accent); margin-left: 4px; cursor: help; }
+.note-box { margin-top: 8px; font-size: var(--fs-sm); }
+.note-box summary { cursor: pointer; color: var(--muted); font-family: var(--font-body); }
+.note-box summary:hover { color: var(--accent); }
+.note-box .actions { margin-top: 6px; }
+.note-box .note-input { flex: 1; min-width: 120px; }
+.flag-note { color: var(--bad); font-weight: var(--fw-semibold); margin-bottom: 4px; }
+.kept-note { color: var(--accent); margin-bottom: 4px; }
+button.secondary.flag { color: var(--bad); border-color: var(--bad); }
+.card.flagged { border-left: 4px solid var(--bad); }
+.card.part-note { border-style: dashed; }
+.card.part-note .note-box { margin-top: 0; }
+.obj-state.flagged { background: color-mix(in srgb, var(--bad) 12%, var(--surface)); color: var(--bad); }
+
+/* ---------- Sign-off ---------- */
+.sign-box { margin: 4px 0 12px; padding: 10px 12px; border: 1px solid var(--border-strong); border-left: 4px solid var(--warn); border-radius: var(--radius-sm); background: var(--surface); }
+.sign-box.done { border-left-color: var(--ok); }
+.sign-box.done b { color: var(--ok); }
+.sign-box .sign { margin: 8px 8px 0 0; }
+
+/* ---------- Names on the 3D ---------- */
+#labels { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.part-label { position: absolute; left: 0; top: 0; padding: 0 5px; font-size: var(--fs-xs); font-weight: var(--fw-semibold); line-height: 1.5; white-space: nowrap; color: var(--text-strong); background: color-mix(in srgb, var(--surface) 82%, transparent); border: 1px solid var(--border); border-radius: var(--radius-xs); will-change: transform; }
+.part-label.selected { background: var(--accent); border-color: var(--accent); color: #fff; z-index: 1; font-size: var(--fs-sm); }
+.part-label.flagged { border-color: var(--bad); color: var(--bad); }
+.part-label.flagged.selected { background: var(--bad); color: #fff; }
+.part-label.guide { background: transparent; border: none; color: var(--accent); font-size: var(--fs-sm); }
+#loading { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 8px 16px; border-radius: var(--radius-pill); background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-overlay); color: var(--muted); }
+#kindNote { left: 12px; bottom: 12px; max-width: 420px; font-size: var(--fs-sm); color: var(--warn); }
+.mark.below span { bottom: auto; top: 100%; margin: 2px 0 0; }

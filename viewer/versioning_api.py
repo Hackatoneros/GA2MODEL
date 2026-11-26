@@ -115,8 +115,12 @@ def add_tag(tag: str, request: TagRequest) -> dict:
     if not TAG_NAME.match(request.name):
         raise HTTPException(400, "tag names are lowercase words (a-z, 0-9, _, -)")
     folder = tag_dir(tag)
-    if not any(entry["commit"] == request.commit for entry in store.read_log(folder)):
+    entry = next((e for e in store.read_log(folder) if e["commit"] == request.commit), None)
+    if entry is None:
         raise HTTPException(404, f"no commit {request.commit} for {tag}")
+    # "approved" is a claim about the review: a version still in DRAFT cannot carry it.
+    if request.name == "approved" and entry.get("status") == "DRAFT":
+        raise HTTPException(400, "this version is still a DRAFT: finish its review first")
     return {
         "tag": tag,
         "name": request.name,

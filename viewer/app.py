@@ -23,8 +23,8 @@ from ga2model.geometry import build_parts
 from ga2model.ifc.mesh import tessellate
 from ga2model.ingest import discover, render_evidence
 from ga2model.pipeline import EQUIPMENT_FILE, IFC_FILE, load_equipment, publish, write_delta
-from ga2model.review import record_decision, review_queue
-from ga2model.schema import Delta, get_value
+from ga2model.review import load_review, record_decision, review_queue
+from ga2model.schema import Delta, get_value, iter_values
 from ga2model.versioning import commit
 from viewer.chat_api import router as chat_router
 from viewer.insight_api import router as insight_router
@@ -38,10 +38,15 @@ app.include_router(versioning_router)
 app.include_router(insight_router)
 
 
+ACTIONS = ("approve", "correct", "flag", "unflag", "note")
+
+
 class Decision(BaseModel):
     path: str
-    action: str  # approve | correct
+    action: str  # one of ACTIONS
     value: str | None = None
+    by: str | None = None  # who decides, as typed in the viewer
+    note: str | None = None  # free text kept with the decision ("check with the vendor")
 
 
 def _rev_dir(tag: str, rev: str) -> Path:
@@ -78,8 +83,17 @@ def tags() -> list[dict]:
 
 @app.get("/api/{tag}/{rev}/equipment")
 def equipment(tag: str, rev: str) -> dict:
-    eq = load_equipment(_rev_dir(tag, rev))
-    return {"equipment": eq.model_dump(), "queue": review_queue(eq)}
+    out = _rev_dir(tag, rev)
+    eq = load_equipment(out)
+    decisions = load_review(out)
+    last = max(decisions.values(), key=lambda d: d["at"], default=None)
+    return {
+        "equipment": eq.model_dump(),
+        "queue": review_queue(eq),
+        "decisions": decisions,
+        # Who closed the review and when: the last decision of an approved model.
+        "signed": last if eq.status == "APPROVED" else None,
+    }
 
 
 @lru_cache(maxsize=16)
@@ -209,11 +223,12 @@ def _regenerate(tag: str, rev: str, out: Path, eq, docs) -> dict:
 def review(tag: str, rev: str, decision: Decision) -> dict:
     out = _rev_dir(tag, rev)
     eq = load_equipment(out)
-    if decision.action not in ("approve", "correct"):
-        raise HTTPException(400, "action must be approve or correct")
+    if decision.action not in ACTIONS:
+        raise HTTPException(400, f"action must be one of {', '.join(ACTIONS)}")
     docs = _docs(tag)
-    value = _coerce(get_value(eq, decision.path), decision.value)
-    record_decision(out, decision.path, decision.action, value)
+    decides = decision.action in ("approve", "correct")
+    value = _coerce(get_value(eq, decision.path), decision.value) if decides else None
+    record_decision(out, decision.path, decision.action, value, decision.by, decision.note)
     return _regenerate(tag, rev, out, eq, docs)
 
 
@@ -226,6 +241,7 @@ def _guessed(value) -> bool:
 
 class Validation(BaseModel):
     paths: list[str]
+    by: str | None = None
 
 
 @app.post("/api/{tag}/{rev}/review/validate")
@@ -241,5 +257,30 @@ def validate(tag: str, rev: str, validation: Validation) -> dict:
         raise HTTPException(400, f"nothing read to approve for {', '.join(unread)}: fill it in")
     docs = _docs(tag)
     for path in validation.paths:
-        record_decision(out, path, "approve", None)
+        record_decision(out, path, "approve", None, validation.by)
+    return _regenerate(tag, rev, out, eq, docs)
+
+
+class Signature(BaseModel):
+    by: str
+
+
+@app.post("/api/{tag}/{rev}/review/sign")
+def sign(tag: str, rev: str, signature: Signature) -> dict:
+    """Close the review: with nothing left in the queue and nothing marked as wrong, approve the
+    values read with high confidence (never queued) in the name of who signs."""
+    out = _rev_dir(tag, rev)
+    eq = load_equipment(out)
+    by = signature.by.strip()
+    if not by:
+        raise HTTPException(400, "type your name to sign")
+    if queue := review_queue(eq):
+        raise HTTPException(400, f"{len(queue)} value(s) still to review")
+    marked = [path for path, d in load_review(out).items() if d["action"] == "flag"]
+    if marked:
+        raise HTTPException(400, f"marked as wrong: {', '.join(marked)}")
+    docs = _docs(tag)
+    for path, value in iter_values(eq):
+        if value.known and value.review == "draft":
+            record_decision(out, path, "approve", None, by)
     return _regenerate(tag, rev, out, eq, docs)

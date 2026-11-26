@@ -85,7 +85,9 @@ function renderList(pick) {
       const names = tagsOf(entry.commit);
       const tagged = names.includes("approved")
         ? `<button class="tagbtn tagged" data-commit="${esc(entry.commit)}">✓ approved</button>`
-        : `<button class="tagbtn" data-commit="${esc(entry.commit)}">tag approved</button>`;
+        : entry.status === "DRAFT"
+          ? "" // a draft cannot be tagged approved (the server refuses it too)
+          : `<button class="tagbtn" data-commit="${esc(entry.commit)}">tag approved</button>`;
       return `<div class="commit${i === pick ? " active" : ""}" data-i="${i}" role="button" tabindex="0">
         <code>${esc(entry.commit)}</code>
         <span>${esc(commitLabel(entry))}</span>

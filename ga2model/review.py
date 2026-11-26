@@ -16,6 +16,15 @@ from ga2model.schema import Equipment, Source, Value, get_value, iter_values, se
 REVIEW_FILE = "review.json"
 # Values the geometry cannot do without: when missing they are queued for the engineer to fill.
 REQUIRED = {"shell.inner_diameter": "mm", "shell.tangent_length": "mm"}
+# Checks that send a value back to the engineer whatever its confidence: one they marked as
+# wrong without knowing the right value, and one approved in an earlier revision that changed.
+FLAG_CHECK = "flagged by engineer"
+RECHECK_CHECK = "changed since approved in"
+ENGINEER_CHECKS = (FLAG_CHECK, RECHECK_CHECK)
+
+
+def needs_engineer(value: Value) -> bool:
+    return value.review == "draft" and any(c.startswith(ENGINEER_CHECKS) for c in value.checks)
 
 
 def review_queue(eq: Equipment) -> list[str]:
@@ -39,7 +48,8 @@ def review_queue(eq: Equipment) -> list[str]:
         and (value := get_value(eq, f.path)) is not None
         and value.review == "draft"
     ]
-    return list(dict.fromkeys([*missing, *weak, *geometry]))
+    asked = [path for path, value in iter_values(eq) if needs_engineer(value)]
+    return list(dict.fromkeys([*missing, *weak, *geometry, *asked]))
 
 
 def reviewed_status(eq: Equipment) -> Literal["DRAFT", "APPROVED"]:
@@ -53,18 +63,59 @@ def load_review(out_dir: Path) -> dict[str, dict]:
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
-def record_decision(out_dir: Path, path: str, action: str, value: str | float | None) -> None:
+def record_decision(
+    out_dir: Path,
+    path: str,
+    action: str,
+    value: str | float | None,
+    by: str | None = None,
+    note: str | None = None,
+) -> None:
+    """Keep one decision per path. A note is kept beside the decision, never instead of it:
+    `note` alone (action "note") leaves an earlier approval or correction as it was."""
     decisions = load_review(out_dir)
-    decisions[path] = {"action": action, "value": value, "at": datetime.now(UTC).isoformat()}
+    previous = decisions.get(path, {})
+    now = datetime.now(UTC).isoformat()
+    if action == "note":
+        entry = previous or {"action": "note", "value": None, "at": now}
+    else:
+        entry = {"action": action, "value": value, "at": now}
+        if "note" in previous:
+            entry["note"] = previous["note"]
+    if by:
+        entry["by"] = by
+    if note is not None:
+        entry["note"] = note
+    if not entry.get("note"):
+        entry.pop("note", None)
+    decisions[path] = entry
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / REVIEW_FILE).write_text(json.dumps(decisions, indent=2), encoding="utf-8")
 
 
+def _flag(current: Value, decision: dict) -> Value:
+    """Mark a value as wrong (or take the mark off): it goes back to draft and to the queue."""
+    current.checks = [c for c in current.checks if not c.startswith(FLAG_CHECK)]
+    if decision["action"] == "flag":
+        note = decision.get("note")
+        current.review = "draft"
+        current.checks.append(f"{FLAG_CHECK}: {note}" if note else FLAG_CHECK)
+    return current
+
+
 def apply_review(eq: Equipment, decisions: dict[str, dict]) -> Equipment:
     for path, decision in decisions.items():
+        if decision["action"] == "note":
+            continue
+        if decision["action"] in ("flag", "unflag"):
+            # A mark on a whole object ("nozzles.B1") has no value: it lives in review.json only.
+            if (flagged := get_value(eq, path)) is not None:
+                set_value(eq, path, _flag(flagged, decision))
+            continue
         current = get_value(eq, path) or Value()
         if decision["action"] == "approve":
             current.review = "approved"
+            current.checks = [c for c in current.checks if not c.startswith(ENGINEER_CHECKS)]
             set_value(eq, path, current)
             continue
         new = decision["value"]

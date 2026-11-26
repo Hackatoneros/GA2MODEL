@@ -25,15 +25,23 @@
     <span id="status" class="badge"></span>
     <span id="counts" class="muted"></span>
     <span class="spacer"></span>
+    <label class="toggle" title="Show each nozzle's mark and the 0° direction on the 3D"><input type="checkbox" id="showLabels" checked> Nozzle names</label>
     <label class="toggle"><input type="checkbox" id="colorConf"> Colour by confidence</label>
+    <label title="Your name is saved with every value you approve, correct or mark">Reviewer <input type="text" id="reviewer" placeholder="your name" autocomplete="name"></label>
     <a id="download" class="button" href="#">Download IFC</a>
   </header>
+  <div id="intro">
+    <span>Draft made by the program from the GA drawing and the data sheet. Check the amber parts in <b>Review</b>, then sign.</span>
+    <span id="linkNote" class="link-note hidden"></span>
+    <span class="spacer"></span>
+    <span class="progress" title="Values you have approved, corrected or filled in, against the values still waiting in Review"><span class="progress-track"><i id="progressBar"></i></span><span id="progressText"></span></span>
+  </div>
   <main>
     <section id="panel">
       <nav>
         <button data-tab="data" class="active">Data</button>
-        <button data-tab="review">Review <span id="queueCount" class="pill"></span></button>
-        <button data-tab="findings">Findings <span id="findingCount" class="pill"></span></button>
+        <button data-tab="review">Review <span id="queueCount" class="pill" title="Values still to check"></span></button>
+        <button data-tab="findings">Findings <span id="findingCount" class="pill" title="Places where two readings disagree, and notes on how the 3D was drawn"></span></button>
         <button data-tab="delta">Delta</button>
         <button data-tab="history">History</button>
       </nav>
@@ -45,6 +53,9 @@
     </section>
     <section id="view">
       <canvas id="scene"></canvas>
+      <div id="labels"></div>
+      <div id="loading" class="hidden"></div>
+      <div id="kindNote" class="overlay hidden"></div>
       <div id="selection" class="overlay hidden"></div>
       <div id="evidence" class="overlay hidden"></div>
     </section>
