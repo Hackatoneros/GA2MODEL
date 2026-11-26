@@ -59,7 +59,7 @@ function renderDiary() {
     .join("");
   return `<div class="diary"><div class="record-head"><b>Review record</b><span class="muted">every extraction, decision and sign-off of this equipment, newest first</span>
       <button class="secondary" id="recordCsv" title="Download the record as a CSV file">Download CSV</button></div>
-    ${rows ? `<table class="record"><tr><th>Date</th><th>By</th><th>Action</th><th>Item</th></tr>${rows}</table>` : `<p class="muted">Nothing yet: run the pipeline first.</p>`}</div>`;
+    ${rows ? `<table class="record"><tr><th>Date</th><th>By</th><th>Action</th><th>Item</th></tr>${rows}</table>` : `<p class="muted">Nothing yet: what you confirm or correct will show up here.</p>`}</div>`;
 }
 
 // The record as a file to attach to the document: one line per value, so nothing is folded away.

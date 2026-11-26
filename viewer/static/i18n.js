@@ -395,6 +395,7 @@ const EXACT = {
   "The Data sheet is older than the GA drawing": "La hoja de datos es anterior al plano general",
   Language: "Idioma",
   Theme: "Tema",
+  "Nothing yet: what you confirm or correct will show up here.": "Todavía no hay nada: lo que confirmes o corrijas aparecerá aquí.",
   // header: short labels, the export menu, the chat in the 3D and the glyphs of a row
   Marks: "Marcas",
   Confidence: "Confianza",
