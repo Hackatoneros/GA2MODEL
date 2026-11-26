@@ -149,8 +149,10 @@ def _tiles(page: pymupdf.Page, words: list[tuple], sparse: bool) -> list[BBox]:
             if sparse or _bad_characters(text) / max(1, len(text)) > BAD_TEXT_RATIO:
                 tiles.append(tuple(box))
     for image in page.get_images():
-        for rect in page.get_image_rects(image[0]):
-            if rect.get_area() < MIN_IMAGE_AREA_PT2:
+        for placed in page.get_image_rects(image[0]):
+            # CAD exports leave images placed off the sheet: only the visible part can be read.
+            rect = placed & page.rect
+            if rect.is_empty or rect.get_area() < MIN_IMAGE_AREA_PT2:
                 continue
             for y in range(int(rect.y0), math.ceil(rect.y1), int(TILE_PT)):
                 for x in range(int(rect.x0), math.ceil(rect.x1), int(TILE_PT)):
