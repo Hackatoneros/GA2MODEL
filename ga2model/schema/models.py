@@ -26,6 +26,8 @@ Horizontal vessels (`equipment_type = horizontal_vessel`, on saddles) reuse the 
 - `support.orientation` (legs): plan angle of the first leg; the others follow evenly round.
 - `heads.top.flange_diameter`: outside diameter of the body flange a flat top cover is bolted
   to (the cover closes the shell at the top tangent line, which is the flange face).
+- `heads.top.kind` = `dome`: a storage tank's dome roof, a spherical cap of `crown_radius`
+  standing `depth` above the top of the shell.
 
 Machine packages (`equipment_type` pump or compressor) use `package` instead of shell and heads:
 - Frame: X along the shaft from the end of the base drawn on the left of the front view, Y across
@@ -117,6 +119,7 @@ class Head(BaseModel):
     depth: Value = Field(default_factory=Value)
     thickness: Value = Field(default_factory=Value)
     flange_diameter: Value = Field(default_factory=Value)  # bolted flat cover: body flange OD
+    crown_radius: Value = Field(default_factory=Value)  # dome roof: radius of its sphere
 
 
 class Nozzle(BaseModel):
