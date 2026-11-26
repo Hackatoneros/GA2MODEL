@@ -38,7 +38,7 @@ from ga2model.extract.tables import CELL_PARSERS
 from ga2model.extract.units import normalize
 from ga2model.extract.vocab import marks_of
 from ga2model.ingest import Page, Token, union_bbox
-from ga2model.memory.wiki import Wiki, notes_block
+from ga2model.memory.wiki import Wiki, WikiEntry, notes_block
 from ga2model.schema import Equipment, Source, Value, get_value
 
 PROMPT_VERSION = "words-v2"
@@ -89,8 +89,14 @@ def page_text(page: Page) -> str:
     return "\n".join(lines)
 
 
-def _schema() -> dict:
+def _schema(note_ids: list[str]) -> dict:
+    """The answer format. With notes on the page, each reading may cite the ids of the notes it
+    relied on (only those shown); without, the schema stays as it was so cached answers hold."""
     cells = {key: ID_LIST for key in ("mark", *NOZZLE_CELLS)}
+    field = {"path": {"type": "string", "enum": list(FIELD_HINTS)}, "ids": ID_LIST}
+    if note_ids:
+        cited = {"type": "array", "items": {"type": "string", "enum": note_ids}}
+        field["notes"] = cells["notes"] = cited
     return {
         "type": "object",
         "properties": {
@@ -98,10 +104,7 @@ def _schema() -> dict:
                 "type": "array",
                 "items": {
                     "type": "object",
-                    "properties": {
-                        "path": {"type": "string", "enum": list(FIELD_HINTS)},
-                        "ids": ID_LIST,
-                    },
+                    "properties": field,
                     "required": ["path", "ids"],
                 },
             },
@@ -115,15 +118,21 @@ def _schema() -> dict:
     }
 
 
-def _prompt(page: Page) -> str:
+def _plain(page: Page) -> str:
+    return " ".join(text_of(row) for row in rows(page.tokens))  # triggers match plain text
+
+
+def _notes(page: Page) -> list[WikiEntry]:
+    return Wiki().notes_for(_plain(page))
+
+
+def _prompt(page: Page, notes: list[WikiEntry]) -> str:
     """The fixed instructions, plus only the engineer-validated wiki notes whose triggers are
     printed on this page (capped in ga2model/memory/wiki.py), so the prompt does not grow with
     the wiki and a page with no relevant note keeps its cached answer."""
     fields = "\n".join(f"- {path}: {hint}" for path, hint in FIELD_HINTS.items())
-    plain = " ".join(text_of(row) for row in rows(page.tokens))  # triggers match plain text
-    notes = notes_block(Wiki().notes_for(plain))
     return PROMPT.format(
-        fields=fields, cells=", ".join(NOZZLE_CELLS), notes=notes, page=page_text(page)
+        fields=fields, cells=", ".join(NOZZLE_CELLS), notes=notes_block(notes), page=page_text(page)
     )
 
 
@@ -143,9 +152,9 @@ def _answer(payload: dict, prompt: str, schema: dict, model: str) -> dict:
         return _post(plain)
 
 
-def _ask(page: Page, model: str) -> dict:
+def _ask(page: Page, model: str, notes: list[WikiEntry]) -> dict:
     """One request per page, cached by its exact content: re-runs never call the model again."""
-    prompt, schema = _prompt(page), _schema()
+    prompt, schema = _prompt(page, notes), _schema([n.id for n in notes])
     request_id = PROMPT_VERSION + model + prompt + json.dumps(schema)
     cache = CACHE_DIR / "words" / f"{hashlib.sha256(request_id.encode()).hexdigest()}.json"
     if cache.exists():
@@ -187,17 +196,24 @@ def _words(tokens: dict[int, Token], ids: object) -> list[Token]:
     return sorted(found, key=lambda t: (round(t.cy), t.bbox[0]))
 
 
-def _source(page: Page, words: list[Token]) -> Source:
+def _source(page: Page, words: list[Token], notes: list[str]) -> Source:
     return Source(
         document=page.document,
         page=page.number,
         bbox=union_bbox([t.bbox for t in words]),
         raw_text=text_of(words),
         method="model",
+        notes=notes,
     )
 
 
-def read_answer(page: Page, answer: dict) -> list[Candidate]:
+def _cited(item: dict, shown: set[str]) -> list[str]:
+    """The notes a reading cites, only those it was shown: an id it made up is dropped."""
+    cited = item.get("notes")
+    return [n for n in dict.fromkeys(cited) if n in shown] if isinstance(cited, list) else []
+
+
+def read_answer(page: Page, answer: dict, shown: set[str] = frozenset()) -> list[Candidate]:
     """Candidates from the model's ids. A reading whose words do not parse as its field is
     dropped: the model pointed at the wrong words."""
     tokens = {t.id: t for t in page.tokens}
@@ -207,10 +223,12 @@ def read_answer(page: Page, answer: dict) -> list[Candidate]:
         words = _words(tokens, item.get("ids"))
         parsed = parse_field(spec, text_of(words)) if spec and words else None
         if parsed:
-            found.append(Candidate(spec.path, *parsed, _source(page, words), "model_grounded"))
+            source = _source(page, words, _cited(item, shown))
+            found.append(Candidate(spec.path, *parsed, source, "model_grounded"))
     for row in answer.get("nozzles", []):
         # One row can name several nozzles (`L1-8`, `N4A/B`): they share the connection.
         marks = marks_of(normalize(text_of(_words(tokens, row.get("mark")))))
+        notes = _cited(row, shown)
         for key in NOZZLE_CELLS:
             words = _words(tokens, row.get(key))
             text = text_of(words)
@@ -222,7 +240,8 @@ def read_answer(page: Page, answer: dict) -> list[Candidate]:
                 continue
             for mark in marks:
                 path = f"nozzles.{mark}.{field}"
-                found.append(Candidate(path, value, unit, _source(page, words), "model_grounded"))
+                source = _source(page, words, notes)
+                found.append(Candidate(path, value, unit, source, "model_grounded"))
     return found
 
 
@@ -249,8 +268,9 @@ def read_pages(pages: list[Page], eq: Equipment, model: str) -> list[Candidate]:
     """What the model finds on the pages that have a text layer, kept where it fills or
     confirms the rules' reading `eq`. Pages are independent requests, asked together."""
     readable = [page for page in pages if page.has_text]
+    notes = [_notes(page) for page in readable]
     with ThreadPoolExecutor(max_workers=MAX_REQUESTS) as pool:
-        answers = list(pool.map(lambda page: _ask(page, model), readable))
+        answers = list(pool.map(lambda page, shown: _ask(page, model, shown), readable, notes))
     # `reconcile.assemble` takes the nozzles named by these fields as the inventory and drops
     # the rest: a model reading must not be what names a nozzle, or the others would vanish.
     marks = {
@@ -258,9 +278,13 @@ def read_pages(pages: list[Page], eq: Equipment, model: str) -> list[Candidate]:
         for nozzle in eq.nozzles
         if any(_read_by_rules(eq, f"nozzles.{nozzle.mark}.{f}") for f in INVENTORY_FIELDS)
     }
-    return [
-        candidate
-        for page, answer in zip(readable, answers, strict=True)
-        for candidate in read_answer(page, answer)
-        if _fills_or_confirms(candidate, eq, marks)
-    ]
+    found, wiki = [], Wiki()
+    for page, shown, answer in zip(readable, notes, answers, strict=True):
+        ids = {n.id for n in shown}
+        read = [c for c in read_answer(page, answer, ids) if _fills_or_confirms(c, eq, marks)]
+        where = {"document": page.document, "page": page.number}
+        wiki.record_usage("shown", sorted(ids), **where)
+        for candidate in read:
+            wiki.record_usage("used", candidate.source.notes, path=candidate.path, **where)
+        found += read
+    return found

@@ -22,6 +22,7 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ga2model.memory.wiki import Wiki
 from ga2model.schema import Equipment
 
 LOG_FILE = "log.jsonl"
@@ -89,6 +90,28 @@ def commit(tag_dir: Path, rev: str) -> dict | None:
             "parent": log[-1]["commit"] if log else None,
             "documents": [{"kind": d.kind, "name": d.name, "pages": d.pages} for d in eq.documents],
             "files": files,
+            # What engineers had taught the readers when this was produced (memory/wiki.py).
+            "knowledge_version": Wiki().version(),
+        },
+    )
+
+
+def commit_decision(tag_dir: Path, rev: str, decision: dict) -> dict:
+    """Record what an engineer confirmed in the viewer chat (their words, the cards and what
+    became of them) as a commit on top of the revision. The revision commit written right after
+    it, with the decision applied, has it as parent: that is how `why` finds it."""
+    last = last_commit(tag_dir, rev)
+    content = json.dumps(decision, sort_keys=True)
+    return _append(
+        tag_dir,
+        {
+            "commit": _hash(f"{tag_dir.name}/{rev}/decision:{content}"),
+            "kind": "decision",
+            "tag": tag_dir.name,
+            "revision": rev,
+            "timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
+            "parent": last["commit"] if last else None,
+            **decision,
         },
     )
 
@@ -138,7 +161,7 @@ def delta_file_hashes(tag_dir: Path, old_rev: str, new_rev: str) -> dict[str, st
 
 def last_commit(tag_dir: Path, rev: str) -> dict | None:
     return next(
-        (e for e in reversed(read_log(tag_dir)) if e.get("revision") == rev),
+        (e for e in reversed(read_log(tag_dir)) if e.get("revision") == rev and "kind" not in e),
         None,
     )
 
