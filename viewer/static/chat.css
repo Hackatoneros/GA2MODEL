@@ -16,7 +16,6 @@
   flex: 0 0 min(400px, 38vw);
   min-height: 0;
   border-left: 1px solid var(--border);
-  border-top: var(--header-band) solid var(--band);
   background: var(--surface);
 }
 .chat-panel.hidden { display: none; }

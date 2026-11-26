@@ -1,6 +1,22 @@
-/* Técnicas Reunidas look: Kanit for headings and controls, Open Sans for data (both from the TR site).
-   Without network the system font takes over and nothing else changes. */
-@import url("https://fonts.googleapis.com/css2?family=Kanit:wght@400;500;600&family=Open+Sans:wght@400;600;700&display=swap");
+/* Técnicas Reunidas look, in Lexend for headings, controls and data. Served from this repo, not from
+   Google: the demo machine may be offline. Without the file the system font takes over and nothing
+   else changes. */
+@font-face {
+  font-family: "Lexend";
+  font-style: normal;
+  font-weight: 300 700;
+  font-display: swap;
+  src: url("/static/vendor/fonts/lexend-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Lexend";
+  font-style: normal;
+  font-weight: 300 700;
+  font-display: swap;
+  src: url("/static/vendor/fonts/lexend-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
 
 /* ---------- Design tokens ----------
    1. Brand: colours read from tecnicasreunidas.es (logo, buttons, footer, text).
@@ -25,23 +41,25 @@
   --tr-grey-400: #959595;     /* body text on the site: too light for data, used only for decoration */
   --tr-grey-100: #ececec;     /* inputs on the site */
 
-  /* Typography */
-  --font-display: "Kanit", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --font-body: "Open Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
+  /* Typography: Lexend sets a wider and shorter-x-height rhythm than the previous pair, so the scale
+     is one step down and the tracking slightly negative: same line count, same box sizes. */
+  --font-display: "Lexend", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-body: "Lexend", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: ui-monospace, "Cascadia Mono", Consolas, SFMono-Regular, Menlo, monospace;
-  --fs-2xs: 10px;
-  --fs-xs: 11px;
-  --fs-sm: 12px;
-  --fs-base: 13px;
-  --fs-md: 14px;
-  --fs-lg: 16px;
-  --fs-xl: 20px;
+  --fs-2xs: 9.5px;
+  --fs-xs: 10.5px;
+  --fs-sm: 11.5px;
+  --fs-base: 12.5px;
+  --fs-md: 13.5px;
+  --fs-lg: 15px;
+  --fs-xl: 19px;
   --fw-regular: 400;
   --fw-medium: 500;
   --fw-semibold: 600;
   --fw-bold: 700;
-  --lh: 1.45;
-  --tracking-caps: 0.06em;
+  --lh: 1.4;
+  --tracking: -0.008em;
+  --tracking-caps: 0.05em;
 
   /* Shape, depth, motion: TR is flat and square, with pill buttons */
   --radius-xs: 2px;
@@ -55,7 +73,6 @@
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
-  --header-band: 3px;
 
   /* 2. Semantic, light */
   --bg: #f3f5f7;
@@ -67,7 +84,6 @@
   --border: #dde2e8;
   --border-strong: #c3cbd4;
   --brand: var(--tr-slate-700); /* logo slate darkened to 6.2:1 for text */
-  --band: var(--tr-cyan);
   --primary: var(--tr-slate-700);
   --primary-hover: var(--tr-slate-800);
   --on-primary: #ffffff;
@@ -99,7 +115,6 @@
     --border: #363a43;
     --border-strong: #4a4f5a;
     --brand: #a9bfd6;
-    --band: var(--tr-cyan);
     --primary: var(--tr-cyan);
     --primary-hover: #9adfea;
     --on-primary: #14161a;
@@ -125,6 +140,7 @@
 body {
   margin: 0;
   font: var(--fw-regular) var(--fs-base) / var(--lh) var(--font-body);
+  letter-spacing: var(--tracking);
   background: var(--bg);
   color: var(--text);
   height: 100vh;
@@ -137,25 +153,25 @@ a { color: var(--accent); }
 ::selection { background: color-mix(in srgb, var(--tr-cyan) 45%, transparent); }
 :focus-visible { outline: none; box-shadow: var(--focus); }
 
-/* ---------- Header: white bar, slate wordmark, TR cyan band underneath ---------- */
+/* ---------- Header: one flat bar, wordmark and controls ---------- */
 header {
   display: flex;
   align-items: center;
-  gap: var(--space-3) var(--space-4);
-  padding: 10px 20px;
+  gap: var(--space-2) var(--space-3);
+  padding: 8px 14px;
   background: var(--surface);
-  border-bottom: var(--header-band) solid var(--band);
+  border-bottom: 1px solid var(--border);
   flex-wrap: wrap;
 }
 header h1 {
-  font-size: var(--fs-xl);
+  font-size: var(--fs-lg);
   font-weight: var(--fw-semibold);
   color: var(--brand);
   margin: 0 var(--space-3) 0 0;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.03em;
   line-height: 1;
 }
-header label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: var(--fs-sm); }
+header label { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: var(--fs-sm); white-space: nowrap; }
 header label.toggle { color: var(--text); font-size: var(--fs-base); cursor: pointer; }
 header #counts { font-size: var(--fs-sm); }
 
@@ -269,8 +285,8 @@ nav button {
   box-shadow: inset 0 -3px 0 transparent;
 }
 nav button:hover { background: var(--surface-2); color: var(--text-strong); }
-nav button.active { background: transparent; color: var(--text-strong); font-weight: var(--fw-medium); box-shadow: inset 0 -3px 0 var(--band); }
-nav button:focus-visible { box-shadow: inset 0 -3px 0 var(--band), var(--focus); }
+nav button.active { background: var(--surface-2); color: var(--text-strong); font-weight: var(--fw-semibold); border-radius: var(--radius-sm) var(--radius-sm) 0 0; }
+nav button:focus-visible { box-shadow: var(--focus); }
 nav button:active { transform: none; }
 .tab { display: none; overflow: auto; flex: 1; padding: var(--space-3); }
 .tab.active { display: block; }
@@ -341,7 +357,6 @@ tr.row.highlight td:first-child { box-shadow: inset 3px 0 var(--accent); }
   position: absolute;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-top: var(--header-band) solid var(--band);
   border-radius: var(--radius-sm);
   padding: 10px 12px;
   box-shadow: var(--shadow-overlay);
@@ -409,8 +424,16 @@ button.validate:disabled { opacity: 0.5; cursor: not-allowed; }
 .obj-state.draft { background: color-mix(in srgb, var(--warn) 12%, var(--surface)); color: var(--warn); }
 .obj-state.done { background: color-mix(in srgb, var(--ok) 12%, var(--surface)); color: var(--ok); margin-left: auto; }
 .card.guess { border-left: 4px solid var(--warn); }
+/* A glyph chip carries one word in a table row: the word is in the title and the aria-label. */
+.chip.glyph { width: 16px; padding: 0; text-align: center; margin-right: 3px; font-family: var(--font-mono); font-weight: var(--fw-regular); }
+/* One key per screen for those glyphs, instead of the words on every row. */
+.glyph-key { margin: 8px 12px 14px; font-size: var(--fs-2xs); line-height: 1.6; }
+.glyph-key b { color: var(--text); font-family: var(--font-mono); font-weight: var(--fw-regular); }
 .chip.missing { color: var(--warn); border-color: var(--warn); }
 .chip.needed { color: var(--bad); border-color: var(--bad); }
+/* A dot instead of a word when the row next to it already says the same thing. */
+.dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; }
+.dot.draft { background: var(--review-draft); }
 .obj-flag { font-family: var(--font-body); font-size: var(--fs-xs); color: var(--muted); border: 1px dashed var(--border-strong); border-radius: var(--radius-pill); padding: 0 7px; }
 
 /* Loading / saving states */
@@ -550,6 +573,15 @@ button.secondary.flag { color: var(--bad); border-color: var(--bad); }
 .delta-row { padding: 4px 6px; border-radius: 4px; cursor: pointer; }
 .delta-row:hover { background: var(--accent-tint); }
 .delta-row .swatch { margin-right: 6px; }
+/* The revision pair, drawn: rev1 → rev2 with the counts of each kind of change. */
+.delta-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 2px 0 12px; }
+.delta-head .rev { font-family: var(--font-display); font-size: var(--fs-sm); font-weight: var(--fw-semibold); color: var(--muted); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); padding: 1px 8px; }
+.delta-head .rev.to { color: var(--text-strong); border-color: var(--text-strong); }
+.delta-head .arrow { color: var(--muted); font-size: var(--fs-md); line-height: 1; }
+.delta-kinds { display: inline-flex; gap: 6px; margin-left: auto; }
+.delta-kind { font-size: var(--fs-xs); border: 1px solid; border-radius: var(--radius-pill); padding: 0 7px; font-variant-numeric: tabular-nums; }
+.delta-kind b { font-weight: var(--fw-semibold); }
+.first-stated summary .obj-name { color: var(--muted); font-weight: var(--fw-regular); }
 .delta-field { text-transform: capitalize; }
 .delta-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; }
 .delta-foot button { margin-left: auto; padding: 2px 8px; font-size: var(--fs-xs, 12px); }
@@ -565,7 +597,7 @@ details.why > summary { cursor: pointer; color: var(--accent); font-family: var(
 .why-reading.kept { border-left-color: var(--ok); }
 
 /* ---------- Record window (save progress, sign off) and the saved note ---------- */
-#recordDialog { border: 1px solid var(--border-strong); border-top: var(--header-band) solid var(--band); border-radius: var(--radius-sm); padding: 16px 20px; width: min(460px, 90vw); background: var(--surface); color: var(--text); box-shadow: var(--shadow-overlay); }
+#recordDialog { border: 1px solid var(--border-strong); border-radius: var(--radius-sm); padding: 16px 20px; width: min(460px, 90vw); background: var(--surface); color: var(--text); box-shadow: var(--shadow-overlay); }
 #recordDialog::backdrop { background: rgb(0 0 0 / 0.35); }
 #recordDialog h3 { margin: 0 0 10px; font-weight: var(--fw-regular); color: var(--text-strong); }
 #recordDialog table { width: 100%; margin-bottom: 12px; font-size: var(--fs-sm); }
