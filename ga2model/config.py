@@ -11,8 +11,6 @@ OUTPUTS_DIR = Path(os.environ.get("GA2MODEL_OUTPUTS", REPO_ROOT / "outputs"))
 CACHE_DIR = OUTPUTS_DIR / "cache"
 # Episodic memory: what technicians told the system (TR data: outputs/, never in git).
 MEMORY_DIR = Path(os.environ.get("GA2MODEL_MEMORY", OUTPUTS_DIR / "memory"))
-# Claude model for triaging episodes and proposing code changes (Anthropic API key from the env).
-MEMORY_MODEL = os.environ.get("GA2MODEL_MEMORY_MODEL", "claude-opus-5-5")
 
 # Fields below this confidence go to the human review queue.
 REVIEW_THRESHOLD = 0.8

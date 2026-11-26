@@ -19,7 +19,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from ga2model.memory.wiki import WIKI_FILE, Wiki
+from ga2model.memory.wiki import KNOWLEDGE, Wiki
 
 ANSWERED_TAGS = ("BF-C-0003",)
 READER = "rules+words"
@@ -41,8 +41,8 @@ def gate(entry_id: str, tags: list[str] | None = None) -> str:
         off, on = Path(tmp) / "off", Path(tmp) / "on"
         for folder in (off, on):
             folder.mkdir()
-            if wiki.path.exists():
-                shutil.copy(wiki.path, folder / WIKI_FILE)
+            if wiki.root.exists():
+                shutil.copytree(wiki.root, folder / KNOWLEDGE)
         Wiki(on).save(entry.model_copy(update={"status": "validated"}))
         _run(f"wiki-{entry_id}-off", tags, off)
         _run(f"wiki-{entry_id}-on", tags, on)
@@ -56,7 +56,7 @@ def gate(entry_id: str, tags: list[str] | None = None) -> str:
     regressed = len(re.findall(r"\bREGRESSED\b", compare))
     entry.gate = f"{fixed} fixed, {regressed} regressed on {', '.join(tags)} ({READER})"
     entry.status = "validated" if regressed == 0 else "candidate"
-    wiki.save(entry)
+    wiki.save(entry, "gate")
     return f"{entry_id}: {entry.status} - {entry.gate}"
 
 
