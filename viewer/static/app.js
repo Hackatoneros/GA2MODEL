@@ -103,9 +103,12 @@ const VERY_LOW_CONFIDENCE = 0.5;
 // Yellow is bright: the middle of the scale moves this much lightness away from the chip's text so
 // it stays readable (WCAG AA, like the other status colours).
 const MID_SCALE_SHIFT = 0.04;
+// Below 1 the scale turns green sooner: a fair reading already looks mostly green, only the weak end
+// stays orange.
+const GREEN_BIAS = 0.5;
 function confColour(c, assumed = false) {
   if (assumed) return css("--bad");
-  const t = Math.min(1, Math.max(0, (c - VERY_LOW_CONFIDENCE) / (1 - VERY_LOW_CONFIDENCE)));
+  const t = Math.min(1, Math.max(0, (c - VERY_LOW_CONFIDENCE) / (1 - VERY_LOW_CONFIDENCE))) ** GREEN_BIAS;
   const colour = new THREE.Color(css("--warn")).lerpHSL(new THREE.Color(css("--ok")), t);
   const away = new THREE.Color(css("--on-status")).getHSL({}).l > 0.5 ? -1 : 1;
   colour.offsetHSL(0, 0, away * MID_SCALE_SHIFT * Math.sin(Math.PI * t));
@@ -115,7 +118,7 @@ const isAssumed = (v) => origin(v).key === "assumed";
 const valueColour = (v) => confColour(v.confidence, isAssumed(v));
 // The orange-to-green scale as a CSS gradient, in steps so it shows the same tones as the parts.
 const confScale = () =>
-  `linear-gradient(90deg, ${[0, 0.25, 0.5, 0.75, 1].map((t) => confColour(VERY_LOW_CONFIDENCE + t * (1 - VERY_LOW_CONFIDENCE))).join(", ")})`;
+  `linear-gradient(90deg, ${[0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1].map((t) => confColour(VERY_LOW_CONFIDENCE + t * (1 - VERY_LOW_CONFIDENCE))).join(", ")})`;
 // The colour key, shown over the Data table (`span` items) and over the 3D view (`div` items).
 function confKey(wrap) {
   const item = (bg, text, cls = "swatch") => `<${wrap}><span class="${cls}" style="background:${bg}"></span>${text}</${wrap}>`;
