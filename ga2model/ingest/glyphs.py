@@ -18,7 +18,7 @@ import pymupdf
 
 from ga2model.schema import BBox
 
-UNMAPPED_FONT_KIND = "Type0"
+UNMAPPED_FONT_KINDS = {"Type0", "Type3"}  # fonts that can come without a character map
 SPACE_GLYPH = "\x03"  # TrueType convention: glyph 3 is the space
 MIN_VOTES = 3
 MIN_SHARE = 0.8  # of a glyph's votes for one character: OCR confuses 0/O, 1/l/I, 5/S
@@ -57,9 +57,10 @@ def _family(font: str) -> str:
 def _unmapped_families(page: pymupdf.Page) -> set[str]:
     doc = page.parent
     return {
-        _family(name)
+        # A nameless font is known in the text spans by its kind and object number.
+        _family(name) if name else f"{kind} ({xref} 0 R)"
         for xref, _ext, kind, name, *_ in page.get_fonts(full=True)
-        if kind == UNMAPPED_FONT_KIND and doc.xref_get_key(xref, "ToUnicode")[0] == "null"
+        if kind in UNMAPPED_FONT_KINDS and doc.xref_get_key(xref, "ToUnicode")[0] == "null"
     }
 
 
@@ -165,9 +166,19 @@ def _words(run: list[Glyph], blanks: set, horizontal: bool) -> list[list[Glyph]]
     return [word for word in words if word]
 
 
+def unmapped_text_boxes(page: pymupdf.Page) -> list[BBox]:
+    """Where the page draws text in fonts without a character map: OCR must read there, since
+    the vector text is glyph numbers that can look like plain punctuation (`! "#$ %!`)."""
+    families = _unmapped_families(page)
+    if not families:
+        return []
+    return [_union([g.bbox for g in run]) for _dir, runs in _lines(page, families) for run in runs]
+
+
 def read_unmapped(page: pymupdf.Page, ocr_words: list) -> tuple[list[DecodedWord], list[BBox]]:
-    """The words of unmapped fonts that decode fully, and the boxes of every run of such text
-    whose family could be learned: there the raw vector words are glyph numbers, not text."""
+    """The words of unmapped fonts that decode fully, and the boxes of every run of such text:
+    there the raw vector words are glyph numbers, not text. OCR reads every such run
+    (`unmapped_text_boxes`), so a family that could not be learned is left to OCR."""
     families = _unmapped_families(page)
     if not families or not ocr_words:
         return [], []
@@ -177,9 +188,9 @@ def read_unmapped(page: pymupdf.Page, ocr_words: list) -> tuple[list[DecodedWord
     decoded, replaced = [], []
     for direction, runs in lines:
         for run in runs:
+            replaced.append(_union([g.bbox for g in run]))
             if run[0].family not in learned:
                 continue
-            replaced.append(_union([g.bbox for g in run]))
             for word in _words(run, blanks, horizontal=abs(direction[1]) <= AXIS_TOL):
                 chars = [table.get((g.family, g.code)) for g in word]
                 if all(chars):
