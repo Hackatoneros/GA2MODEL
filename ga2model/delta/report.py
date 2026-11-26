@@ -22,6 +22,7 @@ from pathlib import Path
 import pymupdf
 
 from ga2model.delta.compare import _evidence, _fmt
+from ga2model.review import load_record, load_review
 from ga2model.schema import Change, Delta, Equipment
 
 REPORT_STEM = "report_{old}_{new}"
@@ -206,6 +207,36 @@ def _write_pdf(pdf_html: str, path: Path) -> int:
     return pages
 
 
+def _review_blocks(new: Equipment, rev_dir: Path) -> list[Block]:
+    """The engineer's review of the new revision: status, who decided, marks and notes."""
+    decisions = load_review(rev_dir)
+    if not decisions:
+        return []
+    people = sorted({d["by"] for d in decisions.values() if d.get("by")})
+    counts = Counter(d["action"] for d in decisions.values())
+    lines = [
+        f"status: {new.status}" + (f", reviewed by {', '.join(people)}" if people else ""),
+        f"{counts['approve']} value(s) approved, {counts['correct']} corrected, "
+        f"{counts['flag']} marked as wrong",
+    ]
+    for path, decision in decisions.items():
+        flagged = decision["action"] == "flag"
+        if not flagged and not decision.get("note"):
+            continue
+        who = f" ({decision['by']})" if decision.get("by") else ""
+        note = f": {decision['note']}" if decision.get("note") else ""
+        lines.append(f"`{path}` {'marked as wrong' if flagged else 'note'}{who}{note}")
+    for entry in load_record(rev_dir.parent):
+        if entry["rev"] != rev_dir.name:
+            continue
+        what = "signed off" if entry["kind"] == "signoff" else "progress saved"
+        comment = f": {entry['comment']}" if entry.get("comment") else ""
+        lines.append(
+            f"{what} by {entry['by']} on {entry['at'][:16].replace('T', ' ')} UTC{comment}"
+        )
+    return [("h2", f"Review of {new.revision}")] + [("li", line) for line in lines]
+
+
 def write_report(
     delta: Delta,
     old: Equipment,
@@ -215,6 +246,7 @@ def write_report(
 ) -> tuple[Path, Path]:
     """Write report_<from>_<to>.md and .pdf in the TAG folder; return their paths."""
     blocks = _blocks(delta, old, new, commit_ids)
+    blocks += _review_blocks(new, tag_dir / delta.to_revision)
     tag_dir.mkdir(parents=True, exist_ok=True)
     stem = tag_dir / REPORT_STEM.format(old=delta.from_revision, new=delta.to_revision)
     md_path = stem.with_suffix(".md")
