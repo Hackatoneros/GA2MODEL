@@ -898,8 +898,12 @@ function renderFindings() {
   const all = state.eq.findings.map((f, i) => ({ f, i, sides: conflictSides(f) }));
   const apart = (x) => x.sides && x.sides.a.docs.every((d) => !x.sides.b.docs.includes(d));
   const rank = (x) => (x.f.severity === "conflict" ? 0 : 1);
-  const between = all.filter(apart).sort((x, y) => rank(x) - rank(y));
-  const within = all.filter((x) => x.sides && !apart(x));
+  // A disagreement the engineer has settled (Use this, or a decision in Review) leaves the open groups.
+  const settled = (x) => x.sides && chosenSide(x.f.path, x.sides).byYou;
+  const between = all.filter((x) => apart(x) && !settled(x)).sort((x, y) => rank(x) - rank(y));
+  const within = all.filter((x) => x.sides && !apart(x) && !settled(x));
+  const resolved = all.filter(settled);
+  $("findingCount").textContent = all.length - resolved.length;
   const others = all.filter((x) => !x.sides);
   const conflictCard = ({ f, i, sides: { a, b, older } }) => `<div class="card finding sev-${f.severity}" data-i="${i}">
       <div class="finding-name"><b>${escapeHtml(findingName(f.path))}</b>${older ? ` <span class="chip" title="The ${escapeHtml(b.where)} is older than the ${escapeHtml(a.where)}">${escapeHtml(b.where)} is older: it may have changed since</span>` : ""}</div>
@@ -916,7 +920,8 @@ function renderFindings() {
   $("tab-findings").innerHTML = all.length
     ? group("GA drawing and data sheet disagree", "The same value says one thing in one document and another in the other. Press See both to compare them, and Use this on the one that is right.", between, conflictCard, true) +
       group("Two readings in the same document", "Two different numbers were read for the same value: usually one of them belongs to something else.", within, conflictCard, !between.length) +
-      group("How the 3D was drawn", "What was missing and how the 3D model filled it in.", others, otherCard, false)
+      group("How the 3D was drawn", "What was missing and how the 3D model filled it in.", others, otherCard, false) +
+      group("Settled by you", "You chose which value to use. Press Use this on the other one to change your mind.", resolved, conflictCard, false)
     : `<p class="muted">No conflicts or failed checks.</p>`;
   $("tab-findings").querySelectorAll(".card").forEach((card) =>
     card.addEventListener("click", (e) => {
@@ -1626,7 +1631,6 @@ async function applyEquipment(res) {
   renderProgress();
   renderKindNote();
   $("queueCount").textContent = state.queue.length;
-  $("findingCount").textContent = state.eq.findings.length;
   $("counts").textContent = `${state.eq.nozzles.length} nozzles`;
   $("download").href = `/api/${state.tag}/${state.rev}/model.ifc`;
   renderData();
