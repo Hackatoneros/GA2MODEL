@@ -69,7 +69,7 @@ have no shell, heads or support; they use package.* and connection coordinates:
   The 3D places a connection where the drawing puts it only when all three are set; with one or
   two it stays on a typical template, as if none were read. Complete them from the other views:
   a front view gives x and z, a plan or end view gives y; a flange drawn on the shaft centreline
-  in a view is 0 across it there.
+  in a view is 0 across it there; what no dimension gives, measure (basis measured).
 FRAME OF A PACKAGE: X along the shaft from the end of the base drawn on the left of the front
 view; Y across it, centred on the base, +Y the side the plan view draws on top; Z up from the
 bottom of the base (the package.* sizes and heights). Connection x, y, z are offsets from the
@@ -103,6 +103,10 @@ HOW YOU SEE THE DOCUMENTS
   text). The text layer is exact but can split or merge table cells: trust what you see in the
   image for the association between a label and its value.
 - read_text lists the text lines of a region without an image; search_text finds lines by regex.
+- zoom with ticks draws the page grid over the image, labelled, to give exact grid points;
+  measure scales a distance off a view from a printed dimension of the same view.
+- view_model draws the 3D the model builds (front view over plan view), with the proposals so
+  far: compare it with the drawing's own views.
 """
 
 CRITIC = f"""\
@@ -131,6 +135,9 @@ WHAT TO DO, in this order
    nozzles beyond them), the same nozzle measured from different datums, orientations against
    the plan view, values that contradict the drawing's own notes, and the main dimensions the
    3D model is built from.
+5. Before you finish: view_model, and hold it against the GA's front, plan and end views. Every
+   connection the drawing shows must stand where it shows it (orange ones are on a template:
+   read, measure or infer their position); bodies, sizes and the shaft line must match too.
 Do not re-read values you have no reason to doubt; do not stop before the queue is settled.
 Text values (service, material, code) exactly as printed: never translate, correct or add to
 them.
@@ -159,10 +166,19 @@ PROPOSE (tool `propose`, a few per call)
 - confidence: your probability that the field is right after the fix.
 Propose only what you have seen in the documents. A reviewer agent checks every proposal and sends
 back the ones it rejects, with its reason.
-A set must rest on text, a table cell or a dimension that names that very object, or on arithmetic
-from such values. A plan view gives orientations, never elevations: the order bubbles are stacked
-in says nothing about height. When the only argument is a pattern or a guess, do not change the
-value: leave it for the engineer.
+BASIS of every set (field basis):
+- read: text, a table cell or a dimension that names that very object, or arithmetic from such
+  values. Always prefer it.
+- measured: no dimension gives it but the drawing shows it: zoom with ticks on that view, then
+  measure from a printed dimension of the same view (the longer the better) to the object (its
+  flange face, its centreline). Say which dimension you scaled from.
+- inferred: nothing on the documents places it, but how such equipment is built does (a seal
+  plan connection at the seal chamber, a casing drain at the bottom of the casing). Say why.
+Measured and inferred values are estimates: their confidence is capped and they always go to the
+engineer's review. Give them whenever they bring the model closer to the drawing (a drawn
+connection left on the template is worse than a measured one); an estimate never replaces a
+value that was read. A plan view gives orientations, never elevations: the order bubbles are
+stacked in says nothing about height. A guess with no reason behind it is not an inference.
 
 {FIELDS}
 {COURSES}
@@ -191,9 +207,15 @@ in the task is computed from the model's current values: it is not evidence, and
 Check the value is in the model's unit and frame, not only that the number is printed:
 elevations are from the BASE
 (the task says where the tangent lines sit), so a printed tangent-line elevation copied as is,
-with a support under the vessel, is wrong. A set changes the baseline only on text, a table cell
-or a dimension that names that object (or arithmetic from them): reject a set argued from a
-pattern, a symmetry or the stacking of bubbles in a plan view. The evidence must be where the
+with a support under the vessel, is wrong. Check each set by its basis: read needs text, a table
+cell or a dimension naming that object (or arithmetic from them); measured needs a printed
+dimension of the same view to scale from and a plausible result (measure it yourself when in
+doubt); inferred needs a sound reason from how such equipment is built. Measured and inferred
+values are estimates the engineer reviews anyway (their confidence is capped): accept them when
+they are plausible and closer to the drawing than what the model has; reject them when the
+drawing contradicts them or the basis is mislabelled (a guess called read, a pattern called
+measured). Reject a set argued from the stacking of bubbles in a plan view. view_model shows the
+3D with the proposals. The evidence must be where the
 value is read: if the
 cited text shows something else, reject even a right value (the model would point the engineer
 to the wrong place).

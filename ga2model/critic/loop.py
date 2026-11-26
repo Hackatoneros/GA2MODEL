@@ -26,6 +26,7 @@ from ga2model.config import (
     REVIEWER_MODEL,
 )
 from ga2model.critic.agent import Result, Tool, run_agent
+from ga2model.critic.model_view import render_model
 from ga2model.critic.prompts import CRITIC, REVIEWER
 from ga2model.critic.sheets import GRID, Sheet
 from ga2model.critic.tools import GRID_BOX, document_tools
@@ -52,21 +53,24 @@ FOCUS = {
     "main": (
         "YOUR PART: everything but the nozzles: equipment type and tag, main dimensions and shell "
         "courses (sections of several diameters, cones), heads, support, design data, materials, "
-        "weights; for a machine package, the package fields but package.datum_x. Another critic "
-        "handles the nozzles at the same time: do not propose nozzle fields."
+        "weights; for a machine package, the package fields but package.datum_x and "
+        "package.shaft_offset. Another critic handles the nozzles at the same time: do not "
+        "propose nozzle fields."
     ),
     "nozzles": (
         "YOUR PART: the nozzles only: every row of every nozzle schedule as a nozzle of the model "
         "(add the missing ones, clear spurious ones), their schedule data (service, size, rating, "
         "facing, flange type, schedule, projection) and their positions (location, elevation, "
-        "orientation, offset, outlet; x, y, z for a machine package, with package.datum_x, the "
-        "point their x is measured from). Another critic handles everything else at the same "
-        "time: do not propose other fields."
+        "orientation, offset, outlet; x, y, z for a machine package, with package.datum_x and "
+        "package.shaft_offset, the points their x and y are measured from). Another critic "
+        "handles everything else at the same time: do not propose other fields."
     ),
 }
 
 # Connection X is measured from it: the critic that reads the one sets the other.
 DATUM_PATH = "package.datum_x"
+# The points connection x and y are measured from: the critic that reads them owns them.
+FRAME_PATHS = {DATUM_PATH, "package.shaft_offset"}
 CONNECTION_X = re.compile(r"^nozzles\.[^.]+\.x$")
 CONNECTION_Z = re.compile(r"^nozzles\.[^.]+\.z$")
 # A package connection's z beyond the package by more than this was given from another point.
@@ -74,7 +78,7 @@ Z_SLACK_MM = 100.0
 
 
 def _in_focus(focus: str, path: str) -> bool:
-    nozzle_part = path.startswith("nozzles.") or path == DATUM_PATH
+    nozzle_part = path.startswith("nozzles.") or path in FRAME_PATHS
     return nozzle_part == (focus == "nozzles")
 
 
@@ -140,6 +144,11 @@ def _datum_missing(eq: Equipment, proposals: list[Proposal], fixes: list[dict]) 
 
 
 ACTIONS = ("set", "clear", "confirm")
+# What a value rests on: read (printed text, a table cell, a dimension naming the object, or
+# arithmetic from them), measured (scaled off the drawing), inferred (how such equipment is
+# built). Estimates are capped under the review threshold: the engineer always checks them.
+BASES = ("read", "measured", "inferred")
+ESTIMATE_CAP = {"measured": 0.6, "inferred": 0.4}
 
 
 VERDICTS = ("accept", "reject")
@@ -155,6 +164,7 @@ MAX_FINDINGS_LISTED = 40
 
 
 RAW_CHARS = 45
+RAW_ESTIMATE_CHARS = 160  # an estimate's reason, shown as its source text
 
 
 WHOLE_NOZZLE = re.compile(r"^nozzles\.[^.]+$")
@@ -196,6 +206,7 @@ class Proposal:
     original_value: float | str | None = None
     original_unit: str | None = None
     datum: str | None = None
+    basis: str = "read"
     baseline: str = ""  # the value it replaces, as text
     verdict: str | None = None
     review_confidence: float = 0.0
@@ -268,7 +279,12 @@ def _initial_task(eq: Equipment, sheets: list[Sheet], focus: str) -> list[dict]:
         + "; ".join(d.describe() for d in sheets)
         + f"\n{frame_note(eq)}"
         + f"\n\nEngineer's queue: {', '.join(review_queue(eq)) or 'empty'}"
-        + (f"\n\nOn the 3D template (coordinates lacking): {'; '.join(gaps)}" if gaps else "")
+        + (
+            f"\n\nOn the 3D template (coordinates lacking: read, measure or infer them): "
+            f"{'; '.join(gaps)}"
+            if gaps
+            else ""
+        )
         + "\n\nFindings:\n"
         + ("\n".join(findings) or "none")
         + "\n\nThe model (path = value unit | confidence | source document, page, raw text):\n"
@@ -355,6 +371,17 @@ def _propose_tool(
                 continue
             if action == "set" and current is not None and _same(current.value, item["value"]):
                 action = "confirm"  # the model already has it: a confirmation, not a change
+            basis = item.get("basis") or "read"
+            if basis not in BASES:
+                problems.append(f"{path}: basis must be one of {BASES}")
+                continue
+            firm = current is not None and current.known and current.confidence >= REVIEW_THRESHOLD
+            if action == "set" and basis != "read" and firm:
+                problems.append(
+                    f"{path}: a {basis} estimate does not replace a value read at "
+                    f"{current.confidence:.2f}: read the drawing, or leave it"
+                )
+                continue
             proposal = Proposal(
                 id=f"{prefix}{len(proposals) + 1}",
                 round=round_,
@@ -372,6 +399,7 @@ def _propose_tool(
                 original_value=item.get("original_value"),
                 original_unit=item.get("original_unit"),
                 datum=item.get("datum"),
+                basis=basis,
                 baseline="whole nozzle" if whole else _show(current),
             )
             proposals.append(proposal)
@@ -411,6 +439,13 @@ def _propose_tool(
                 "description": "where original_value is measured from; for a machine package "
                 "connection z, base = height over the bottom of the base (converted for you)",
             },
+            "basis": {
+                "type": "string",
+                "enum": list(BASES),
+                "description": "read: printed text, a table cell or a dimension naming it (or "
+                "arithmetic from them); measured: scaled off the drawing with measure; inferred: "
+                "how such equipment is built. Estimates go to the engineer's review.",
+            },
             "reason": {"type": "string"},
             "confidence": {"type": "number", "minimum": 0, "maximum": 1},
         },
@@ -425,6 +460,36 @@ def _propose_tool(
             "required": ["fixes"],
         },
         propose,
+    )
+
+
+MODEL_VIEW_NOTE = (
+    "The 3D built from the model with the proposals so far (rejected ones left out). Hold it "
+    "against the drawing's views: a connection, body or size that differs, or a connection the "
+    "drawing shows that is still orange (on the template), needs a fix."
+)
+
+
+def _model_tool(eq: Equipment, proposals: list[Proposal], lock: threading.Lock) -> Tool:
+    """view_model: the 3D as it would be with this pair's proposals, to compare with the GA."""
+
+    def view(_: dict) -> Result:
+        with lock:
+            draft = eq.model_copy(deep=True)
+            for p in proposals:
+                if p.verdict != "reject":
+                    apply(draft, p)
+        image = render_model(refresh_derived(draft))
+        gaps = position_gaps(draft, set())
+        orange = f"\nOn the template, lacking: {'; '.join(gaps)}" if gaps else ""
+        return Result(MODEL_VIEW_NOTE + orange, [image])
+
+    return Tool(
+        "view_model",
+        "Front and plan views of the 3D built from the model and the proposals so far, to "
+        "compare with the drawing's views.",
+        {"type": "object", "properties": {}},
+        view,
     )
 
 
@@ -502,7 +567,7 @@ def _proposal_line(p: Proposal, sheets: dict[str, Sheet]) -> str:
         box = sheet.to_grid(p.page or 1, sheet.view_of(p.page or 1, p.bbox))
         evidence = f"{p.document} p{p.page} {box} {p.raw_text!r}"
     return (
-        f"{p.id} {p.path}: {target} | baseline {p.baseline} | evidence: {evidence} | "
+        f"{p.id} {p.path}: {target} ({p.basis}) | baseline {p.baseline} | evidence: {evidence} | "
         f"critic ({p.confidence:.2f}): {p.reason}{_evidence_hint(p)}"
     )
 
@@ -535,12 +600,15 @@ def _evidence_source(p: Proposal) -> list[Source]:
     if not p.document:
         return []
     original = p.original_value if isinstance(p.original_value, int | float | str) else None
+    raw = p.raw_text
+    if p.basis != "read":  # the engineer sees at once that it is an estimate, and from what
+        raw = f"{p.basis} ({raw})" if raw else f"{p.basis}: {p.reason}"[:RAW_ESTIMATE_CHARS]
     return [
         Source(
             document=p.document,
             page=p.page,
             bbox=p.bbox,
-            raw_text=p.raw_text,
+            raw_text=raw,
             method="model",
             component="nozzle" if p.path.startswith("nozzles.") else None,
             original_value=original,
@@ -599,10 +667,13 @@ def _unit(p: Proposal, old: Value | None) -> str | None:
 def apply(eq: Equipment, p: Proposal) -> None:
     """An accepted fix: the new value (or the confirmed one) with both agents' reasons."""
     confidence = round((p.confidence + p.review_confidence) / 2, 3)
+    confidence = min(confidence, ESTIMATE_CAP.get(p.basis, confidence))
     checks = [
         f"critic (round {p.round}): was {p.baseline}: {p.reason}",
         f"reviewer: accepted ({p.review_confidence:.2f}) {p.review_reason}",
     ]
+    if p.basis != "read":
+        checks.append(f"{p.basis}, not printed: an estimate for the engineer to check")
     old = None if WHOLE_NOZZLE.match(p.path) else get_value(eq, p.path)
     if p.action == "confirm" and old is not None:
         old.confidence = max(old.confidence, confidence)
@@ -724,7 +795,11 @@ def _focus_loop(
             CRITIC_MODEL,
             CRITIC,
             task,
-            [*document_tools(sheets), _propose_tool(eq, sheets, proposals, round_, focus, lock)],
+            [
+                *document_tools(sheets),
+                _model_tool(eq, proposals, lock),
+                _propose_tool(eq, sheets, proposals, round_, focus, lock),
+            ],
             CRITIC_TURNS[focus],
             history=critic.messages if critic else None,
         )
@@ -742,7 +817,7 @@ def _focus_loop(
             REVIEWER_MODEL,
             REVIEWER,
             review_task,
-            [*document_tools(sheets), _review_tool(pending)],
+            [*document_tools(sheets), _model_tool(eq, proposals, lock), _review_tool(pending)],
             CRITIC_TURNS["reviewer"],
             history=reviewer.messages if reviewer else None,
         )
