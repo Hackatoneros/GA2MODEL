@@ -43,6 +43,8 @@ BASE_PLATE = 200.0  # square side
 BASE_PLATE_THICKNESS = 20.0
 SKIRT_THICKNESS_RATIO = 1.0  # skirt plate = shell thickness
 COURSE_FIT = 0.01  # courses are drawn only when they add up to their part within this share
+STRAIGHT_FLANGES = 0.02  # shell courses may stop this share short of TL-TL (head straight flanges)
+SKIRT_SHORT = 0.1  # skirt courses may stop this share short of the support height
 SADDLE_WIDTH = 250.0  # along the vessel axis
 SADDLE_SPAN_RATIO = 0.7  # across the vessel, of the shell outer diameter
 SADDLE_ARC_SEGMENTS = 16
@@ -206,14 +208,30 @@ def _head_end(frame: Frame, top: bool) -> tuple[float, Vec3]:
     return frame.start_tl, _scaled(frame.axis, -1.0)
 
 
-def _fitting_courses(courses: list[Course], total: float) -> list[tuple[float, float]]:
-    """(length, thickness) of each course, bottom first, when every one is known and they
-    add up to `total`; else none, and the part is drawn as one ring."""
+def _fitting_courses(
+    courses: list[Course], total: float, short: float = COURSE_FIT
+) -> list[tuple[float, float]]:
+    """(length, thickness) of each course, bottom first, when every one is known and they add
+    up to `total`, or stop short of it by at most `short` of it; else none, and the part is
+    drawn as one ring."""
     rings = [(c.length.number, c.thickness.number) for c in courses]
     if not rings or any(length is None or thk is None for length, thk in rings):
         return []
-    if abs(sum(length for length, _ in rings) - total) > COURSE_FIT * total:
+    summed = sum(length for length, _ in rings)
+    if summed > total + COURSE_FIT * total or summed < total - short * total:
         return []
+    return rings
+
+
+def _shell_rings(frame: Frame, eq: Equipment) -> list[tuple[float, float]]:
+    """Shell courses from TL to TL. Rolled courses stop short of the tangent lines by the
+    heads' straight flanges: the first and the last course take half the difference each."""
+    rings = _fitting_courses(eq.shell.courses, frame.tangent_length, STRAIGHT_FLANGES)
+    if not rings:
+        return []
+    rest = (frame.tangent_length - sum(length for length, _ in rings)) / 2
+    rings[0] = (rings[0][0] + rest, rings[0][1])
+    rings[-1] = (rings[-1][0] + rest, rings[-1][1])
     return rings
 
 
@@ -229,7 +247,7 @@ def _shell(frame: Frame, eq: Equipment) -> Part:
     """One ring per course, all with the shell inside diameter: a thicker course grows
     outwards. Without courses, one ring of the shell thickness."""
     paths = ["shell.inner_diameter", "shell.thickness", "shell.tangent_length", "support.height"]
-    rings = _fitting_courses(eq.shell.courses, frame.tangent_length)
+    rings = _shell_rings(frame, eq)
     if not rings:
         rings = [(frame.tangent_length, frame.thickness)]
     else:
@@ -392,16 +410,16 @@ def _support(frame: Frame, eq: Equipment) -> Part:
         legs = _legs(frame, DEFAULT_LEG_ANGLE_DEG if first is None else first)
         return Part("Support legs", "support", legs, [*paths, "support.orientation"], [note])
     notes = [] if kind == "skirt" else [f"support '{kind}' modelled as a skirt"]
-    rings = _fitting_courses(eq.support.courses, frame.support_height)
+    # A skirt meets its head below the tangent line: its courses may stop short of it.
+    rings = _fitting_courses(eq.support.courses, frame.support_height, SKIRT_SHORT)
     if rings:
         paths += _course_paths("support", len(rings))
     else:
         rings = [(frame.support_height, frame.thickness * SKIRT_THICKNESS_RATIO)]
     solids, height = [], 0.0
-    shell_rings = _fitting_courses(eq.shell.courses, frame.tangent_length)
-    outer = frame.inner_radius + shell_rings[0][1] if shell_rings else frame.outer_radius
-    for length, thickness in rings:  # flush with the bottom shell course, from the base up
-        solids.append(Cylinder((0, 0, height), UP, length, outer, outer - thickness))
+    inner = frame.inner_radius
+    for length, thickness in rings:  # the shell's inside diameter, from the base up
+        solids.append(Cylinder((0, 0, height), UP, length, inner + thickness, inner))
         height += length
     return Part("Support skirt", "support", solids, paths, notes)
 
