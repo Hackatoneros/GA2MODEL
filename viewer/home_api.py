@@ -108,16 +108,23 @@ def _run_waiting() -> None:
         command = [sys.executable, "-m", "ga2model.pipeline", "--tag", tag]
         command += ["--data", str(DATA_DIR), "--out", str(OUTPUTS_DIR)]
         run.started = True
-        with run.log.open("w", encoding="utf-8") as out:
-            run.exit_code = subprocess.run(  # noqa: S603 (the TAG is checked against TAG_NAME)
-                command,
-                cwd=REPO_ROOT,
-                stdout=out,
-                stderr=subprocess.STDOUT,
-                # UTF-8 mode: on Windows the pipeline reads its own text files as cp1252 otherwise.
-                env={**os.environ, "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1"},
-                check=False,
-            ).returncode
+        try:
+            with run.log.open("w", encoding="utf-8") as out:
+                run.exit_code = subprocess.run(  # noqa: S603 (the TAG is checked against TAG_NAME)
+                    command,
+                    cwd=REPO_ROOT,
+                    stdout=out,
+                    stderr=subprocess.STDOUT,
+                    # UTF-8 mode: on Windows the pipeline reads its own text files as
+                    # cp1252 otherwise.
+                    env={**os.environ, "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1"},
+                    check=False,
+                ).returncode
+        except OSError as error:
+            # The run could not even start (log file locked, interpreter gone): it failed, and the
+            # next equipment in the queue still gets its turn.
+            run.exit_code = 1
+            run.log.write_text(f"The pipeline could not be started: {error}\n", encoding="utf-8")
 
 
 @router.post("/api/home/run/{tag}")

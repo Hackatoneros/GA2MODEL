@@ -102,7 +102,7 @@ async function api(path, options) {
   const response = await fetch(path, options);
   if (!response.ok) {
     const detail = await response.json().then((body) => body.detail, () => null);
-    throw new Error(detail || `${response.status} ${response.statusText}`);
+    throw Object.assign(new Error(detail || `${response.status} ${response.statusText}`), { status: response.status });
   }
   return response.json();
 }
@@ -122,7 +122,12 @@ function markOpened(tag) {
 }
 
 async function refresh() {
-  const [tags, status] = await Promise.all([api("/api/tags"), api("/api/home/status")]);
+  // One failed answer must not stop the grid: while something is being read, it asks again.
+  const [tags, status] = await Promise.all([api("/api/tags"), api("/api/home/status")]).catch((error) => {
+    clearTimeout(state.timer);
+    if (state.cards.some(active)) state.timer = setTimeout(() => refresh().catch(console.error), REFRESH_MS);
+    throw error;
+  });
   const known = new Set(tags.map((x) => x.tag));
   const reading = Object.keys(status).filter((tag) => !known.has(tag) && status[tag].run && status[tag].run.state !== "done");
   state.cards = [...reading.map((tag) => ({ tag, revisions: [] })), ...tags].map((card) => ({ ...card, ...status[card.tag] }));
@@ -309,7 +314,6 @@ function openSheet(tag) {
   state.sheetTag = tag;
   state.files = [];
   state.unopened = [];
-  $("sheetTitle").textContent = tag ? `${t("Add a revision to")} ${tag}` : t("New equipment");
   renderSheet();
   $("sheet").showModal();
 }
@@ -352,6 +356,7 @@ function renderSheetFoot(error) {
 // What was found, as the user thinks of it: one block per equipment with its documents and
 // revisions, then the files we could not place, then a line for everything left out.
 function renderSheet() {
+  $("sheetTitle").textContent = state.sheetTag ? `${t("Add a revision to")} ${state.sheetTag}` : t("New equipment");
   const rows = state.files.map((entry, index) => ({ entry, index })).filter(({ entry }) => readable(entry));
   const named = rows.filter(({ entry }) => entry.named);
   const blocks = [...new Set(named.map(({ entry }) => entry.tag))].sort().map((tag) => {
@@ -383,7 +388,10 @@ async function send() {
       await api(`/api/home/upload/${encodeURIComponent(entry.tag)}/${encodeURIComponent(savedName(entry))}`, { method: "PUT", body: entry.file });
     }
     for (const tag of tags) {
-      await api(`/api/home/run/${encodeURIComponent(tag)}`, { method: "POST" });
+      // 409: this equipment is already being read, with the documents just saved in its folder.
+      await api(`/api/home/run/${encodeURIComponent(tag)}`, { method: "POST" }).catch((error) => {
+        if (error.status !== 409) throw error;
+      });
       state.watching.set(tag, addingRevision ? "delta" : hasOutputs(tag) ? "end" : "first");
     }
     $("sheet").close();
