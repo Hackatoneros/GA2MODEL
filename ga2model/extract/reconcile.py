@@ -48,6 +48,7 @@ HEAD_DEPTH_RATIO = {
     "torispherical": 0.194,
     "flat": 0.0,
     "conical": 0.5,
+    "dome": 0.134,  # crown radius = diameter, the middle of API 650's 0.8 D to 1.2 D
 }
 DEFAULT_HEAD_KIND = "ellipsoidal_2_1"
 DEFAULT_EQUIPMENT_TYPE = "vertical_vessel"
@@ -79,6 +80,7 @@ DEFAULT_CONFIDENCE = 0.2
 THICKNESS_PATHS = ("shell.thickness", "heads.top.thickness", "heads.bottom.thickness")
 MAX_THICKNESS_SHARE = 0.1
 MAX_THICKNESS_MM = 300.0
+CROWN_SHARE = (0.7, 2.5)  # a dome roof's sphere radius, in tank diameters (API 650: 0.8 - 1.2)
 COURSES_SHORT_OF_TL = 0.02  # shell courses stop short of the TLs by the heads' straight flanges
 SKIRT_SHORT_OF_HEIGHT = 0.1  # a skirt meets its head below the tangent line
 # Guessed orientations are turned apart so no two nozzles are drawn inside each other.
@@ -198,6 +200,12 @@ def _context_rank(path: str, cluster: list[Candidate]) -> int:
     if path == "equipment_type":
         return 2 if "saddles" in owners else 0
     if path.startswith("nozzles."):
+        # A radius written in the schedule beats one scaled off a plan view, whose circle may
+        # be the foundation's rather than the shell's.
+        if path.endswith(".offset") and any(
+            c.source.region_kind == "nozzle_schedule" for c in cluster
+        ):
+            return 3
         return 2 if "nozzle" in owners else 1
     return 0
 
@@ -426,7 +434,7 @@ def _plan_offsets_to_mm(eq: Equipment) -> None:
         value.sources[0] = source = source.model_copy()
         source.original_value, source.original_unit = value.number, "vessel radius"
         source.reference = "axis"
-        value.value, value.unit = round(value.number * outer), "mm"
+        value.value, value.unit = float(round(value.number * outer)), "mm"
         value.checks.append(f"plan share x shell outer radius {outer:g} mm")
 
 
@@ -440,6 +448,11 @@ def _keep_cover_flange(eq: Equipment) -> None:
     outside = (diameter or 0.0) + 2 * (thickness or 0.0)
     if head.kind.value != "flat" or head.flange_diameter.number <= outside:
         head.flange_diameter = Value()
+
+
+def _roof_sphere(radius: float, diameter: float) -> bool:
+    """A dome roof's sphere is about as wide as the tank: a smaller radius is a detail's."""
+    return CROWN_SHARE[0] * diameter <= radius <= CROWN_SHARE[1] * diameter
 
 
 def _course_thickness(eq: Equipment) -> Value | None:
@@ -472,8 +485,20 @@ def _derive(eq: Equipment) -> None:
                 _fill(eq, f"shell.courses.{number}.material", derived)
     diameter = eq.shell.inner_diameter
     for position in ("top", "bottom"):
+        head = find_head(eq, position)
+        crown = head.crown_radius if head else Value()
+        if crown.number and diameter.number and not _roof_sphere(crown.number, diameter.number):
+            head.crown_radius = crown = Value()  # a detail's radius, not the roof's
+        if crown.number:
+            note = "a roof sphere radius is written: dome roof"
+            _fill(eq, f"heads.{position}.kind", _derived("dome", None, [crown], note))
         _fill(eq, f"heads.{position}.kind", _default(DEFAULT_HEAD_KIND, None, "not found"))
         head = find_head(eq, position)
+        if head.kind.value == "dome" and crown.number and diameter.number:
+            rise = crown.number - math.sqrt(crown.number**2 - (diameter.number / 2) ** 2)
+            note = "dome roof: rise of a sphere of the crown radius over the shell"
+            rise_value = _derived(round(rise, 1), "mm", [crown, diameter], note)
+            _fill(eq, f"heads.{position}.depth", rise_value)
         ratio = HEAD_DEPTH_RATIO.get(str(head.kind.value), HEAD_DEPTH_RATIO[DEFAULT_HEAD_KIND])
         if diameter.number is not None:
             note = f"{head.kind.value}: depth = {ratio} x ID"
@@ -1032,9 +1057,9 @@ def _one_course_set(by_path: dict[str, list[Candidate]]) -> None:
 def _plausible(eq: Equipment, path: str, cand: Candidate) -> bool:
     """Readings no vessel can have: a shell plate thicker than a tenth of its diameter is a
     length or a course size read as a thickness (`3000 x 26 THK` read as 3000)."""
+    diameter = eq.shell.inner_diameter.number
     if path not in THICKNESS_PATHS or not isinstance(cand.value, int | float):
         return True
-    diameter = eq.shell.inner_diameter.number
     limit = MAX_THICKNESS_SHARE * diameter if diameter else MAX_THICKNESS_MM
     return 0 < cand.value <= min(limit, MAX_THICKNESS_MM)
 

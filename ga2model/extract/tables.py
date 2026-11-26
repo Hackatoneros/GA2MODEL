@@ -83,6 +83,7 @@ CELL_PARSERS = {
     "elevation_local": (parse_length, "mm", "elevation"),
     "orientation": (parse_angle, "deg", "orientation"),
     "projection": (parse_length, "mm", "projection"),
+    "radius": (parse_length, "mm", "offset"),
 }
 
 

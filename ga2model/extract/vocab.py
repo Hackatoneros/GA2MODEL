@@ -69,6 +69,7 @@ HEAD_KINDS: dict[str, tuple[str, ...]] = {
     "torispherical": ("TORISPHERICAL", "TORIESFERICO", "KLOPPER", "KORBBOGEN", "F&D"),
     "flat": ("FLAT", "PLANO"),
     "conical": ("CONICAL", "CONICO"),
+    "dome": ("DOME ROOF", "DOMO ROOF", "DOMED ROOF", "TECHO DOMO", "TECHO CUPULA"),
 }
 
 SUPPORT_KINDS: dict[str, tuple[str, ...]] = {
@@ -109,6 +110,7 @@ NOZZLE_COLUMNS: dict[str, tuple[str, ...]] = {
     ),  # horizontal: X from TL
     "elevation_local": ("LOCAL",),
     "orientation": ("ORIENTATION", "ORIENT", "ORIENTACION", "ANGLE", "ANGULO", "ANG"),
+    "radius": ("RADIUS", "RADIO"),  # roof nozzles of a tank: distance from the axis
     "projection": (
         "PROJECTION",
         "PROYECTION",

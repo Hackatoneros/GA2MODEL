@@ -89,6 +89,11 @@ def _keyword_reading(
         return None
     if path == "support.kind" and text in {"PER SADDLE", "POR SILLETA"}:
         return None
+    # A tank's `flat-bottom` says nothing of its roof, and a roof nothing of its bottom.
+    if path == "heads.top.kind" and re.search(r"BOTTOM|\bBASE\b|FONDO PLANO", text):
+        return None
+    if path == "heads.bottom.kind" and re.search(r"\bROOF|\bTECHO", text):
+        return None
     if (
         path.startswith("heads.")
         and source.component in {"top_head", "bottom_head"}
@@ -114,6 +119,9 @@ def _without_options(path: str, readings: list[Candidate], template: bool) -> li
     the supports are options too, since each support belongs to one orientation."""
     if path == "support.kind" and (template or len({c.value for c in readings}) > 1):
         return []
+    roofs = [c for c in readings if "ROOF" in normalize(c.source.raw_text)]
+    if path.startswith("heads.") and len({c.value for c in roofs}) > 1:  # `Cone roof  Dome roof`
+        return [c for c in readings if c not in roofs]
     if path == "equipment_type" and template:
         return [c for c in readings if c.value not in ORIENTATION]
     return readings
