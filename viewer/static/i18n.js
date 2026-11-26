@@ -270,6 +270,8 @@ const EXACT = {
   "unchanged (faded)": "sin cambios (atenuado)",
   // legends
   "to check: values still to review": "por revisar: valores pendientes",
+  "Pump / compressor package: base, driver and casing sizes are typical proportions on the shaft line read from the drawing; connections stand at their drawing positions where the drawing gives them. Check the amber parts in Review.":
+    "Paquete de bomba / compresor: los tamaños de la base, el accionamiento y la carcasa son proporciones típicas sobre la línea de eje leída del plano; las conexiones están en su posición del plano cuando el plano la da. Revisa las piezas en ámbar en Revisión.",
   "marked as wrong by the engineer": "marcado como erróneo por el ingeniero",
   "still to review, inside another part": "por revisar, dentro de otra pieza",
   selected: "seleccionada",
@@ -462,7 +464,7 @@ const PATTERNS = [
   [/^Confidence (\d+)%: how strong the reading it used is\.$/, (n) => `Confianza ${n}%: lo sólida que es la lectura que usó.`],
   [/^The program did not find this value in the documents\.(?: The model uses (.+) so that the 3D can be drawn\.)?$/,
     (v) => `El programa no encontró este valor en los documentos.${v ? ` El modelo usa ${reason(v)} para poder dibujar el 3D.` : ""}`],
-  [/^This kind of equipment \((.+)\) is not modelled in detail yet: the box only shows its overall size\.$/, (k) => `Este tipo de equipo (${t(k)}) todavía no se modela en detalle: la caja solo muestra su tamaño total.`],
+
   [/^Equipment “(.+)” was not found: showing (.+)\.$/, (a, b) => `No se encontró el equipo «${a}»: se muestra ${b}.`],
   [/^(.+) has no (\S+): showing (\S+)\.$/, (a, b, c) => `${a} no tiene ${b}: se muestra ${c}.`],
   [/^(\d+) approved, (\d+) corrected, (\d+) flagged$/, (a, c, f) => `${a} aprobados, ${c} corregidos, ${f} marcados`],

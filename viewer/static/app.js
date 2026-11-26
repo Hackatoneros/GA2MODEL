@@ -4,10 +4,24 @@ import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { OutlinePass } from "three/addons/postprocessing/OutlinePass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { toCreasedNormals } from "three/addons/utils/BufferGeometryUtils.js";
 import { openChangeView } from "./changes.js";
 
 const REVIEW_THRESHOLD = 0.8;
-const ROLE_COLOURS = { SHELL: 0x9fb3c8, HEAD: 0x8aa4bf, SUPPORT: 0x7d8792, NOZZLE: 0x3d8bd9 };
+const ROLE_COLOURS = {
+  SHELL: 0x9fb3c8,
+  HEAD: 0x8aa4bf,
+  SUPPORT: 0x7d8792,
+  NOZZLE: 0x3d8bd9,
+  // Pump and compressor trains: the driven machine, its driver and what joins them.
+  MACHINE: 0x9fb3c8,
+  DRIVER: 0x6f8fae,
+  GEARBOX: 0x8795a3,
+  COUPLING: 0xb08a4f,
+};
+// Faces meeting at more than this keep a sharp edge (a box, the end cap of a cylinder); below it
+// they are shaded as one curved surface (the facets of a shell or a head).
+const CREASE_ANGLE = Math.PI / 6;
 const GROUPS = ["shell", "support", "package", "design", "weights"];
 // Delta tab: colour of each kind of change, how faded the unchanged parts are, and the
 // see-through "ghost" of a part as it is in the other revision (removed, added or moved).
@@ -1408,8 +1422,9 @@ function makeMesh(m, material) {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute("position", new THREE.Float32BufferAttribute(m.verts, 3));
   geometry.setIndex(m.faces);
-  geometry.computeVertexNormals();
-  const mesh = new THREE.Mesh(geometry, material);
+  // Averaging the normals at every shared corner makes a box look like a pillow and melts a
+  // cylinder's cap into its side: only smooth across faces that are nearly in line.
+  const mesh = new THREE.Mesh(toCreasedNormals(geometry, CREASE_ANGLE), material);
   mesh.userData = { ...m, bbox: bboxOf(m.verts) };
   return mesh;
 }
@@ -1994,7 +2009,9 @@ function renderProgress() {
 function renderKindNote() {
   const boxed = Object.values(state.eq.package ?? {}).some((v) => v && v.value !== null && v.value !== undefined);
   $("kindNote").classList.toggle("hidden", !boxed);
-  $("kindNote").textContent = boxed ? `This kind of equipment (${state.eq.equipment_type?.value ?? "package"}) is not modelled in detail yet: the box only shows its overall size.` : "";
+  $("kindNote").textContent = boxed
+    ? "Pump / compressor package: base, driver and casing sizes are typical proportions on the shaft line read from the drawing; connections stand at their drawing positions where the drawing gives them. Check the amber parts in Review."
+    : "";
 }
 
 async function loadRevision() {
