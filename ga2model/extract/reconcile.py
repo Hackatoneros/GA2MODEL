@@ -554,6 +554,22 @@ def _standout_from_tangent(eq: Equipment, nozzle: Nozzle, axial: bool) -> bool:
     return axial and projection is not None and projection < radius_out
 
 
+def _face_past_head(nozzle: Nozzle, tls: tuple[float, float]) -> Value | None:
+    """A horizontal vessel's head nozzle drawn past a tangent line, with its standout from that
+    line: its face stands the standout beyond it, along the axis."""
+    projection = _read_projection(nozzle)
+    where = nozzle.location.value
+    if projection is None or where not in ("top_head", "bottom_head") or not _was_read(
+        nozzle.location
+    ):
+        return None
+    top = where == "top_head"
+    face = tls[1] + projection if top else tls[0] - projection
+    side, sign = ("right", "+") if top else ("left", "-")
+    note = f"{side} head nozzle: its tangent line {sign} standout"
+    return _derived(round(face, 1), "mm", [nozzle.projection, nozzle.location], note)
+
+
 def _through_skirt(eq: Equipment, nozzle: Nozzle, bottom_tl: float, radius_out: float) -> bool:
     """A bottom head nozzle below its head, on a skirt, whose read standout reaches past the
     shell: the pipe cannot go on down inside the skirt, so it turns out level through it."""
@@ -668,6 +684,8 @@ def _derive_nozzles(eq: Equipment) -> None:
                     "top head nozzle: top T.L. + standout",
                 ),
             )
+        if nozzle.elevation.number is None and tls and eq.horizontal:
+            _fill(eq, f"{base}.elevation", _face_past_head(nozzle, tls) or Value())
         elevation = nozzle.elevation.number
         if not nozzle.location.known:
             if tls and elevation is not None:

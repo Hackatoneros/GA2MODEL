@@ -59,6 +59,11 @@ SIGNED_LEVEL = re.compile(r"[+-]\s*\d[\d.,]*")
 REFERENCE_LINE = re.compile(r"(?:TO|A LA|FROM)\s*(?:THE\s*)?T\.?\s?L")
 NEXT_LINE = 1.6  # text heights from a line to the one under it
 BARE_LEVEL = re.compile(r"EL\.?\s*(\d{3,6}(?:[.,]\d+)?)")
+# `TANGENT LINE` written up each tangent line of a vessel drawn lying (one word per token).
+TANGENT_LINE_WORDS = ("TANGENT", "TANGENT LINE")
+MIN_TL_SPAN_PT = 100.0
+BEYOND_TL_SHARE = 0.3  # a head nozzle's bubble stands within this share of TL-TL past its line
+BEYOND_TL_MIN = 2.0  # and at least this many text heights past it
 LEVEL_JOIN = 2.5  # text heights: `EL.` and its number this close are one callout
 # Words that name the top or bottom tangent line itself: a level written with them is its own.
 END_TANGENT_WORDS = ("T.T.L.", "B.T.L.", "L.T.S.", "L.T.I.", "TTL", "BTL")
@@ -136,6 +141,7 @@ def _chain_candidates(page: Page, marks: list[tuple[str, Token]]) -> list[Candid
     (on the fitted line first, then the closest), so clips and supports drawn near the chain
     do not collect every number around them."""
     best: dict[str, tuple[tuple, Candidate]] = {}
+    stack_of = {id(m): stack for stack in _stacks_of(marks) for _, m in stack}
     for chain in _chains(page):
         slope, intercept = _fit(chain)
         for value, number in chain:
@@ -152,10 +158,14 @@ def _chain_candidates(page: Page, marks: list[tuple[str, Token]]) -> list[Candid
             on_line = abs(predicted - value) <= max(FIT_TOL_ABS_MM, FIT_TOL_REL * abs(value))
             bonus = ON_LINE_BONUS if on_line else OFF_LINE_PENALTY
             source = _source(page, number, f"{number.text} (ordinate from the drawing reference)")
-            cand = Candidate(f"nozzles.{mark}.elevation", value, "mm", source, "dimension", bonus)
             rank = (not on_line, abs(m.cx - number.cx), dy)
-            if mark not in best or rank < best[mark][0]:
-                best[mark] = (rank, cand)
+            # Bubbles stacked over one ordinate (`K1` over `N4`) are nozzles at that position.
+            for named, _ in stack_of.get(id(m), [(mark, m)]):
+                cand = Candidate(
+                    f"nozzles.{named}.elevation", value, "mm", source, "dimension", bonus
+                )
+                if named not in best or rank < best[named][0]:
+                    best[named] = (rank, cand)
     return [cand for _, cand in best.values()]
 
 
@@ -536,12 +546,40 @@ def _callout_candidates(page: Page, marks: list[tuple[str, Token]]) -> list[Cand
     return found
 
 
+def _beyond_tangent_lines(page: Page, marks: list[tuple[str, Token]]) -> list[Candidate]:
+    """Head nozzles of a vessel drawn lying, with its tangent lines marked `TANGENT LINE`: a
+    bubble past the left line names a nozzle on the left head (`heads.bottom`, where the
+    elevation axis starts), one past the right line a nozzle on the right head. Only bubbles
+    of the vessel's own view count: within a share of its length past each line."""
+    lines = sorted(
+        t.cx for t in page.tokens if t.vertical and normalize(t.text) in TANGENT_LINE_WORDS
+    )
+    if len(lines) < 2 or lines[-1] - lines[0] < MIN_TL_SPAN_PT:
+        return []
+    left, right = lines[0], lines[-1]
+    reach = BEYOND_TL_SHARE * (right - left)
+    found = []
+    for mark, token in marks:
+        if left - reach <= token.cx < left - BEYOND_TL_MIN * token.text_height:
+            where = "bottom_head"
+        elif right + BEYOND_TL_MIN * token.text_height < token.cx <= right + reach:
+            where = "top_head"
+        else:
+            continue
+        side = "left" if where == "bottom_head" else "right"
+        source = _source(page, token, f"{mark}: drawn past the {side} tangent line")
+        source.reference = None
+        found.append(Candidate(f"nozzles.{mark}.location", where, None, source, "label"))
+    return found
+
+
 def nozzle_positions(page: Page, allowed_marks: set[str] | None = None) -> list[Candidate]:
     marks = nozzle_marks(page, allowed_marks)
     if not marks:
         return []
     return (
-        _chain_candidates(page, marks)
+        _beyond_tangent_lines(page, marks)
+        + _chain_candidates(page, marks)
         + _callout_candidates(page, marks)
         + _orientation_candidates(page, marks)
     )
