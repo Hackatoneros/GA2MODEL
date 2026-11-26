@@ -31,6 +31,8 @@ BASE_SCORE = {
     "excel": 0.9,
     "dimension": 0.8,
     "plan_angle": 0.8,
+    # A head nozzle's offset measured in the plan view to its scale: right to a few mm.
+    "plan_offset": 0.75,
     "filename": 0.95,
     # The equipment class decided up front from the document name and the drawing's words.
     "classifier": 0.9,

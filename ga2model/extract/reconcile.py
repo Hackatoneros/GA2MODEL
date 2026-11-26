@@ -365,10 +365,31 @@ def _projections_to_axis(eq: Equipment) -> None:
         source = value.sources[0] if value.sources else None
         if value.number is None or source is None or source.reference != "shell_face":
             continue
+        # A copy: the reading's source is shared with its candidate, which may be reconciled again.
+        value.sources[0] = source = source.model_copy()
         source.original_value, source.original_unit = value.number, value.unit
         source.reference = "axis"
         value.value = round(value.number + outer, 1)
         value.checks.append(f"from the shell face: + outer radius {outer:g} mm")
+
+
+def _plan_offsets_to_mm(eq: Equipment) -> None:
+    """Head nozzle offsets measured in a plan view are shares of the vessel radius there: the
+    plan circle is the shell, so the shell outer radius sets their scale."""
+    diameter, thickness = eq.shell.inner_diameter.number, eq.shell.thickness.number
+    if diameter is None or thickness is None:
+        return
+    outer = diameter / 2 + thickness
+    for nozzle in eq.nozzles:
+        value = nozzle.offset
+        source = value.sources[0] if value.sources else None
+        if value.number is None or source is None or source.reference != "plan_radius":
+            continue
+        value.sources[0] = source = source.model_copy()
+        source.original_value, source.original_unit = value.number, "vessel radius"
+        source.reference = "axis"
+        value.value, value.unit = round(value.number * outer), "mm"
+        value.checks.append(f"plan share x shell outer radius {outer:g} mm")
 
 
 def _derive(eq: Equipment) -> None:
@@ -389,6 +410,7 @@ def _derive(eq: Equipment) -> None:
     eq.heads.sort(key=lambda h: h.position != "top")
     _nozzles_to_base(eq)
     _projections_to_axis(eq)
+    _plan_offsets_to_mm(eq)
     _derive_nozzles(eq)
 
 
