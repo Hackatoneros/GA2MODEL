@@ -43,8 +43,6 @@ DIMENSION_WORDS = {
     "ID",
     "I.D.",
     "I.D",
-    "TL",
-    "T.L.",
     "EL",
     "EL.",
     "THK",
@@ -60,9 +58,19 @@ DIMENSION_WORDS = {
     "TANK",
     "INT.",
     "TK",
-    "B.T.L.",
-    "T.T.L.",
 }
+# Tangent-line marks, alone or paired by a slash (`T.L.`, `BTL`, `B.T.L./L.T.I.`, `T.L./L.T.`):
+# the word next to `EL.+0` that says nozzle elevations are measured from the tangent line.
+TANGENT_PART = r"(?:[BT]\.?)?(?:T\.?L|L\.?T)\.?(?:[IS]\.?)?"
+TANGENT_WORD = re.compile(rf"^{TANGENT_PART}(?:/{TANGENT_PART})*$")
+
+
+def _dimension_text(text: str) -> bool:
+    """A measurement or a word that belongs to one: kept where the rest of the text is not."""
+    word = text.upper()
+    return (
+        bool(MEASUREMENT.fullmatch(word) or TANGENT_WORD.fullmatch(word)) or word in DIMENSION_WORDS
+    )
 
 
 @dataclass
@@ -215,11 +223,7 @@ def _ocr_region(
     result = []
     with pymupdf.open(stream=pixmap.pdfocr_tobytes(language=LANGUAGE, tessdata=tessdata)) as pdf:
         for x0, y0, x1, y1, text, *_ in pdf[0].get_text("words"):
-            if (
-                angle
-                and not MEASUREMENT.fullmatch(text.upper())
-                and text.upper() not in DIMENSION_WORDS
-            ):
+            if angle and not _dimension_text(text):
                 continue
             rect = (
                 pymupdf.Rect(
@@ -340,4 +344,4 @@ def keep_digital(text: str, box: BBox, regions: list[BBox], garbled: list[BBox])
         return False
     if not _inside(box, garbled):
         return True
-    return bool(MEASUREMENT.fullmatch(text.upper())) or text.upper() in DIMENSION_WORDS
+    return _dimension_text(text)
