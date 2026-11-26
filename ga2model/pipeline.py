@@ -23,6 +23,7 @@ Outputs go to `outputs/<TAG>/<rev>/` (equipment.json, model.ifc, review.json, tr
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import sys
 import time
@@ -41,7 +42,7 @@ from ga2model.extract.mechanical import read_package
 from ga2model.extract.readers import local_vlm, word_reader
 from ga2model.extract.reconcile import assemble, refresh_derived, trace
 from ga2model.extract.vesor import read_vesor
-from ga2model.geometry import build_parts
+from ga2model.geometry import Part, build_parts
 from ga2model.ifc import validate_ifc, write_delta_ifc, write_ifc
 from ga2model.ingest import TagDocuments, discover, load_pages
 from ga2model.memory import MemoryStore, apply_memory
@@ -113,6 +114,26 @@ def extract_revision(
     return eq
 
 
+def add_geometry_notes(eq: Equipment, parts: list[Part]) -> None:
+    """What the 3D had to assume or leave out, as findings (`geometry: <part>: <note>`). Every
+    active nozzle is a part: one not placed has no solids and says so in its notes."""
+    messages = {finding.message for finding in eq.findings}
+    for part in parts:
+        for note in part.notes:
+            message = f"geometry: {part.name}: {note}"
+            if message not in messages:
+                path = part.paths[-1]
+                value = get_value(eq, path)
+                eq.findings.append(
+                    Finding(
+                        path=path,
+                        severity="warning",
+                        message=message,
+                        sources=value.sources if value else [],
+                    )
+                )
+
+
 def publish(
     eq: Equipment,
     out_dir: Path,
@@ -153,22 +174,7 @@ def publish(
         ifc_path.unlink(missing_ok=True)
         (out_dir / EQUIPMENT_FILE).write_text(eq.model_dump_json(indent=2), encoding="utf-8")
         return [f"no IFC: {err}"]
-    # Every active nozzle is a part (one not placed has no solids and says so in its notes).
-    messages = {finding.message for finding in eq.findings}
-    for part in parts:
-        for note in part.notes:
-            message = f"geometry: {part.name}: {note}"
-            if message not in messages:
-                path = part.paths[-1]
-                value = get_value(eq, path)
-                eq.findings.append(
-                    Finding(
-                        path=path,
-                        severity="warning",
-                        message=message,
-                        sources=value.sources if value else [],
-                    )
-                )
+    add_geometry_notes(eq, parts)
     eq.status = reviewed_status(eq, reopened)
     (out_dir / EQUIPMENT_FILE).write_text(eq.model_dump_json(indent=2), encoding="utf-8")
     changes = compare(previous, eq).changes if previous is not None else None
@@ -245,6 +251,10 @@ def check_with_agents(
     """The critic + reviewer agents on the rules' model; the rules' model as it is if they fail
     (no network, no token): the run goes on and says so."""
     start = time.perf_counter()
+    # The agents see what the 3D could not place or had to assume, as an engineer would; with no
+    # main dimensions yet there is no 3D to say anything about.
+    with contextlib.suppress(ValueError):
+        add_geometry_notes(eq, build_parts(eq))
     try:
         corrected, proposals, usage = critique(eq, sheets_for(docs, rev))
     except (RuntimeError, OSError) as err:  # HTTP errors; URLError and timeouts are OSErrors
