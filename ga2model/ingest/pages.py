@@ -341,15 +341,19 @@ def load_pages(path: Path) -> list[Page]:
             segments, polyline_circles = _rebuild_polylines(_segments(drawings))
             tokens = _tokens(page) if is_pdf else []
             recovery = recover(page, path, page.get_text("words") if is_pdf else [], len(drawings))
-            if recovery.words:
-                decoded, replaced = read_unmapped(page, recovery.words)
+            # Text in fonts without a character map: decoded from known glyph orders even when
+            # OCR did not run, and from OCR votes where it did.
+            decoded, replaced = read_unmapped(page, recovery.words) if is_pdf else ([], [])
+            if replaced:
                 bare = WordBounds(replaced)
+                tokens = [t for t in tokens if not bare.overlaps(t.bbox)]
+            if recovery.words:
                 tokens = [
                     t
                     for t in tokens
-                    if not bare.overlaps(t.bbox)
-                    and keep_digital(t.text, t.bbox, recovery.regions, recovery.garbled)
+                    if keep_digital(t.text, t.bbox, recovery.regions, recovery.garbled)
                 ]
+            if decoded:  # exact text: added after the garbled-region filter, never through it
                 next_id = max((t.id for t in tokens), default=-1) + 1
                 for word in decoded:
                     tokens.append(
@@ -362,6 +366,8 @@ def load_pages(path: Path) -> list[Page]:
                         )
                     )
                     next_id += 1
+            if recovery.words:
+                next_id = max((t.id for t in tokens), default=-1) + 1
                 bounds = WordBounds([t.bbox for t in tokens])
                 for word in preferred_words(recovery.words):
                     if not any(c.isalnum() for c in word.text):

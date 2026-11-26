@@ -13,28 +13,18 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
+from ga2model.geometry import standards
 from ga2model.schema import Course, Equipment, Head, Nozzle
 
 Vec3 = tuple[float, float, float]
 UP: Vec3 = (0.0, 0.0, 1.0)
 EAST: Vec3 = (1.0, 0.0, 0.0)
 
-# Simplified catalogue data (ASME B36.10 pipe OD, B16.5 class 150 flange OD), mm by DN.
-PIPE_OD = {
-    15: 21.3, 20: 26.7, 25: 33.4, 32: 42.2, 40: 48.3, 50: 60.3, 65: 73.0, 80: 88.9, 90: 101.6,
-    100: 114.3, 125: 141.3, 150: 168.3, 200: 219.1, 250: 273.1, 300: 323.9, 350: 355.6,
-    400: 406.4, 450: 457.0, 500: 508.0, 600: 610.0, 700: 711.0, 750: 762.0, 800: 813.0,
-    900: 914.0, 1000: 1016.0, 1200: 1219.0,
-}  # fmt: skip
-FLANGE_OD = {
-    15: 89, 20: 98, 25: 108, 32: 117, 40: 127, 50: 152, 65: 178, 80: 190, 90: 216, 100: 229,
-    125: 254, 150: 279, 200: 343, 250: 406, 300: 483, 350: 533, 400: 597, 450: 635, 500: 698,
-    600: 813,
-}  # fmt: skip
 DEFAULT_DN = 100
-NECK_WALL_RATIO = 0.08
-FLANGE_THICKNESS_RATIO = 0.1
-MIN_FLANGE_THICKNESS = 20.0
+DEFAULT_FLANGE_TYPE = "WN"
+# Types whose neck is one forged piece with the flange (no separate hub over the pipe).
+FORGED_NECKS = {"LWN", "IRN"}
+FORGED_WALL_RATIO = 0.2  # of the pipe OD, when a forged neck's wall is not given
 MIN_NECK_OUTSIDE = 50.0  # minimum visible neck beyond the shell when projection is too short
 HEAD_NOZZLE_STANDOUT = 200.0  # flange face above the head when the elevation is unknown
 LEG_SIZE = 200.0
@@ -280,38 +270,69 @@ def _support(frame: Frame, eq: Equipment) -> Part:
     return Part("Support skirt", "support", solids, paths, notes)
 
 
-def _flange_size(dn: float) -> tuple[float, float, float]:
-    """(pipe radius, flange radius, flange thickness) for a nominal size."""
-    key = min(PIPE_OD, key=lambda k: abs(k - dn))
-    pipe_od = PIPE_OD[key]
-    flange_od = FLANGE_OD.get(key, pipe_od * 1.6 + 50)
-    return pipe_od / 2, flange_od / 2, max(MIN_FLANGE_THICKNESS, FLANGE_THICKNESS_RATIO * flange_od)
+def nozzle_hardware(nozzle: Nozzle) -> tuple[standards.Flange, standards.Pipe, str, list[str]]:
+    """Flange and neck of a nozzle from its schedule row and the standards."""
+    dn = nozzle.size_dn.number or DEFAULT_DN
+    notes = [] if nozzle.size_dn.number else [f"size unknown: drawn as DN{DEFAULT_DN}"]
+    kind = str(nozzle.flange_type.value or DEFAULT_FLANGE_TYPE)
+    if not nozzle.flange_type.known:
+        notes.append(f"flange type unknown: drawn as {DEFAULT_FLANGE_TYPE}")
+    flange = standards.flange(dn, str(nozzle.rating.value) if nozzle.rating.known else None)
+    wall = nozzle.wall_thickness.number
+    pipe = standards.pipe(dn, str(nozzle.schedule.value) if nozzle.schedule.known else None, wall)
+    if kind in FORGED_NECKS and wall is None:
+        pipe = standards.Pipe(pipe.outside_diameter, pipe.outside_diameter * FORGED_WALL_RATIO)
+        notes.append("forged neck wall not given: drawn at 20% of the OD")
+    return flange, pipe, kind, notes + list(flange.notes) + list(pipe.notes)
 
 
-def _nozzle_solids(start: Vec3, axis: Vec3, neck: float, dn: float) -> list[Solid]:
-    pipe_r, flange_r, flange_t = _flange_size(dn)
-    neck_solid = Cylinder(start, axis, neck, pipe_r, pipe_r * (1 - NECK_WALL_RATIO))
-    flange = Cylinder(
-        _add(start, axis, neck), axis, flange_t, flange_r, pipe_r * (1 - NECK_WALL_RATIO)
-    )
-    return [neck_solid, flange]
+def _flange_stack(flange: standards.Flange, kind: str) -> float:
+    """Length from the start of the flange (hub included) to its raised face."""
+    hub = flange.hub_length if kind not in FORGED_NECKS else 0.0
+    return hub + flange.thickness + flange.face_height
 
 
-def _shell_nozzle(frame: Frame, nozzle: Nozzle, dn: float) -> tuple[list[Solid], list[str]]:
+def flanged_nozzle(
+    nozzle: Nozzle, start: Vec3, axis: Vec3, length: float
+) -> tuple[list[Solid], list[str]]:
+    """Neck, hub, flange, raised face and blind cover from `start` to the flange face at
+    `length` along `axis`, sized by the standards."""
+    flange, pipe, kind, notes = nozzle_hardware(nozzle)
+    bore = pipe.outside_diameter / 2 - pipe.wall
+    stack = _flange_stack(flange, kind)
+    neck = length - stack
+    if neck < MIN_NECK_OUTSIDE:
+        neck = MIN_NECK_OUTSIDE
+        notes.append("flange face too close to the wall: neck drawn at the minimum")
+    solids: list[Solid] = [Cylinder(start, axis, neck, pipe.outside_diameter / 2, bore)]
+    at = _add(start, axis, neck)
+    if kind not in FORGED_NECKS and flange.hub_length > 0:
+        hub_radius = (flange.hub_diameter / 2 + pipe.outside_diameter / 2) / 2
+        solids.append(Cylinder(at, axis, flange.hub_length, hub_radius, bore))
+        at = _add(at, axis, flange.hub_length)
+    solids.append(Cylinder(at, axis, flange.thickness, flange.outside_diameter / 2, bore))
+    at = _add(at, axis, flange.thickness)
+    solids.append(Cylinder(at, axis, flange.face_height, flange.face_diameter / 2, bore))
+    if nozzle.cover.value == "blind_flange":
+        at = _add(at, axis, flange.face_height)
+        solids.append(Cylinder(at, axis, flange.thickness, flange.outside_diameter / 2))
+    return solids, notes
+
+
+def _shell_nozzle(frame: Frame, nozzle: Nozzle) -> tuple[list[Solid], list[str]]:
     direction = frame.radial(nozzle.orientation.number or 0.0)
     elevation = _num(nozzle.elevation.number, f"nozzles.{nozzle.mark}.elevation")
-    _, _, flange_t = _flange_size(dn)
     projection = nozzle.projection.number or 0.0
     notes = []
-    if projection < frame.outer_radius + flange_t + MIN_NECK_OUTSIDE:
-        projection = frame.outer_radius + flange_t + MIN_NECK_OUTSIDE
+    if projection < frame.outer_radius + MIN_NECK_OUTSIDE:
+        projection = frame.outer_radius + MIN_NECK_OUTSIDE
         notes.append("projection shorter than the shell radius: drawn at the minimum")
     start = _add(frame.point(elevation), direction, frame.inner_radius)
-    neck = projection - flange_t - frame.inner_radius
-    return _nozzle_solids(start, direction, neck, dn), notes
+    solids, more = flanged_nozzle(nozzle, start, direction, projection - frame.inner_radius)
+    return solids, notes + more
 
 
-def _head_nozzle(frame: Frame, eq: Equipment, nozzle: Nozzle, dn: float) -> list[Solid]:
+def _head_nozzle(frame: Frame, eq: Equipment, nozzle: Nozzle) -> tuple[list[Solid], list[str]]:
     top = nozzle.location.value == "top_head"
     head = next(h for h in eq.heads if h.position == ("top" if top else "bottom"))
     thickness = head.thickness.number if head.thickness.known else frame.thickness
@@ -324,7 +345,6 @@ def _head_nozzle(frame: Frame, eq: Equipment, nozzle: Nozzle, dn: float) -> list
     offset = nozzle.offset.number or 0.0
     direction = frame.radial(nozzle.orientation.number or 0.0)
     centre = _add(frame.point(tl), direction, offset)
-    pipe_r, _, flange_t = _flange_size(dn)
     projection = nozzle.projection.number
     through_skirt = (
         not top
@@ -336,28 +356,39 @@ def _head_nozzle(frame: Frame, eq: Equipment, nozzle: Nozzle, dn: float) -> list
     if through_skirt:
         # Below its head and reaching past the shell: the pipe drops from the head and turns
         # out through the skirt, its flange facing out at the standout.
-        drop = Cylinder(centre, axis, tl - face, pipe_r, pipe_r * (1 - NECK_WALL_RATIO))
-        return [drop, *_nozzle_solids(frame.point(face), direction, projection - flange_t, dn)]
-    neck = abs(face - tl) - flange_t
-    return _nozzle_solids(centre, axis, neck, dn)
+        _, pipe, _, _ = nozzle_hardware(nozzle)
+        radius = pipe.outside_diameter / 2
+        drop = Cylinder(centre, axis, tl - face, radius, radius - pipe.wall)
+        solids, notes = flanged_nozzle(nozzle, frame.point(face), direction, projection)
+        return [drop, *solids], notes
+    return flanged_nozzle(nozzle, centre, axis, abs(face - tl))
+
+
+NOZZLE_SPEC_FIELDS = ("size_dn", "rating", "facing", "flange_type", "schedule", "wall_thickness",
+                      "standard", "cover")  # fmt: skip
+
+
+def nozzle_paths(nozzle: Nozzle, placement: tuple[str, ...]) -> list[str]:
+    base = f"nozzles.{nozzle.mark}"
+    return [f"{base}.{f}" for f in (*placement, *NOZZLE_SPEC_FIELDS)]
 
 
 def _nozzle(frame: Frame, eq: Equipment, nozzle: Nozzle) -> Part:
-    dn = nozzle.size_dn.number or DEFAULT_DN
-    base = f"nozzles.{nozzle.mark}"
-    paths = [f"{base}.{f}" for f in ("size_dn", "location", "elevation", "orientation")]
-    notes = [] if nozzle.size_dn.number else [f"size unknown: drawn as DN{DEFAULT_DN}"]
     if nozzle.location.value in ("top_head", "bottom_head"):
-        solids = _head_nozzle(frame, eq, nozzle, dn)
-        paths.append(f"{base}.offset")
+        solids, notes = _head_nozzle(frame, eq, nozzle)
+        placement = ("location", "elevation", "orientation", "offset")
     else:
-        solids, extra = _shell_nozzle(frame, nozzle, dn)
-        notes += extra
-        paths.append(f"{base}.projection")
-    return Part(nozzle.mark, "nozzle", solids, paths, notes)
+        solids, notes = _shell_nozzle(frame, nozzle)
+        placement = ("location", "elevation", "orientation", "projection")
+    return Part(nozzle.mark, "nozzle", solids, nozzle_paths(nozzle, placement), notes)
 
 
 def build_parts(eq: Equipment) -> list[Part]:
+    if eq.mechanical:
+        # Imported here: the package template builds on this module's parts and nozzles.
+        from ga2model.geometry.mechanical import build_mechanical_parts
+
+        return build_mechanical_parts(eq)
     frame = _frame(eq)
     parts = [_shell(frame, eq)]
     parts += [_head(frame, head) for head in eq.heads]

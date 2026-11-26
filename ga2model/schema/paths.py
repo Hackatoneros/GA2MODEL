@@ -13,7 +13,7 @@ from pydantic import BaseModel
 
 from ga2model.schema.models import Course, Equipment, Head, Nozzle, Value
 
-GROUPS = ("shell", "support", "design", "weights")
+GROUPS = ("shell", "support", "package", "design", "weights")
 COURSED = ("shell", "support")  # groups with a `courses` list
 TOP_LEVEL = ("tag", "equipment_type")
 

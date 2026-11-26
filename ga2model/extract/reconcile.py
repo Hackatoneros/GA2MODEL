@@ -19,6 +19,7 @@ from ga2model.extract.units import STANDARD_DN, normalize
 from ga2model.extract.vocab import TYPO_MATCH, TYPO_MIN_LEN
 from ga2model.schema import (
     HORIZONTAL_VESSEL,
+    MECHANICAL_TYPES,
     DocumentRef,
     Equipment,
     Finding,
@@ -64,6 +65,14 @@ MIN_SIDE_GAP_PT = 100.0  # label columns this far apart sit on the two sides of 
 EAST_DEG, WEST_DEG = 90.0, 270.0
 MIN_SIDE_LABELS = 2
 DEFAULT_CONFIDENCE = 0.2
+# Machine packages: readings of vessel parts on their drawings (a motor's Ø, a "head" note) are
+# noise, and the envelope defaults below only stand until the drawing gives the real size.
+VESSEL_ONLY_PATHS = ("shell.", "heads.", "support.")
+DEFAULT_PACKAGE_MM = {
+    "pump": {"length": 3000.0, "width": 1200.0, "height": 1500.0, "base_height": 300.0},
+    "compressor": {"length": 6000.0, "width": 3000.0, "height": 3500.0, "base_height": 500.0},
+}
+PACKAGE_WIDTH_RATIO = 0.4  # of the length, when only the length is read
 
 
 def _agree(a: float | str, b: float | str) -> bool:
@@ -346,6 +355,25 @@ def _derive_support(eq: Equipment) -> None:
         _fill(eq, "support.spacing", _default(spacing, "mm", note))
 
 
+def _projections_to_axis(eq: Equipment) -> None:
+    """Projections the table measures from the shell face (a nozzle `LENGTH`) become the schema's
+    distance from the vessel axis, adding the shell outer radius; the read value stays in the
+    source."""
+    diameter, thickness = eq.shell.inner_diameter.number, eq.shell.thickness.number
+    if diameter is None or thickness is None:
+        return
+    outer = diameter / 2 + thickness
+    for nozzle in eq.nozzles:
+        value = nozzle.projection
+        source = value.sources[0] if value.sources else None
+        if value.number is None or source is None or source.reference != "shell_face":
+            continue
+        source.original_value, source.original_unit = value.number, value.unit
+        source.reference = "axis"
+        value.value = round(value.number + outer, 1)
+        value.checks.append(f"from the shell face: + outer radius {outer:g} mm")
+
+
 def _derive(eq: Equipment) -> None:
     _derive_type(eq)
     _fill(eq, "shell.thickness", _default(DEFAULT_SHELL_THICKNESS_MM, "mm", "not found"))
@@ -369,6 +397,7 @@ def _derive(eq: Equipment) -> None:
             _fill(eq, f"heads.{position}.depth", _derived(depth, "mm", [head.kind, diameter], note))
     eq.heads.sort(key=lambda h: h.position != "top")
     _nozzles_to_base(eq)
+    _projections_to_axis(eq)
     _derive_nozzles(eq)
 
 
@@ -669,7 +698,36 @@ def refresh_derived(eq: Equipment) -> Equipment:
         "support.courses.1.length",
     }
     eq.findings = [f for f in eq.findings if f.severity != "warning" or f.path not in checked]
-    _derive(eq)
+    if eq.mechanical:
+        _derive_package(eq)
+    else:
+        _derive(eq)
+    _run_checks(eq)
+    return eq
+
+
+def _derive_package(eq: Equipment) -> None:
+    """Envelope of a machine package: what the drawing gave, flagged defaults for the rest."""
+    length = eq.package.length
+    if length.number is not None and not eq.package.width.known:
+        width = round(length.number * PACKAGE_WIDTH_RATIO, 1)
+        note = f"{PACKAGE_WIDTH_RATIO} x package length"
+        _fill(eq, "package.width", _derived(width, "mm", [length], note))
+    defaults = DEFAULT_PACKAGE_MM.get(str(eq.equipment_type.value), DEFAULT_PACKAGE_MM["pump"])
+    for field, value in defaults.items():
+        _fill(eq, f"package.{field}", _default(value, "mm", f"typical {eq.equipment_type.value}"))
+
+
+def _assemble_mechanical(eq: Equipment, by_path: dict[str, list[Candidate]], tag: str) -> Equipment:
+    """A machine package: its connections are read like nozzles, without the vessel frame."""
+    for path in sorted(p for p in by_path if p.startswith("nozzles.")):
+        value, finding = resolve(path, by_path[path])
+        set_value(eq, path, value)
+        if finding:
+            eq.findings.append(finding)
+    if not eq.tag.known:
+        eq.tag = _default(tag, None, "from file name")
+    _derive_package(eq)
     _run_checks(eq)
     return eq
 
@@ -693,11 +751,16 @@ def assemble(
         ):
             continue
         by_path[cand.path].append(cand)
+    types = by_path.get("equipment_type")
+    if types and resolve("equipment_type", types)[0].value in MECHANICAL_TYPES:
+        by_path = {p: c for p, c in by_path.items() if not p.startswith(VESSEL_ONLY_PATHS)}
     for path in sorted(p for p in by_path if not p.startswith("nozzles.")):
         value, finding = resolve(path, by_path[path])
         set_value(eq, path, value)
         if finding:
             eq.findings.append(finding)
+    if eq.mechanical:
+        return _assemble_mechanical(eq, by_path, tag)
     _derive_type(eq)
     _derive_support(eq)
     for path in sorted(p for p in by_path if p.startswith("nozzles.")):
