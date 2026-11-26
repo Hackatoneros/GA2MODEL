@@ -113,7 +113,7 @@ function renderData() {
       group = g;
     }
     const highlight = state.selected?.paths?.includes(path) ? " highlight" : "";
-    html += `<tr class="row${highlight}" data-path="${path}">
+    html += `<tr class="row${highlight}" data-path="${escapeHtml(path)}">
       <td>${escapeHtml(path.split(".").slice(-1)[0])}<div class="src">${escapeHtml(sourceText(v.sources[0]))}</div></td>
       <td>${escapeHtml(fmt(v))}${v.review !== "draft" ? ` <span class="chip">${v.review}</span>` : ""}</td>
       <td><span class="conf" style="background:${confColour(v.confidence)}">${v.confidence.toFixed(2)}</span></td></tr>`;
@@ -205,7 +205,7 @@ function reviewCard(path) {
       ? `<div class="error-note">Not saved: ${escapeHtml(state.reviewErrors.get(path))}</div>`
       : "";
   const body = isGuess(v) ? guessCard(path, v, off) : readCard(path, v, off);
-  return `<div class="card${busy ? " saving" : ""}${isGuess(v) ? " guess" : ""}" data-path="${path}">${body}${note}</div>`;
+  return `<div class="card${busy ? " saving" : ""}${isGuess(v) ? " guess" : ""}" data-path="${escapeHtml(path)}">${body}${note}</div>`;
 }
 
 // Decisions go to the server one at a time: each one rewrites review.json and the outputs, so two
@@ -216,8 +216,10 @@ function decide(path, action, value) {
   state.reviewErrors.delete(path);
   state.saving.set(path, "queued");
   renderReview();
+  // The user may switch equipment or revision while this waits: then it must not touch the new one.
+  const stillHere = () => state.tag === tag && state.rev === rev;
   decisions = decisions.then(async () => {
-    if (state.tag !== tag || state.rev !== rev) return state.saving.delete(path);
+    if (!stillHere()) return;
     state.saving.set(path, "saving");
     renderReview();
     try {
@@ -226,13 +228,14 @@ function decide(path, action, value) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ path, action, value }),
       });
+      if (!stillHere()) return;
       state.saving.delete(path);
-      if (state.tag !== tag || state.rev !== rev) return;
       await applyEquipment(res);
       const [deltas] = await Promise.all([api(`/api/${tag}/deltas`), loadMeshes()]);
       state.deltas = deltas;
       renderDelta();
     } catch (err) {
+      if (!stillHere()) return;
       state.saving.delete(path);
       state.reviewErrors.set(path, err.message);
       renderReview();
@@ -269,7 +272,7 @@ function renderReview() {
     const missing = pending.filter((p) => isGuess(valueAt(p))).length;
     const count = pending.length ? `${pending.length} pending${missing ? ` · ${missing} missing` : ""}` : "";
     const noPart = state.meshKeys && !state.meshKeys.has(key) ? `<span class="obj-flag">${noPartReason(key)}</span>` : "";
-    return `<details class="obj" data-key="${key}"${state.openGroups.has(key) && pending.length ? " open" : ""}>
+    return `<details class="obj" data-key="${escapeHtml(key)}"${state.openGroups.has(key) && pending.length ? " open" : ""}>
       <summary><span class="obj-name">${escapeHtml(objectLabel(key))}</span>${noPart}<span class="obj-count muted">${count}</span>${status}</summary>
       ${pending.map(reviewCard).join("")}</details>`;
   });
@@ -603,7 +606,7 @@ function recolour() {
 function reviewLegend() {
   const parts = model.children.map((m) => m.userData);
   const done = parts.filter((p) => !hasPending(p)).length;
-  const noPart = reviewObjects().filter((o) => !state.meshKeys?.has(o.key)).length;
+  const noPart = state.meshKeys ? reviewObjects().filter((o) => !state.meshKeys.has(o.key)).length : 0;
   const fill = (colour, opacity, text) =>
     `<div><span class="swatch" style="background:${colour};opacity:${opacity}"></span>${text}</div>`;
   const shell = `#${new THREE.Color(ROLE_COLOURS.SHELL).getHexString()}`;
@@ -676,7 +679,9 @@ function renderEmpty(hasModel) {
 }
 
 async function loadMeshes() {
-  const meshes = await api(`/api/${state.tag}/${state.rev}/meshes`);
+  const { tag, rev } = state;
+  const meshes = await api(`/api/${tag}/${rev}/meshes`);
+  if (state.tag !== tag || state.rev !== rev) return; // another revision was picked meanwhile
   const keepView = model.children.length > 0;
   const selectedKey = state.selected ? partKey(state.selected) : null;
   model.clear();
@@ -808,7 +813,7 @@ function renderSelection() {
   const rows = state.selected.paths
     .map((p) => [p, valueAt(p)])
     .filter(([, v]) => v && v.value !== null)
-    .map(([p, v]) => `<tr class="row" data-path="${p}"><td>${escapeHtml(p)}</td><td>${escapeHtml(fmt(v))}</td><td><span class="conf" style="background:${confColour(v.confidence)}">${v.confidence.toFixed(2)}</span></td></tr>`)
+    .map(([p, v]) => `<tr class="row" data-path="${escapeHtml(p)}"><td>${escapeHtml(p)}</td><td>${escapeHtml(fmt(v))}</td><td><span class="conf" style="background:${confColour(v.confidence)}">${v.confidence.toFixed(2)}</span></td></tr>`)
     .join("");
   const changes = showingChanges() ? partChanges(state.selected) : [];
   const status = showingChanges() ? partStatus(state.selected) : null;
