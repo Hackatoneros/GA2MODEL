@@ -128,6 +128,16 @@ tr.row:hover td, tr.row.highlight td { background: color-mix(in srgb, var(--acce
 .toggle:has(input:disabled) { opacity: 0.45; cursor: not-allowed; }
 .change-row { cursor: pointer; padding: 3px 0; border-top: 1px solid var(--border); }
 .change-row:hover { color: var(--accent); }
+/* Collapsible object groups in the Data and Review tabs. */
+details.obj { border: 1px solid var(--border); border-radius: 8px; margin-bottom: 6px; }
+details.obj > summary { display: flex; align-items: center; gap: 8px; padding: 7px 10px; cursor: pointer; list-style: none; }
+details.obj > summary::-webkit-details-marker { display: none; }
+details.obj > summary::before { content: "▸"; color: var(--muted); width: 10px; }
+details.obj[open] > summary::before { content: "▾"; }
+details.obj[open] > summary { border-bottom: 1px solid var(--border); }
+.obj-name { font-weight: 600; }
+.obj-count { margin-left: auto; font-size: 12px; }
+#tab-data details.obj > table { margin: 8px 10px; width: calc(100% - 20px); }
 .hidden { display: none; }
 .close { float: right; background: transparent; color: var(--muted); padding: 0 4px; }
 @media (max-width: 800px) {
