@@ -134,7 +134,7 @@ def _headers() -> dict[str, str]:
     return headers
 
 
-def served_model() -> str | None:
+def served_model(refresh: bool = True) -> str | None:
     """The model to call: VLM_MODEL if the server has it, else the one it serves; None if down
     or not authorised. Servers without a model list (Databricks serving endpoints) are taken at
     VLM_MODEL's word once the token is accepted."""
@@ -145,6 +145,9 @@ def served_model() -> str | None:
         models = [m["id"] for m in _open(request, timeout=10).get("data", [])]
     except urllib.error.HTTPError as err:
         if err.code in HTTP_UNAUTHORIZED:
+            if refresh:  # an expired token: ask once more with a fresh one
+                _key.cache_clear()
+                return served_model(refresh=False)
             return None
         return VLM_MODEL or None
     except (urllib.error.URLError, OSError, ValueError):
@@ -241,10 +244,18 @@ def tiles(page: Page) -> list[BBox]:
 
 
 def _post(payload: dict) -> dict:
-    request = urllib.request.Request(
-        f"{VLM_URL}/chat/completions", data=json.dumps(payload).encode(), headers=_headers()
-    )
-    return _open(request, timeout=TIMEOUT_S)["choices"][0]
+    """One completion; a Databricks token lasts an hour, so a long run gets a fresh one once."""
+    for fresh in (False, True):
+        request = urllib.request.Request(
+            f"{VLM_URL}/chat/completions", data=json.dumps(payload).encode(), headers=_headers()
+        )
+        try:
+            return _open(request, timeout=TIMEOUT_S)["choices"][0]
+        except urllib.error.HTTPError as err:
+            if err.code not in HTTP_UNAUTHORIZED or fresh:
+                raise
+            _key.cache_clear()
+    raise AssertionError("unreachable")
 
 
 def _plain(payload: dict, schema: dict) -> dict:
