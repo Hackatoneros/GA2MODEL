@@ -70,6 +70,27 @@ Haiku 5.5:
   discrepancia de espesor dentro del GA (10 mm frente a 8 mm, sin revisar) y seis son
   diferencias de redacción en el servicio de las boquillas.
 
+BF-C-0003 rev1 y rev2 (GA de 2 páginas, HDM de 11), contra las 180 respuestas leídas a mano
+por revisión (`eval.run` + `eval.compare`):
+
+| Medida | Solo reglas | Con el lector por palabras |
+|---|---|---|
+| Aciertos sobre las respuestas | 99 % | 99 %, ningún campo cambia |
+| Boquillas | 24 | 24 |
+| Valores con más de una fuente (rev1 / rev2) | 5 % / 4 % | 62 % / 47 % |
+| Confianza media (rev1 / rev2) | 0,83 / 0,81 | 0,88 / 0,85 |
+| Conflictos (rev1 / rev2) | 19 / 25 | 67 / 77 |
+
+- **Los conflictos se triplican.** No se han revisado uno a uno: no se sabe cuántos son
+  errores reales que antes no se veían y cuántos son ruido. Es lo primero que hay que
+  mirar antes de plantear este lector como modo por defecto.
+- **Cambian dos pesos de rev1:** vacío de 245.800 a 250.580 kg y operación de 398.600 a
+  371.430 kg. El HDM y la tabla de cimentación del GA dan valores distintos y las
+  respuestas aceptan ambos; con este lector gana el del GA.
+- **Fallo encontrado y corregido en esta medición:** el HDM nombra filas con rangos de
+  marcas (`L1-8`, `M1-4`). La primera versión las leía como una marca (`L18`) y creaba
+  cuatro boquillas que no existen. Ahora se expanden con `vocab.marks_of`.
+
 ## Cosas a tener en cuenta
 
 ### Contrato con el modelo
@@ -91,7 +112,9 @@ Lo que ya hace `read_answer`:
 
 - Ignora ids que no existen en la página y los repetidos.
 - Descarta la lectura si el texto de esas palabras no se parsea como ese campo.
-- Descarta filas de boquilla cuya marca no cumple el patrón de marca.
+- Descarta filas de boquilla cuya marca no es una marca, un rango o una lista de marcas.
+- En una fila con varias marcas (`L1-8`, `N4A/B`) solo reparte lo común a todas: tamaño,
+  rating, cara y servicio. Elevación, orientación y proyección se ignoran en esas filas.
 
 Lo que falta y se ha visto fallar:
 
