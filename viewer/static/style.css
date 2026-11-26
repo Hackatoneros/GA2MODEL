@@ -134,6 +134,14 @@
   --scrim: rgb(0 0 0 / 0.8);
 }
 
+/* ---------- Scrollbars: thin, in the palette, invisible when idle ---------- */
+* { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: var(--radius-pill); border: 3px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-thumb:hover { background: var(--muted); background-clip: content-box; }
+::-webkit-scrollbar-corner { background: transparent; }
+
 /* ---------- Base ---------- */
 * { box-sizing: border-box; }
 body {
@@ -466,7 +474,6 @@ button.validate:disabled { opacity: 0.5; cursor: not-allowed; }
 /* A glyph chip carries one word in a table row: the word is in the title and the aria-label. */
 .chip.glyph { width: 16px; padding: 0; text-align: center; margin-right: 3px; font-family: var(--font-mono); font-weight: var(--fw-regular); }
 /* One key per screen for those glyphs, instead of the words on every row. */
-.glyph-key { margin: 8px 12px 14px; font-size: var(--fs-xs); line-height: 1.7; color: var(--text); opacity: 0.75; }
 
 .chip.missing { color: var(--warn); border-color: var(--warn); }
 .chip.needed { color: var(--bad); border-color: var(--bad); }
@@ -665,11 +672,12 @@ details.why > summary { cursor: pointer; color: var(--accent); font-family: var(
 main:has(#view.with-drawing) #chatPanel { display: none; }
 
 /* ---------- Tab hint, Data legend, keyboard hint, empty state ---------- */
-.tab-hint { margin: 0; padding: 6px 12px; font-size: var(--fs-sm); color: var(--muted); background: var(--surface-2); border-bottom: 1px solid var(--border); }
-.tab-hint:empty { display: none; }
-.data-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; font-size: var(--fs-xs); color: var(--muted); margin: 2px 0 10px; }
-.data-legend b { color: var(--text-strong); font-weight: var(--fw-semibold); }
-.data-legend .swatch { margin-right: 4px; }
+/* Confidence, centred and short: a dot and a range, and the words stay in the tooltip. */
+.data-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; justify-content: center; font-size: var(--fs-xs); color: var(--text); margin: 4px 0 12px; }
+.data-legend b { color: var(--muted); font-weight: var(--fw-medium); letter-spacing: var(--tracking-caps); text-transform: uppercase; font-size: var(--fs-2xs); }
+.conf-key { display: inline-flex; align-items: center; gap: 5px; font-variant-numeric: tabular-nums; cursor: help; }
+.conf-key i { width: 9px; height: 9px; border-radius: 50%; flex: 0 0 auto; }
+.conf-key i.assumed { background: none; box-shadow: inset 0 0 0 1.5px var(--bad); }
 #tab-data details.obj th { text-align: left; font-size: var(--fs-xs); font-weight: var(--fw-semibold); letter-spacing: var(--tracking-caps); text-transform: uppercase; color: var(--muted); padding: 4px 6px; }
 .conf { white-space: nowrap; }
 .keys-hint { margin: -4px 0 10px; font-size: var(--fs-xs); color: var(--muted); }
@@ -679,9 +687,14 @@ pre.command { margin: 6px 0; padding: 8px 10px; background: var(--surface-2); bo
 
 /* ---------- Steps of the review, search and filters, card explanations, view tools ---------- */
 nav { flex-wrap: wrap; align-items: stretch; }
-nav .steps, nav .more-tabs { display: flex; gap: 2px; }
-nav .more-tabs { margin-left: auto; }
-nav .more-tabs button { color: var(--muted); font-size: var(--fs-sm); }
+nav .steps { display: flex; gap: 2px; }
+/* Delta and Record were two grey words in the corner: now a row of two buttons with their count. */
+nav.more-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 6px var(--space-2); background: var(--surface-2); border-bottom: 1px solid var(--border); }
+nav.more-tabs button { justify-content: center; min-height: 30px; font-size: var(--fs-sm); color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); }
+nav.more-tabs button:hover { border-color: var(--accent); color: var(--accent); background: var(--surface); }
+nav.more-tabs button.active { background: var(--accent-tint); border-color: var(--accent); color: var(--text-strong); font-weight: var(--fw-semibold); }
+nav.more-tabs .pill { margin-left: 6px; background: var(--surface-2); }
+nav.more-tabs .pill:empty { display: none; }
 /* The four steps must not break a label in two: they shrink their padding first. */
 nav button { white-space: nowrap; }
 nav .steps { flex-wrap: nowrap; }
@@ -697,6 +710,8 @@ nav button.done .step-n::after { content: "✓"; font-size: var(--fs-xs); }
 .filter-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 6px 12px; border-bottom: 1px solid var(--border); background: var(--surface); }
 .filter-bar input { flex: 1; min-width: 150px; min-height: 26px; font: inherit; font-size: var(--fs-sm); padding: 2px 8px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); }
 .filter-bar button { padding: 1px 9px; min-height: 22px; font-size: var(--fs-xs); }
+/* All / Doubtful / Nozzles only: three separate chips, not one grey sentence. */
+#filterKinds { display: inline-flex; gap: 6px; flex-wrap: wrap; }
 .filter-bar button.active { border-color: var(--accent); color: var(--accent); background: var(--accent-tint); }
 #filterCount { font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
 .queue-why { font-size: var(--fs-xs); color: var(--warn); margin: 2px 0 6px; }
