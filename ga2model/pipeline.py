@@ -8,7 +8,8 @@ default, token from the `databricks` CLI), else rules only, saying so. `rules` f
 (fast, free, deterministic: what eval.check compares); `rules+local` requires the model.
 
 Outputs go to `outputs/<TAG>/<rev>/` (equipment.json, model.ifc, review.json, trace.jsonl) and
-`outputs/<TAG>/delta_<from>_<to>.{json,md}`. Earlier revisions are never overwritten.
+`outputs/<TAG>/delta_<from>_<to>.{json,md}` plus the readable `report_<from>_<to>.{md,pdf}`
+(generated from the delta; committed to diffy with it). Earlier revisions are never overwritten.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ import time
 from pathlib import Path
 
 from ga2model.config import DATA_DIR, OUTPUTS_DIR, VLM_URL
-from ga2model.delta import compare, page_text_diff, to_markdown
+from ga2model.delta import compare, page_text_diff, to_markdown, write_report
 from ga2model.extract.candidates import Candidate
 from ga2model.extract.ga import read_pages, tag_from_filename, tag_type_candidates
 from ga2model.extract.hdm import read_hdm
@@ -32,7 +33,7 @@ from ga2model.ifc import validate_ifc, write_delta_ifc, write_ifc
 from ga2model.ingest import TagDocuments, discover, load_pages
 from ga2model.review import apply_review, load_review, review_queue, reviewed_status
 from ga2model.schema import DocumentRef, Equipment, Finding, get_value
-from ga2model.versioning import commit, commit_delta
+from ga2model.versioning import commit, commit_delta, last_commit
 
 READERS = ("auto", "rules", "rules+local")
 EQUIPMENT_FILE = "equipment.json"
@@ -148,10 +149,16 @@ def load_equipment(out_dir: Path) -> Equipment:
     return Equipment.model_validate_json((out_dir / EQUIPMENT_FILE).read_text(encoding="utf-8"))
 
 
+def revision_commit_id(tag_dir: Path, rev: str) -> str | None:
+    entry = last_commit(tag_dir, rev)
+    return entry["commit"] if entry else None
+
+
 def write_delta(
     tag_dir: Path, old_rev: str, new_rev: str, docs: TagDocuments
-) -> tuple[Path, int | None]:
-    delta = compare(load_equipment(tag_dir / old_rev), load_equipment(tag_dir / new_rev))
+) -> tuple[Path, Path, int | None]:
+    old_eq, new_eq = load_equipment(tag_dir / old_rev), load_equipment(tag_dir / new_rev)
+    delta = compare(old_eq, new_eq)
     old_ga, new_ga = docs.ga.get(old_rev), docs.ga.get(new_rev)
     if old_ga and new_ga:
         delta.text_changes, notes = page_text_diff(load_pages(old_ga), load_pages(new_ga))
@@ -159,18 +166,24 @@ def write_delta(
     stem = tag_dir / f"delta_{old_rev}_{new_rev}"
     stem.with_suffix(".json").write_text(delta.model_dump_json(indent=2), encoding="utf-8")
     stem.with_suffix(".md").write_text(to_markdown(delta), encoding="utf-8")
+    report = write_report(
+        delta,
+        old_eq,
+        new_eq,
+        (revision_commit_id(tag_dir, old_rev), revision_commit_id(tag_dir, new_rev)),
+        tag_dir,
+    )[0]
     count = None
     try:  # no IFC when the geometry cannot be built (missing main dimensions, #61)
-        eq = load_equipment(tag_dir / new_rev)
-        parts = build_parts(eq)
+        parts = build_parts(new_eq)
     except ValueError:
         commit_delta(tag_dir, old_rev, new_rev)
-        return stem.with_suffix(".md"), count
-    count = write_delta_ifc(eq, parts, delta, stem.with_suffix(".ifc"))
+        return stem.with_suffix(".md"), report, count
+    count = write_delta_ifc(new_eq, parts, delta, stem.with_suffix(".ifc"))
     for issue in validate_ifc(stem.with_suffix(".ifc")):
         print(f"  delta IFC: {issue}")
     commit_delta(tag_dir, old_rev, new_rev)
-    return stem.with_suffix(".md"), count
+    return stem.with_suffix(".md"), report, count
 
 
 def run_tag(docs: TagDocuments, revisions: list[str], reader: str, out_root: Path) -> None:
@@ -196,8 +209,10 @@ def run_tag(docs: TagDocuments, revisions: list[str], reader: str, out_root: Pat
         previous = eq
     done = [r for r in docs.revisions if (tag_dir / r / EQUIPMENT_FILE).exists()]
     for old_rev, new_rev in zip(done, done[1:], strict=False):
-        md, elements = write_delta(tag_dir, old_rev, new_rev, docs)
-        summary = f"{md} (delta ifc: {elements} elements)" if elements else f"{md}"
+        delta_md, report, elements = write_delta(tag_dir, old_rev, new_rev, docs)
+        summary = f"{delta_md} · report: {report}"
+        if elements:
+            summary += f" (delta ifc: {elements} elements)"
         print(f"{docs.tag} delta: {summary}")
 
 
