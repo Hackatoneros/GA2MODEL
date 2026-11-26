@@ -163,6 +163,8 @@ function sourceShort(s) {
   const where = s.cell ? s.cell.split("!").pop() : s.page ? `p${s.page}` : "";
   return [doc, where, METHOD_GLYPH[s.method]].filter(Boolean).join(" ");
 }
+// The confidence in a word, for the places that want it spelled out beside the number.
+const confWord = (c) => (c >= REVIEW_THRESHOLD ? "high" : c >= 0.5 ? "medium" : "low");
 const confChip = (v) =>
   `<span class="conf" style="background:${valueColour(v)}" title="How sure the reading is: ${v.confidence.toFixed(2)} out of 1. Below ${REVIEW_THRESHOLD} it goes to Review.">${Math.round(v.confidence * 100)} %</span>`;
 // Read on a document, calculated from other values, assumed by the model, or typed by the engineer.
