@@ -13,6 +13,7 @@ from ga2model.extract.courses import bom_courses, bom_rings, course_candidates
 from ga2model.extract.covers import cover_candidates
 from ga2model.extract.dims import dimension_candidates, leg_layout_candidates
 from ga2model.extract.frames import frame_candidates
+from ga2model.extract.heads import head_thickness
 from ga2model.extract.layout import labelled_values, text_of
 from ga2model.extract.main_dims import main_dimensions
 from ga2model.extract.material import shell_material
@@ -200,6 +201,7 @@ def _best(found: list[Candidate], path: str) -> float | str | None:
 
 def read_pages(pages: list[Page]) -> list[Candidate]:
     found = [c for page in pages for c in read_page(page)]
+    found += head_thickness(pages, _best(found, "equipment_type") == HORIZONTAL_VESSEL)
     rings = [ring for page in pages if page.has_text for ring in bom_rings(page)]
     if rings:
         length, height = _best(found, "shell.tangent_length"), _best(found, "support.height")
