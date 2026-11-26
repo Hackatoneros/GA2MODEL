@@ -577,3 +577,8 @@ details.why > summary { cursor: pointer; color: var(--accent); font-family: var(
 #recordDialog .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .saved-note { color: var(--ok); font-weight: var(--fw-semibold); }
 #intro #saveProgress { padding: 1px 10px; min-height: 22px; font-size: var(--fs-xs); }
+/* The names on the 3D stay under the panels, and with the chat docked the part panel and the
+   legend each keep to their half of the view. */
+#labels { z-index: 0; }
+#selection { max-width: min(380px, 52%); }
+#legend { max-width: min(300px, 42%); }
