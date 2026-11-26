@@ -103,6 +103,10 @@ class Course(BaseModel):
     length: Value = Field(default_factory=Value)
     thickness: Value = Field(default_factory=Value)
     material: Value = Field(default_factory=Value)
+    # A shell of several diameters (a column wider at the bottom): the course's own inside
+    # diameter, and for a cone the one at its top end (empty: the same as at its bottom).
+    inner_diameter: Value = Field(default_factory=Value)
+    top_inner_diameter: Value = Field(default_factory=Value)
 
 
 class Shell(BaseModel):
