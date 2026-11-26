@@ -1,68 +1,92 @@
-"""Chat agent for the engineer in the viewer (Claude API, Tool Runner).
+"""Interpreter: what the engineer says in the viewer chat -> cards (memory/contract.py).
 
-The engineer says, by text or voice, what is wrong in the 3D model or the data. The agent looks
-at the extracted values and the drawing text, and turns the request into *proposals* on the
-session: deterministic directives, drawing-wiki entries or rule tasks. It then rebuilds a preview
-and tells the engineer what changed. It cannot apply anything: only the engineer's confirm does
-(memory/session.py), and every wiki entry still goes through the admission guards.
+One call to the Databricks Haiku endpoint per message, answering a strict JSON schema. The model
+only *proposes* cards; code decides which survive and what they do:
 
-Guard rails against invention, enforced by the tools rather than by the prompt alone:
-- a directive's path must exist in the equipment (or be a valid nozzle field);
-- a wiki entry is rejected unless its triggers are printed in this equipment's documents and its
-  statement is short and carries no equipment value;
-- values come from the engineer or from text the agent found with `find_text`.
+- every card must quote the engineer literally (`quote` is a piece of one of their messages);
+- a directive's key must be a field of this equipment, a `set` / `default` value must be in the
+  quote, a `carry_from_revision` revision must exist;
+- a knowledge card's triggers must be printed in this equipment's documents, its statement short
+  and free of equipment values (memory/wiki.py guards);
+- the preview and the list of changes are built by code, never described by the model;
+- nothing is applied here: only the engineer's confirmation does (memory/session.py).
 
-Needs an Anthropic API key in the environment (ANTHROPIC_API_KEY or an `ant auth login`
-profile). The system prompt is fixed: what engineers taught lives in the wiki, not here.
+The context the model gets is built by code too: current values, valid paths, revisions and the
+drawing lines that contain the engineer's words. No tools, no loop: one request, one answer.
 """
 
 from __future__ import annotations
 
+import json
+import re
+import urllib.error
 from functools import cache
 from pathlib import Path
 
-import anthropic
-from anthropic import beta_tool
-
-from ga2model.config import DATA_DIR, MEMORY_MODEL
+from ga2model.config import DATA_DIR, VLM_MODEL
 from ga2model.extract.layout import rows, text_of
+from ga2model.extract.readers.local_vlm import _answer_text, _post
 from ga2model.extract.units import normalize
 from ga2model.ingest import discover, load_pages
+from ga2model.memory.contract import (
+    DIRECTIVE_OPS,
+    KNOWLEDGE_CLASSES,
+    Card,
+    Interpretation,
+    answer_schema,
+)
 from ga2model.memory.episodes import Directive, Scope
-from ga2model.memory.session import ChatTurn, Proposal, Session, build_preview
+from ga2model.memory.session import ChatTurn, Proposal, Session, build_preview, preview_dir
 from ga2model.memory.wiki import Evidence, Rejected, WikiEntry, check_form, check_grounded
 from ga2model.schema import Equipment, Nozzle, get_value, iter_values
 
 EQUIPMENT_FILE = "equipment.json"
-MAX_ITERATIONS = 14
-MAX_FOUND_LINES = 12
-NOZZLE_FIELDS = set(Nozzle.model_fields) - {"mark"}
-FALLBACK_BETA = "server-side-fallback-2026-07-01"
+NOZZLE_FIELDS = sorted(set(Nozzle.model_fields) - {"mark"})
+MAX_DRAWING_LINES = 25
+MAX_LINE_CHARS = 160
+MAX_HISTORY_TURNS = 8
+MAX_PREVIEW_LINES = 10
+MAX_ANSWER_TOKENS = 2048
+MIN_WORD_CHARS = 3
+SEPARATORS = re.compile(r"[\s.,']")
+TO_MM = {"mm": 1.0, "cm": 10.0, "m": 1000.0}
+ANSWER_FORMAT = (
+    "\n\n(Answer with only one JSON object, no other text, like:"
+    ' {"reply": "...", "question": "", "cards": [{"kind": "directive", "type": "add",'
+    ' "key": "support.height", "quote": "...", "scope": "this_equipment", "value": "5",'
+    ' "unit": "mm", "from_revision": "", "triggers": [], "statement": ""}]})'
+)
 
-SYSTEM = """You help an engineer correct the draft 3D model of one piece of equipment (a pressure
-vessel, column or tank) that was reconstructed from its General Arrangement drawing (GA) and data
-sheet. The engineer sees the model and the extracted data in a viewer and tells you, in Spanish
-or English, by text or voice, what is wrong.
+SYSTEM = """You turn what an engineer says about the draft 3D model of one piece of equipment
+(vessel, column, tank) into cards. The model was reconstructed from its General Arrangement
+drawing (GA) and data sheet. The engineer writes or speaks in Spanish or English.
 
-Your job is to turn the request into proposals, rebuild a preview and explain it. You cannot
-change the real model: the engineer confirms the preview with a tick, or discards it.
+A card is one of:
+- kind "directive": a change for this equipment. type:
+  - "set": the engineer states the value of a field (value + unit as they said it);
+  - "add": the engineer states an amount to add to the current value ("súmale 5", "500 mm
+    más"); value is that amount, negative to subtract ("quítale 5" -> -5). Never compute the
+    result yourself;
+  - "default": a value to use only where nothing was read;
+  - "carry_from_revision": copy what another revision read (from_revision, e.g. "rev1").
+  key: a path from VALID PATHS (`*` allowed for nozzles, e.g. nozzles.*.projection).
+  scope: "this_revision", "this_equipment" or "equipment_type".
+- kind "knowledge": how drawings are written, useful to read OTHER drawings. type: one of
+  label_alias, header_alias, value_format, datum_convention, layout_hint, equipment_convention.
+  key: the schema path or schedule column it is about. triggers: words exactly as printed in
+  DRAWING LINES. statement: one short general sentence without this equipment's numbers.
 
-Choose the kind of proposal:
-- directive: a change for this equipment, or for every equipment of a type, that a rule can apply
-  the same way every time. Ops: `set` (a value the engineer stated), `default` (fill only where
-  nothing was read), `carry_from_revision` (copy what another revision of this equipment read).
-- wiki: general knowledge about how drawings are written (a label, a schedule header, a value
-  format, a datum convention, where data sits on the sheet) that helps read *other* drawings.
-  Only for facts printed in the drawing; triggers are the exact words as printed.
-- rule: a reading bug that needs a code change; describe it precisely for a developer.
-
-Rules:
-- Use only values the engineer stated or text you found with find_text. Never invent a value.
-- Check the current value with get_value before proposing a change to it.
-- If the request is ambiguous, ask one short question instead of proposing.
-- After proposing, call preview and tell the engineer, briefly and in their language, what will
-  change. Then ask them to confirm or say what to adjust.
-- Never say a change is applied or saved: it waits for the engineer's confirmation."""
+Hard rules:
+- quote: copy, word for word, the part of the engineer's message the card comes from. If you
+  cannot quote it, do not create the card.
+- Never invent a value, a path or a printed word. Values come only from the engineer's words;
+  triggers only from DRAWING LINES.
+- Do not generalise one correction into knowledge unless the engineer says it is general
+  ("siempre", "en estos planos", "always", "in these drawings").
+- If the request is ambiguous, write one short `question` and no cards.
+- reply: one or two sentences in the engineer's language saying what you understood. Never say
+  that anything is applied or saved: the engineer confirms the preview.
+- Unused card fields are empty strings or empty lists."""
 
 
 @cache
@@ -74,8 +98,7 @@ def _documents(tag: str, revision: str) -> list[Path]:
     docs = discover(DATA_DIR).get(tag)
     if docs is None:
         return []
-    found = [p for p in (docs.ga.get(revision), docs.hdm, docs.vesor) if p]
-    return found
+    return [p for p in (docs.ga.get(revision), docs.hdm, docs.vesor) if p]
 
 
 def page_texts(tag: str, revision: str) -> list[str]:
@@ -84,6 +107,107 @@ def page_texts(tag: str, revision: str) -> list[str]:
         for path in _documents(tag, revision)
         for page in _pages(path)
     ]
+
+
+# ---------- context, built by code ----------
+def _values(eq: Equipment) -> str:
+    main = [
+        f"{p} = {v.value} {v.unit or ''} (conf {v.confidence:.2f})"
+        for p, v in iter_values(eq)
+        if not p.startswith("nozzles.") and v.known
+    ]
+    nozzles = [
+        f"{n.mark}: DN {n.size_dn.value}, {n.location.value}, elev {n.elevation.value}, "
+        f"orient {n.orientation.value}, proj {n.projection.value}"
+        for n in eq.nozzles
+    ]
+    return "\n".join(main + ["nozzles:"] + nozzles)
+
+
+def _paths(eq: Equipment) -> str:
+    plain = sorted(p for p, _ in iter_values(eq) if not p.startswith("nozzles."))
+    marks = ", ".join(n.mark for n in eq.nozzles) or "none"
+    return (
+        ", ".join(plain)
+        + f"\nnozzles.<MARK>.<field> with MARK in [{marks}] or *,"
+        + f" field in [{', '.join(NOZZLE_FIELDS)}]"
+    )
+
+
+def _drawing_lines(session: Session, text: str) -> list[tuple[str, int, str]]:
+    """(document, page, line) of the documents' lines that contain one of the engineer's words."""
+    words = {w for w in normalize(text).split() if len(w) >= MIN_WORD_CHARS}
+    found = []
+    for path in _documents(session.tag, session.revision):
+        for page in _pages(path):
+            for row in rows(page.tokens):
+                line = text_of(row)
+                if words & set(normalize(line).split()):
+                    found.append((path.name, page.number, line[:MAX_LINE_CHARS]))
+                    if len(found) >= MAX_DRAWING_LINES:
+                        return found
+    return found
+
+
+def _revisions(rev_dir: Path) -> list[str]:
+    return sorted(p.name for p in rev_dir.parent.iterdir() if (p / EQUIPMENT_FILE).exists())
+
+
+def _context(session: Session, rev_dir: Path, eq: Equipment, text: str) -> str:
+    lines = "\n".join(f"{d} p{p}: {line}" for d, p, line in _drawing_lines(session, text))
+    pending = "\n".join(f"- {p.explanation}" for p in session.pending) or "none"
+    return (
+        f"EQUIPMENT {session.tag} {session.revision} ({eq.equipment_type.value})\n"
+        f"REVISIONS: {', '.join(_revisions(rev_dir))}\n\n"
+        f"CURRENT VALUES:\n{_values(eq)}\n\nVALID PATHS:\n{_paths(eq)}\n\n"
+        f"DRAWING LINES with the engineer's words:\n{lines or 'none'}\n\n"
+        f"ALREADY PENDING (do not repeat):\n{pending}"
+    )
+
+
+# ---------- one request ----------
+def _ask(system: str, messages: list[dict]) -> Interpretation:
+    """The Databricks endpoint refuses structured output for these models, so the schema goes in
+    the prompt, the format reminder at the end of the last message, and code validates."""
+    schema = json.dumps(answer_schema())
+    last = messages[-1] | {"content": messages[-1]["content"] + ANSWER_FORMAT}
+    payload = {
+        "model": VLM_MODEL,
+        "messages": [
+            {"role": "system", "content": f"{system}\n\nAnswer JSON schema:\n{schema}"},
+            *messages[:-1],
+            last,
+        ],
+        "max_tokens": MAX_ANSWER_TOKENS,
+    }
+    choice = _post(payload)
+    text = _answer_text(choice)
+    try:
+        return Interpretation.model_validate_json(text)
+    except ValueError:
+        # The model answered in prose (it does so when it wants to ask): show it as a question,
+        # with no cards, so nothing can change on an answer the code could not check.
+        return Interpretation(reply="", question=text.strip() or "¿Puedes repetirlo?")
+
+
+# ---------- validation, by code ----------
+def _compact(text: str) -> str:
+    return SEPARATORS.sub("", normalize(text))
+
+
+def _number_text(value: float) -> str:
+    return f"{value:g}"
+
+
+def _value_in_quote(value: str, quote: str) -> bool:
+    try:
+        number = float(value.replace(",", "."))
+    except ValueError:
+        return normalize(value) in normalize(quote)
+    numbers = re.findall(r"\d+(?:[.,]\d+)*", quote)
+    candidates = {n.replace(".", "").replace(",", "") for n in numbers}
+    candidates |= {n.replace(",", ".") for n in numbers}
+    return any(_number_text(float(c)) == _number_text(number) for c in candidates)
 
 
 def _valid_path(eq: Equipment, path: str) -> bool:
@@ -96,233 +220,180 @@ def _valid_path(eq: Equipment, path: str) -> bool:
     return "*" in path and any(Directive(op="set", path=path).selects(p) for p in known)
 
 
-def _scope(session: Session, eq: Equipment, applies_to: str) -> Scope:
-    if applies_to == "this_revision":
+def _scope(session: Session, eq: Equipment, card: Card) -> Scope:
+    if card.scope == "this_revision":
         return Scope(tag=session.tag, revision=session.revision)
-    if applies_to == "equipment_type":
+    if card.scope == "equipment_type":
         return Scope(equipment_type=str(eq.equipment_type.value))
     return Scope(tag=session.tag)
 
 
-def _tools(session: Session, rev_dir: Path, publish) -> list:
-    eq = Equipment.model_validate_json((rev_dir / EQUIPMENT_FILE).read_text())
+def _number(text: str) -> float:
+    try:
+        return float(text.replace(",", "."))
+    except ValueError as err:
+        raise Rejected(f"{text!r} is not a number") from err
 
-    @beta_tool
-    def summary() -> str:
-        """Main dimensions, support and the nozzles of the current model, with confidences."""
-        main = [
-            f"{p} = {v.value} {v.unit or ''} (conf {v.confidence:.2f})"
-            for p, v in iter_values(eq)
-            if not p.startswith("nozzles.") and v.known
-        ]
-        nozzles = [
-            f"{n.mark}: DN {n.size_dn.value}, loc {n.location.value}, elev {n.elevation.value}, "
-            f"orient {n.orientation.value} (conf {n.orientation.confidence:.2f}), "
-            f"proj {n.projection.value}"
-            for n in eq.nozzles
-        ]
-        return "\n".join(main + ["nozzles:"] + nozzles)
 
-    @beta_tool
-    def get_value_info(path: str) -> str:
-        """The value at a schema path (e.g. shell.thickness, nozzles.A1.orientation), where it was
-        read and how confident the extraction is.
+def _added(card: Card, eq: Equipment) -> tuple[float, str | None]:
+    """`add`: the current value plus the stated amount, in the field's unit."""
+    current = get_value(eq, card.key)
+    if current is None or current.number is None:
+        raise Rejected(f"{card.key} has no number to add to")
+    amount = _number(card.value)
+    unit = current.unit
+    if card.unit and card.unit != unit:
+        if card.unit not in TO_MM or unit not in TO_MM:
+            raise Rejected(f"cannot add {card.unit} to a value in {unit}")
+        amount = amount * TO_MM[card.unit] / TO_MM[unit]
+    result = round(current.number + amount, 6)
+    if unit in TO_MM and result <= 0:
+        raise Rejected(f"{card.key} would be {result} {unit}: a length must stay positive")
+    return result, unit
 
-        Args:
-            path: dotted schema path.
-        """
-        value = get_value(eq, path)
-        if value is None:
-            return f"no value at {path}"
-        sources = [f"{s.document} p{s.page} '{s.raw_text}' [{s.method}]" for s in value.sources]
-        return f"{path} = {value.value} {value.unit or ''}; conf {value.confidence}; {sources}"
 
-    @beta_tool
-    def find_text(query: str) -> str:
-        """Search this equipment's documents (GA of this revision, data sheet, nozzle
-        orientation drawing) for lines of text containing `query`.
-
-        Args:
-            query: words to look for, as printed.
-        """
-        wanted, found = normalize(query), []
-        for path in _documents(session.tag, session.revision):
-            for page in _pages(path):
-                for row in rows(page.tokens):
-                    line = text_of(row)
-                    if wanted in normalize(line):
-                        found.append(f"{path.name} p{page.number} y={row[0].cy:.0f}: {line[:200]}")
-        return "\n".join(found[:MAX_FOUND_LINES]) or f"'{query}' is not printed in the documents"
-
-    @beta_tool
-    def propose_directive(
-        op: str,
-        path: str,
-        explanation: str,
-        applies_to: str = "this_equipment",
-        value: str = "",
-        unit: str = "",
-        from_revision: str = "",
-    ) -> str:
-        """Propose a deterministic change (pending until the engineer confirms).
-
-        Args:
-            op: set, default or carry_from_revision.
-            path: schema path, `*` allowed (e.g. nozzles.*.orientation).
-            explanation: why, in one sentence.
-            applies_to: this_revision, this_equipment or equipment_type.
-            value: the value for set/default, as the engineer stated it (number or text).
-            unit: unit of the value (mm, deg, kg, barg, degC), empty for text.
-            from_revision: for carry_from_revision, the revision to copy from (e.g. rev2).
-        """
-        if op not in ("set", "default", "carry_from_revision"):
-            return "rejected: op must be set, default or carry_from_revision"
-        if not _valid_path(eq, path):
-            return f"rejected: {path} is not a field of this equipment"
-        if op != "carry_from_revision" and value == "":
-            return "rejected: set and default need the value the engineer stated"
-        if op == "carry_from_revision" and not (rev_dir.parent / from_revision).is_dir():
-            return f"rejected: there is no revision {from_revision!r} of this equipment"
+def _directive(card: Card, session: Session, eq: Equipment, rev_dir: Path) -> Proposal:
+    if card.type not in DIRECTIVE_OPS:
+        raise Rejected(f"unknown operation {card.type!r}")
+    if not _valid_path(eq, card.key):
+        raise Rejected(f"{card.key} is not a field of this equipment")
+    op, unit = card.type, card.unit or None
+    if card.type == "carry_from_revision":
+        if card.from_revision not in _revisions(rev_dir):
+            raise Rejected(f"there is no revision {card.from_revision!r}")
+        value = None
+    elif card.type == "add":
+        if "*" in card.key or not _value_in_quote(card.value.lstrip("-+"), card.quote):
+            raise Rejected(f"the amount {card.value!r} is not in your words")
+        (value, unit), op = _added(card, eq), "set"
+    else:
+        if not card.value or not _value_in_quote(card.value, card.quote):
+            raise Rejected(f"the value {card.value!r} is not in your words")
         try:
-            parsed: float | str = float(value)
+            value = float(card.value.replace(",", "."))
         except ValueError:
-            parsed = value
-        directive = Directive(
-            op=op,
-            path=path,
-            value=parsed if value != "" else None,
-            unit=unit or None,
-            from_revision=from_revision or None,
-        )
-        session.pending.append(
-            Proposal(
-                kind="directive",
-                explanation=explanation,
-                directive=directive,
-                scope=_scope(session, eq, applies_to),
+            value = card.value
+    directive = Directive(
+        op=op,
+        path=card.key,
+        value=value,
+        unit=unit,
+        from_revision=card.from_revision or None,
+    )
+    said = card.value or card.from_revision
+    return Proposal(
+        kind="directive",
+        explanation=f"{card.type} {card.key} {said} {card.unit}".strip()
+        + (f" -> {value} {unit or ''}" if card.type == "add" else ""),
+        directive=directive,
+        scope=_scope(session, eq, card),
+        card=card,
+    )
+
+
+def _where(session: Session, trigger: str) -> tuple[str, int | None]:
+    wanted = normalize(trigger)
+    for path in _documents(session.tag, session.revision):
+        for page in _pages(path):
+            if wanted in normalize(" ".join(t.text for t in page.tokens)):
+                return path.name, page.number
+    return "", None
+
+
+def _knowledge(card: Card, session: Session, eq: Equipment) -> Proposal:
+    if card.type not in KNOWLEDGE_CLASSES:
+        raise Rejected(f"unknown knowledge class {card.type!r}")
+    document, page = _where(session, card.triggers[0]) if card.triggers else ("", None)
+    entry = WikiEntry(
+        type=card.type,
+        key=card.key,
+        triggers=card.triggers,
+        statement=card.statement,
+        quote=card.quote,
+        equipment_type=str(eq.equipment_type.value) if card.scope == "equipment_type" else None,
+        evidence=[
+            Evidence(
+                episode=session.id,
+                tag=session.tag,
+                revision=session.revision,
+                document=document,
+                page=page,
             )
-        )
-        return f"pending: {op} {path} ({applies_to})"
+        ],
+    )
+    check_form(entry)
+    check_grounded(entry, page_texts(session.tag, session.revision))
+    return Proposal(kind="wiki", explanation=f"{card.type} {card.key}: {card.statement}",
+                    wiki=entry, card=card)  # fmt: skip
 
-    @beta_tool
-    def propose_wiki(
-        entry_type: str,
-        key: str,
-        triggers: list[str],
-        statement: str,
-        document: str,
-        page: int,
-    ) -> str:
-        """Propose general knowledge about how drawings are written, for reading other drawings.
 
-        Args:
-            entry_type: label_alias, header_alias, value_format, datum_convention, layout_hint
-                or equipment_convention.
-            key: schema path, schedule column or topic it is about (e.g. design.pressure).
-            triggers: the exact words printed on the drawing that show it applies.
-            statement: one short general sentence, without this equipment's values.
-            document: file name where you found the triggers (from find_text).
-            page: page number where you found them.
-        """
-        try:
-            entry = WikiEntry(
-                type=entry_type,
-                key=key,
-                triggers=triggers,
-                statement=statement,
-                equipment_type=None,
-                evidence=[
-                    Evidence(
-                        episode=session.id,
-                        tag=session.tag,
-                        revision=session.revision,
-                        document=document,
-                        page=page,
-                    )
-                ],
-            )
-            check_form(entry)
-            check_grounded(entry, page_texts(session.tag, session.revision))
-        except (ValueError, Rejected) as err:
-            return f"rejected: {err}"
-        session.pending.append(Proposal(kind="wiki", explanation=statement, wiki=entry))
-        return f"pending wiki entry: {entry_type} {key}"
+def _accept(card: Card, session: Session, eq: Equipment, rev_dir: Path) -> Proposal:
+    said = _compact(session.instruction())
+    if not card.quote or _compact(card.quote) not in said:
+        raise Rejected("it does not quote what you said")
+    if card.kind == "directive":
+        return _directive(card, session, eq, rev_dir)
+    return _knowledge(card, session, eq)
 
-    @beta_tool
-    def propose_rule(task: str, explanation: str) -> str:
-        """Record a reading bug that needs a code change (for the patch agent and a developer).
 
-        Args:
-            task: precise description: which drawing pattern, which field, expected result.
-            explanation: why a directive or a wiki entry does not solve it.
-        """
-        session.pending.append(Proposal(kind="rule", explanation=explanation, rule_task=task))
-        return "pending rule task"
+def _preview_text(session: Session, rev_dir: Path, publish) -> str:
+    if not any(p.kind == "directive" for p in session.pending):
+        return ""
+    changed = build_preview(session, rev_dir, publish)
+    shown = changed[:MAX_PREVIEW_LINES]
+    more = len(changed) - len(shown)
+    lines = "\n".join(f"· {c}" for c in shown) + (f"\n· (+{more} más)" if more > 0 else "")
+    return f"\n\nVista previa:\n{lines or '· ningún valor cambia'}"
 
-    @beta_tool
-    def clear_proposals() -> str:
-        """Drop every pending proposal of this session (to start over)."""
-        session.pending.clear()
-        return "no pending proposals"
 
-    @beta_tool
-    def preview() -> str:
-        """Rebuild the model with the pending directives and list what would change."""
-        changed = build_preview(session, rev_dir, publish)
-        others = [p.kind for p in session.pending if p.kind != "directive"]
-        lines = changed[:40] + ([f"(+{len(changed) - 40} more)"] if len(changed) > 40 else [])
-        return "\n".join(lines or ["no value changes"]) + (
-            f"\nalso pending, applied on confirm: {others}" if others else ""
-        )
+def _working(session: Session, rev_dir: Path) -> Equipment:
+    """The equipment the engineer is looking at: the preview while changes are pending (so a
+    second "súmale" adds to the first), else the saved revision."""
+    preview = preview_dir(rev_dir, session) / EQUIPMENT_FILE
+    shown = preview if session.pending and preview.exists() else rev_dir / EQUIPMENT_FILE
+    return Equipment.model_validate_json(shown.read_text())
 
-    return [
-        summary,
-        get_value_info,
-        find_text,
-        propose_directive,
-        propose_wiki,
-        propose_rule,
-        clear_proposals,
-        preview,
-    ]
+
+def _replace(session: Session, proposal: Proposal) -> None:
+    """A new directive on a field replaces the pending one on the same field: the preview
+    already carries the old one, so its value is folded into the new one."""
+    if proposal.directive:
+        session.pending = [
+            p
+            for p in session.pending
+            if not p.directive or p.directive.path != proposal.directive.path
+        ]
+    session.pending.append(proposal)
 
 
 def reply(session: Session, rev_dir: Path, text: str, publish, client=None) -> str:
-    """One engineer message in, the agent's answer out; proposals land on the session."""
+    """One engineer message in, the answer out; accepted cards land on the session as pending
+    proposals. `client` is unused (kept for callers of the previous interpreter)."""
     session.turns.append(ChatTurn(role="engineer", text=text))
-    messages = [
+    eq = _working(session, rev_dir)
+    history = [
         {"role": "user" if t.role == "engineer" else "assistant", "content": t.text}
-        for t in session.turns
+        for t in session.turns[-MAX_HISTORY_TURNS:]
     ]
+    system = SYSTEM + "\n\n" + _context(session, rev_dir, eq, text)
     try:
-        client = client or anthropic.Anthropic()
-        runner = client.beta.messages.tool_runner(
-            model=MEMORY_MODEL,
-            max_tokens=16000,
-            system=SYSTEM,
-            tools=_tools(session, rev_dir, publish),
-            messages=messages,
-            max_iterations=MAX_ITERATIONS,
-            output_config={"effort": "medium"},
-            betas=[FALLBACK_BETA],
-            fallbacks="default",
-        )
-        final = None
-        for message in runner:
-            final = message
-    except anthropic.AuthenticationError:
-        return "Las credenciales de la API de Anthropic no son válidas."
-    except TypeError as err:  # the SDK raises this when no credential is configured at all
-        if "authentication" not in str(err):
-            raise
-        return "No hay credenciales de la API de Anthropic configuradas (ANTHROPIC_API_KEY)."
-    except anthropic.APIConnectionError:
-        return "No se pudo conectar con la API de Anthropic."
-    except anthropic.APIStatusError as err:
-        return f"La API de Anthropic devolvió un error ({err.status_code})."
-    if final is None or final.stop_reason == "refusal":
-        answer = "No puedo ayudar con esta petición."
-    else:
-        answer = "\n".join(b.text for b in final.content if b.type == "text").strip()
-    session.turns.append(ChatTurn(role="agent", text=answer or "(sin respuesta)"))
+        interpretation = _ask(system, history)
+    except (urllib.error.URLError, TimeoutError, ValueError) as err:
+        answer = f"No he podido consultar el modelo ({type(err).__name__}); no se ha cambiado nada."
+        session.turns.append(ChatTurn(role="agent", text=answer))
+        return answer
+    rejected = []
+    if not interpretation.question:
+        for card in interpretation.cards:
+            try:
+                _replace(session, _accept(card, session, eq, rev_dir))
+            except (Rejected, ValueError) as err:
+                rejected.append(f"· {card.type} {card.key}: {err}")
+    answer = interpretation.question or interpretation.reply
+    if rejected:
+        answer += "\n\nNo lo he apuntado:\n" + "\n".join(rejected)
+    if session.pending and not interpretation.question:
+        answer += _preview_text(session, rev_dir, publish)
+        answer += "\n\nConfirma con ✓ (o di «confirmado») o dime qué ajustar."
+    session.turns.append(ChatTurn(role="agent", text=answer))
     return answer

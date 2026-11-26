@@ -8,21 +8,25 @@ const CONFIRM_WORDS = ["confirmado", "confirmar", "confirmo", "confirmed", "conf
 
 const chat = { session: null, busy: false };
 
-document.body.insertAdjacentHTML(
+// Docked side by side with the model: a third column of <main>, open by default.
+document.querySelector("header .spacer").insertAdjacentHTML(
+  "afterend",
+  `<button id="chatOpen" class="chat-open" title="Show or hide the chat: tell the assistant what is wrong and it shows a preview before saving">Chat</button>`,
+);
+document.querySelector("main").insertAdjacentHTML(
   "beforeend",
-  `<button id="chatOpen" class="chat-open" title="Chat con el agente">Chat</button>
-  <aside id="chatPanel" class="chat-panel hidden" aria-label="Chat con el agente">
-    <header><strong>Corregir el modelo</strong><button id="chatClose" title="Cerrar">×</button></header>
-    <div id="chatLog" class="chat-log"><p class="muted">Explica qué está mal en el modelo o en los datos. Verás una vista previa antes de guardar nada.</p></div>
+  `<aside id="chatPanel" class="chat-panel" aria-label="Chat with the assistant">
+    <header><strong>Fix the model by chat</strong><button id="chatClose" title="Close">×</button></header>
+    <div id="chatLog" class="chat-log"><p class="muted">Say what is wrong in the model or the data, in your own words. You get a preview first: nothing is saved until you press Confirm.</p></div>
     <div id="chatPending" class="chat-pending hidden"></div>
     <div class="chat-actions">
-      <button id="chatConfirm" class="ok" disabled title="Confirmar los cambios">✓ Confirmar</button>
-      <button id="chatDiscard" disabled title="Descartar la vista previa">✗ Descartar</button>
+      <button id="chatConfirm" class="ok" disabled title="Save the previewed changes">✓ Confirm</button>
+      <button id="chatDiscard" disabled title="Drop the preview: nothing is saved">✗ Discard</button>
     </div>
     <form id="chatForm" class="chat-form">
-      <textarea id="chatInput" rows="2" placeholder="Ej.: las orientaciones de esta revisión son las de rev2"></textarea>
-      <button type="button" id="chatMic" title="Hablar">🎤</button>
-      <button type="submit" id="chatSend">Enviar</button>
+      <textarea id="chatInput" rows="2" placeholder="e.g. nozzle N1 is at 203°, not 0°"></textarea>
+      <button type="button" id="chatMic" title="Speak (Spanish)">🎤</button>
+      <button type="submit" id="chatSend">Send</button>
     </form>
   </aside>`,
 );
@@ -39,7 +43,7 @@ function showState(state) {
   const pending = state.pending || [];
   $("chatPending").innerHTML = pending.length
     ? `<strong>Pendiente de confirmar</strong><ul>${pending
-        .map((p) => `<li><span class="kind">${p.kind}</span> ${escapeHtml(p.directive ? `${p.directive.op} ${p.directive.path}` : p.wiki ? `${p.wiki.type} ${p.wiki.key}` : p.rule_task || "")}<div class="muted">${escapeHtml(p.explanation)}</div></li>`)
+        .map((p) => `<li><span class="kind">${p.kind}</span> ${escapeHtml(p.directive ? `${p.directive.op} ${p.directive.path}` : p.wiki ? `${p.wiki.type} ${p.wiki.key}` : "")}<div class="muted">${escapeHtml(p.explanation)}</div></li>`)
         .join("")}</ul>`
     : "";
   $("chatPending").classList.toggle("hidden", !pending.length);
@@ -54,13 +58,23 @@ async function post(path, body) {
   return response.json();
 }
 
+// Confirming republishes the JSON, the IFC and the delta (a few seconds): one request only.
 async function confirmChanges() {
-  if (!chat.session) return;
-  const state = await post(`${where()}/chat/${chat.session}/confirm`);
-  say("agent", [state.reply, ...(state.result || [])].join("\n"));
-  chat.session = null;
-  showState({ status: "confirmed", pending: [] });
-  window.dispatchEvent(new CustomEvent("ga2model:reload"));
+  if (!chat.session || chat.busy) return;
+  chat.busy = true;
+  $("chatConfirm").disabled = $("chatDiscard").disabled = $("chatSend").disabled = true;
+  say("agent pending", "Guardando…");
+  try {
+    const state = await post(`${where()}/chat/${chat.session}/confirm`);
+    say("agent", [state.reply, ...(state.result || [])].join("\n"));
+    chat.session = null;
+    showState({ status: "confirmed", pending: [] });
+    window.dispatchEvent(new CustomEvent("ga2model:reload"));
+  } finally {
+    $("chatLog").querySelector(".chat-msg.pending")?.remove();
+    chat.busy = false;
+    $("chatSend").disabled = false;
+  }
 }
 
 async function send(text) {
@@ -70,7 +84,7 @@ async function send(text) {
   if (CONFIRM_WORDS.includes(text.toLowerCase().replace(/[.!]/g, ""))) return confirmChanges();
   chat.busy = true;
   $("chatSend").disabled = true;
-  say("agent pending", "Pensando…");
+  say("agent pending", "Thinking…");
   try {
     const state = await post(`${where()}/chat`, { text, session: chat.session });
     $("chatLog").querySelector(".chat-msg.pending")?.remove();

@@ -447,12 +447,16 @@ def _row_candidates(
                 -0.25 if state == "hold" else 0.0,
             )
         )
-        # A combined cell (`WN RF`, `ANSI B16.5 RF`) also gives the facing when the row has no
-        # facing column.
+        # A combined cell (`WN RF`, `ANSI B16.5 RF`, `WN RF Serie B`) also gives the facing and
+        # the standard when the row has no column of its own for them.
         if column in ("flange_type", "standard") and "facing" not in cells:
             facing = facing_in_type(raw) or parse_facing(raw)
             if facing:
                 found.append(Candidate(f"nozzles.{mark}.facing", facing, None, source, "table"))
+        if column == "flange_type" and "standard" not in cells:
+            standard = parse_flange_standard(raw)
+            if standard:
+                found.append(Candidate(f"nozzles.{mark}.standard", standard, None, source, "table"))
     return found
 
 

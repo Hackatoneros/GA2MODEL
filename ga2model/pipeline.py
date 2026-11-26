@@ -40,7 +40,14 @@ from ga2model.ifc import validate_ifc, write_delta_ifc, write_ifc
 from ga2model.ifc.views import model_views_png
 from ga2model.ingest import TagDocuments, discover, load_pages
 from ga2model.memory import MemoryStore, apply_memory
-from ga2model.review import apply_review, load_review, review_queue, reviewed_status
+from ga2model.review import (
+    apply_review,
+    changed_after_signoff,
+    inherit_review,
+    load_review,
+    review_queue,
+    reviewed_status,
+)
 from ga2model.schema import DocumentRef, Equipment, Finding, TextChange, get_value
 from ga2model.versioning import commit, commit_delta, last_commit
 
@@ -120,15 +127,18 @@ def publish(
     review_dir = review_dir or out_dir
     eq, remembered = apply_memory(eq, review_dir, memory)
     decisions = load_review(review_dir)
+    reopened = changed_after_signoff(review_dir, decisions)
     corrected = any(
         decision["action"] == "correct"
         and ((current := get_value(eq, path)) is None or current.value != decision["value"])
         for path, decision in decisions.items()
     )
+    if previous is not None:
+        eq = inherit_review(eq, previous, decisions)
     eq = apply_review(eq, decisions)
     if corrected or remembered:
         eq = refresh_derived(eq)
-    eq.status = reviewed_status(eq)
+    eq.status = reviewed_status(eq, reopened)
     eq.findings = [f for f in eq.findings if not f.message.startswith("geometry: ")]
     out_dir.mkdir(parents=True, exist_ok=True)
     ifc_path = out_dir / IFC_FILE
@@ -171,7 +181,7 @@ def publish(
                         sources=value.sources if value else [],
                     )
                 )
-    eq.status = reviewed_status(eq)
+    eq.status = reviewed_status(eq, reopened)
     (out_dir / EQUIPMENT_FILE).write_text(eq.model_dump_json(indent=2), encoding="utf-8")
     changes = compare(previous, eq).changes if previous is not None else None
     write_ifc(eq, parts, ifc_path, changes)

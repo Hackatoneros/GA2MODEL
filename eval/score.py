@@ -173,7 +173,7 @@ def score_geometry(ours: Path, reference: Path) -> dict:
     }
     if ref.vessel_height:
         result["vessel"] = {
-            "height_error_pct": rel(mine.height, ref.vessel_height),
+            "height_error_pct": rel(mine.vessel_height or mine.height, ref.vessel_height),
             "diameter_error_pct": rel(mine.shell_diameter, ref.vessel_diameter),
             "length_error_pct": rel(mine.shell_length, ref.vessel_length),
             "reference": {
@@ -182,7 +182,7 @@ def score_geometry(ours: Path, reference: Path) -> dict:
                 "length": round(ref.vessel_length or 0, 1),
             },
             "ours": {
-                "height": round(mine.height, 1),
+                "height": round(mine.vessel_height or mine.height, 1),
                 "diameter": round(mine.shell_diameter or 0, 1),
                 "length": round(mine.shell_length or 0, 1),
             },
@@ -242,23 +242,29 @@ def match_nozzles(mine, ref) -> dict:
                 continue
             head = flange["radius"] < AXIS_NOZZLE_MM or nozzle["radius"] < AXIS_NOZZLE_MM
             turn = 0.0 if head else _angle_delta(nozzle["azimuth"], flange["azimuth"])
-            arc = math.radians(turn) * flange["radius"]
-            pairs.append((math.hypot(dz, arc), i, j, dz, turn, head, flange["radius"]))
+            # Near the axis the angle means little, but how far off the axis still does.
+            off = abs(flange["radius"] - nozzle["radius"])
+            arc = off if head else math.radians(turn) * flange["radius"]
+            pairs.append((math.hypot(dz, arc), i, j, dz, turn, head, flange["radius"], off))
     pairs.sort()
     used_ref, used_ours, matched = set(), set(), []
-    for _, i, j, dz, turn, head, radius in pairs:
+    for _, i, j, dz, turn, head, radius, off in pairs:
         if i in used_ref or j in used_ours:
             continue
         used_ref.add(i)
         used_ours.add(j)
         matched.append(
-            {"ref": i, "ours": j, "elevation": dz, "turn": turn, "head": head, "radius": radius}
-        )
+            {"ref": i, "ours": j, "elevation": dz, "turn": turn, "head": head, "radius": radius,
+             "off": off}
+        )  # fmt: skip
     turns = [m["turn"] for m in matched if not m["head"]]
     offset = statistics.median(turns) if turns else 0.0
     for match in matched:
-        residual = 0.0 if match["head"] else _angle_delta(match["turn"], offset)
-        match["arc"] = abs(math.radians(residual)) * match["radius"]
+        if match["head"]:
+            match["arc"] = match["off"]
+        else:
+            residual = _angle_delta(match["turn"], offset)
+            match["arc"] = abs(math.radians(residual)) * match["radius"]
         match["position"] = math.hypot(match["elevation"], match["arc"])
 
     def summary(key):

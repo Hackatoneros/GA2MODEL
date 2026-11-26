@@ -4,10 +4,25 @@ import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { OutlinePass } from "three/addons/postprocessing/OutlinePass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { toCreasedNormals } from "three/addons/utils/BufferGeometryUtils.js";
 import { openChangeView } from "./changes.js";
 
 const REVIEW_THRESHOLD = 0.8;
-const ROLE_COLOURS = { SHELL: 0x9fb3c8, HEAD: 0x8aa4bf, SUPPORT: 0x7d8792, NOZZLE: 0x3d8bd9 };
+const ROLE_COLOURS = {
+  SHELL: 0x9fb3c8,
+  HEAD: 0x8aa4bf,
+  SUPPORT: 0x7d8792,
+  NOZZLE: 0x3d8bd9,
+  // Pump and compressor trains: the driven machine, its driver and what joins them.
+  MACHINE: 0x9fb3c8,
+  DRIVER: 0x6f8fae,
+  GEARBOX: 0x8795a3,
+  COUPLING: 0xb08a4f,
+};
+const ROLE_NAMES = { SHELL: "shell", HEAD: "heads", SUPPORT: "support", NOZZLE: "nozzles", MACHINE: "machine", DRIVER: "driver", GEARBOX: "gearbox", COUPLING: "coupling" };
+// Faces meeting at more than this keep a sharp edge (a box, the end cap of a cylinder); below it
+// they are shaded as one curved surface (the facets of a shell or a head).
+const CREASE_ANGLE = Math.PI / 6;
 const GROUPS = ["shell", "support", "package", "design", "weights"];
 // Delta tab: colour of each kind of change, how faded the unchanged parts are, and the
 // see-through "ghost" of a part as it is in the other revision (removed, added or moved).
@@ -28,6 +43,10 @@ const state = {
   rev: null,
   eq: null,
   queue: [],
+  decisions: {}, // path -> what the engineer decided or noted (review.json)
+  tags: [], // every equipment with its kind, status and queue (the picker)
+  filter: { text: "", kind: { data: "all", review: "all" } }, // search box and chips of Data and Review
+  signed: null, // who closed the review and when, once the model is APPROVED
   deltas: [],
   selected: null,
   other: null,
@@ -38,12 +57,21 @@ const state = {
 };
 // Which Data groups are expanded, so the collapse survives re-renders (like review's openGroups).
 const openDataGroups = new Set();
+const openDeltaGroups = new Set();
 const $ = (id) => document.getElementById(id);
 const css = (name) => getComputedStyle(document.body).getPropertyValue(name).trim();
 
 async function api(path, options) {
   const response = await fetch(path, options);
-  if (!response.ok) throw new Error(await response.text());
+  if (!response.ok) {
+    // FastAPI answers {"detail": "..."}: show the sentence, not the JSON around it.
+    const text = await response.text();
+    let detail = text;
+    try {
+      detail = JSON.parse(text).detail ?? text;
+    } catch {}
+    throw new Error(typeof detail === "string" ? detail : text);
+  }
   return response.json();
 }
 
@@ -71,10 +99,40 @@ function confColour(c) {
   return getComputedStyle(document.body).getPropertyValue("--bad");
 }
 const fmt = (v) => (v.value === null || v.value === undefined ? "–" : `${v.value}${v.unit ? " " + v.unit : ""}`);
+// Where a value comes from, in plain words: the document kind, the page and how it was read.
+const METHOD_WORDS = {
+  pdf_text: "read from the text",
+  ocr: "read by OCR",
+  vector: "read from the drawing lines",
+  excel: "read from the sheet",
+  model: "read by the vision model",
+  derived: "calculated from other values",
+};
 function sourceText(s) {
   if (!s) return "";
-  const where = s.cell || (s.page ? `p${s.page}` : "");
-  return `${s.document} ${where} · ${s.method}`;
+  if (s.method === "default") return "Assumed: nobody read it";
+  if (s.method === "human") return "Typed by the engineer";
+  const where = s.cell || (s.page ? `page ${s.page}` : "");
+  return `${docKind(s.document)} ${where} · ${METHOD_WORDS[s.method] ?? s.method}`;
+}
+const confWord = (c) => (c >= REVIEW_THRESHOLD ? "high" : c >= 0.5 ? "medium" : "low");
+const confChip = (v) =>
+  `<span class="conf" style="background:${confColour(v.confidence)}" title="How sure the reading is: ${v.confidence.toFixed(2)} out of 1. Below ${REVIEW_THRESHOLD} it goes to Review.">${Math.round(v.confidence * 100)}% ${confWord(v.confidence)}</span>`;
+// Read on a document, calculated from other values, assumed by the model, or typed by the engineer.
+function origin(v) {
+  const s = v?.sources?.[0];
+  const why = s?.raw_text ? ` (${s.raw_text})` : "";
+  if (v?.review === "corrected" || s?.method === "human") return { key: "corrected", text: "corrected by engineer", why: "Typed in Review by the engineer" };
+  if (s?.method === "default") return { key: "assumed", text: "assumed", why: `Nobody read it: the model assumed it${why}` };
+  if (s?.method === "derived") return { key: "calculated", text: "calculated", why: `Calculated from other values${why}` };
+  return { key: "read", text: "read", why: "Read from the document" };
+}
+function originChip(v) {
+  const o = origin(v);
+  const chip = o.key === "read" ? "" : `<span class="chip origin-${o.key}" title="${escapeHtml(o.why)}">${o.text}</span>`;
+  // "reviewed in rev1": the decision was taken in an earlier revision and the value has not changed.
+  const kept = (v?.checks ?? []).find((c) => c.startsWith("reviewed in "))?.replace("reviewed", "");
+  return chip + (v?.review === "approved" ? `<span class="chip origin-approved">✓ approved${escapeHtml(kept ?? "")}</span>` : "");
 }
 const escapeHtml = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
@@ -94,14 +152,18 @@ function evidenceBlock(title, value) {
 }
 function showEvidence(path, value) {
   const box = $("evidence");
-  const checks = (value.checks || []).map((c) => `<span class="chip">${escapeHtml(c)}</span>`).join("");
+  state.evidencePath = path;
+  const checks = (value.checks || []).map((c) => `<span class="chip">${escapeHtml(checkWords(c))}</span>`).join("");
   box.innerHTML = `<button class="close" onclick="this.parentElement.classList.add('hidden')">✕</button>
-    <b>${escapeHtml(path)}</b> <span class="conf" style="background:${confColour(value.confidence)}">${value.confidence.toFixed(2)}</span>
-    <div>${checks}</div>${evidenceBlock("Value", value)}`;
+    <b title="${escapeHtml(path)}">${escapeHtml(valueName(path))}</b> ${confChip(value)} ${originChip(value)}
+    <div>${checks}</div>${otherReadingNote(path)}${evidenceBlock("Value", value)}${valueAt(path) ? whyBox(path) + noteBox(path) : ""}`;
+  wireNotes(box);
+  wireWhy(box);
   box.classList.remove("hidden");
 }
 function showChangeEvidence(change) {
   const box = $("evidence");
+  state.evidencePath = null;
   box.innerHTML = `<button class="close" onclick="this.parentElement.classList.add('hidden')">✕</button>
     <b>${escapeHtml(change.summary)}</b>
     <div class="evidence-pair">${evidenceBlock("Before", change.old)}${evidenceBlock("After", change.new)}</div>`;
@@ -155,6 +217,16 @@ function fieldName(path) {
   if (field === "kind") return path.startsWith("heads.") ? "head type" : path.startsWith("support") ? "support type" : "type";
   return FIELD_NAMES[field] ?? field.replaceAll("_", " ");
 }
+const cap = (t) => (t ? t[0].toUpperCase() + t.slice(1) : t);
+// The name of a value inside its object: "nozzles.B1.size_dn" -> "Size", "shell.courses.2.thickness"
+// -> "Course 2 · wall thickness". The JSON path stays in the tooltip.
+function fieldLabel(path) {
+  const parts = path.split(".");
+  const name = parts.at(-1) === "location" ? "position" : fieldName(path);
+  return cap(parts[1] === "courses" ? `course ${parts[2]} · ${name}` : name);
+}
+// With its object in front, for places that show one value alone: "Nozzle B1 · Size".
+const valueName = (path) => (path.includes(".") ? `${objectLabel(objectKey(path))} · ${fieldLabel(path)}` : fieldLabel(path));
 // "ellipsoidal_2_1" -> "ellipsoidal 2:1", "340 deg" -> "340°".
 function plainValue(v) {
   if (typeof v.value === "string") return v.value.replace(/_(\d+)_(\d+)$/, " $1:$2").replaceAll("_", " ");
@@ -162,6 +234,24 @@ function plainValue(v) {
 }
 // "support type = skirt": the value and what was read for it, so each box says what it proves.
 const markLabel = (path) => `${fieldName(path)} = ${plainValue(valueAt(path))}`;
+// On the sheet the box already shows what was read, so its label only names the value. A calculated
+// value has no place of its own: its boxes are the numbers it was worked out from.
+const markTag = (path) => (valueAt(path)?.sources?.[0]?.method === "derived" ? `${fieldLabel(path).toLowerCase()}: calculated from this` : fieldLabel(path).toLowerCase());
+// Labels of boxes on the same line of the sheet alternate above and below, so they stay readable.
+const MARK_ROW_PT = 8;
+function staggerMarks(stage, marks) {
+  const labelled = [...stage.querySelectorAll(".mark")]
+    .filter((el) => el.querySelector("span"))
+    .map((el) => ({ el, bbox: marks[el.dataset.i].bbox }))
+    .sort((a, b) => a.bbox[1] - b.bbox[1]);
+  const rows = [];
+  for (const m of labelled) {
+    const row = rows.at(-1);
+    if (row && Math.abs(m.bbox[1] - row[0].bbox[1]) <= MARK_ROW_PT) row.push(m);
+    else rows.push([m]);
+  }
+  for (const row of rows) row.sort((a, b) => a.bbox[0] - b.bbox[0]).forEach((m, i) => m.el.classList.toggle("below", i % 2 === 1));
+}
 const DOC_KINDS = { GAD: "GA drawing", HDM: "Data sheet", VESOR: "Vendor drawing", ESTRUCTURA: "Structure" };
 const docKind = (name) => DOC_KINDS[name.split("_")[0]] ?? name;
 
@@ -176,18 +266,33 @@ function drawingBox() {
   return box;
 }
 
-const closeDrawing = () => drawingBox().classList.add("hidden");
-// A click anywhere else (the list, the 3D, the tabs) closes the drawing. The value card it opens stays usable.
+// The drawing of a part sits beside the 3D (`beside`), so both can be compared; the comparison of
+// two documents (Findings) needs the whole width and covers it.
+const besideDrawing = () => $("view").classList.contains("with-drawing");
+const closeDrawing = () => {
+  drawingBox().classList.add("hidden");
+  $("view").classList.remove("with-drawing");
+};
+// The comparison closes on a click anywhere else. Beside the 3D the drawing stays while the engineer
+// turns the model or picks another part (it follows the selection): only ✕, Esc or a tab close it.
 document.addEventListener("pointerdown", (e) => {
-  if (drawingOpen() && !e.target.closest("#drawing, #evidence, .show-drawing, .see-both")) closeDrawing();
+  if (drawingOpen() && !besideDrawing() && !e.target.closest("#drawing, #evidence, .show-drawing, .see-both")) closeDrawing();
 });
 const drawingOpen = () => !drawingBox().classList.contains("hidden");
 
 // Opening the drawing or the comparison closes an open value card: one panel at a time.
 const closeEvidence = () => $("evidence").classList.add("hidden");
+// Esc closes what is on top: the drawing, then the value card, then the part panel.
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  if (drawingOpen()) closeDrawing();
+  else if (!$("evidence").classList.contains("hidden")) closeEvidence();
+  else $("selection").classList.add("hidden");
+});
 
 function openDrawing(name, paths) {
   closeEvidence();
+  $("view").classList.add("with-drawing");
   drawing.pages = drawingPages(paths);
   drawing.index = 0;
   drawing.title = name;
@@ -218,11 +323,11 @@ function renderDrawing() {
       .map((m, i) => {
         // A value read in many places (a diameter in every line of a table) is labelled once.
         const first = current.marks.findIndex((o) => o.path === m.path) === i;
-        return `<div class="mark" data-i="${i}" title="${escapeHtml(markLabel(m.path))}: “${escapeHtml(m.raw)}”">${first ? `<span>${escapeHtml(markLabel(m.path))}</span>` : ""}</div>`;
+        return `<div class="mark" data-i="${i}" title="${escapeHtml(markLabel(m.path))}: “${escapeHtml(m.raw)}”">${first ? `<span>${escapeHtml(markTag(m.path))}</span>` : ""}</div>`;
       })
       .join("");
     box.innerHTML = `${head}<div class="drawing-scroll"><div class="drawing-stage"><img alt="drawing" src="/api/drawing?${q}">${marks}</div></div>
-      <div class="muted drawing-hint">Press a red button above to jump to where that value was read · click a box for its card · wheel to zoom · drag to move</div>`;
+      <div class="muted drawing-hint">Press a red button above to jump to where that value was read · click a box for its card · wheel to zoom · drag to move · pick another part in the 3D to see its drawing</div>`;
   }
   box.classList.remove("hidden");
   box.querySelector(".close").addEventListener("click", closeDrawing);
@@ -245,6 +350,7 @@ function renderDrawing() {
         showEvidence(path, valueAt(path));
       });
     });
+    staggerMarks(stage, current.marks);
     fitDrawing(scroll, stage, img, current);
   });
   // One button per value: zoom to where it was read and flash its box; read in several places, each
@@ -262,7 +368,7 @@ function renderDrawing() {
       const el = stage.querySelector(`.mark[data-i="${i}"]`);
       stage.querySelectorAll(".mark.active").forEach((m) => m.classList.remove("active"));
       el.classList.add("active");
-      if (!el.querySelector("span")) el.insertAdjacentHTML("beforeend", `<span>${escapeHtml(markLabel(current.marks[i].path))}</span>`);
+      if (!el.querySelector("span")) el.insertAdjacentHTML("beforeend", `<span>${escapeHtml(markTag(current.marks[i].path))}</span>`);
       el.classList.remove("flash");
       void el.offsetWidth; // restart the animation
       el.classList.add("flash");
@@ -371,10 +477,56 @@ function placeDrawing(scroll, stage, img, zoom, centre) {
   scroll.scrollTop = centre.y * stage.zoom - scroll.clientHeight / 2;
 }
 
+// ---------- search and filters (Data and Review) ----------
+const FILTER_KINDS = {
+  data: [["all", "All"], ["doubtful", "Doubtful"], ["nozzles", "Nozzles only"]],
+  review: [["all", "All"], ["fill", "To fill in"], ["confirm", "To confirm"], ["nozzles", "Nozzles only"]],
+};
+// The words on screen, in the language of the screen (i18n.js), so a search in Spanish finds them.
+const say = (text) => window.ga2modelSay?.(text) ?? text;
+const filterActive = (tab) => state.filter.text.trim() !== "" || state.filter.kind[tab] !== "all";
+function passes(tab, path, v) {
+  const kind = state.filter.kind[tab];
+  if (kind === "nozzles" && !path.startsWith("nozzles.")) return false;
+  if (kind === "doubtful" && !(v && v.confidence < REVIEW_THRESHOLD)) return false;
+  if (kind === "fill" && !isGuess(v)) return false;
+  if (kind === "confirm" && isGuess(v)) return false;
+  const words = state.filter.text.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const object = objectLabel(objectKey(path));
+  const value = v && v.value !== null && v.value !== undefined ? fmt(v) : "";
+  const hay = `${object} ${say(object)} ${fieldLabel(path)} ${say(fieldLabel(path))} ${path} ${value}`.toLowerCase();
+  return words.every((w) => hay.includes(w));
+}
+const activeTab = () => document.querySelector("nav button.active")?.dataset.tab ?? "data";
+function renderFilterBar() {
+  const tab = activeTab();
+  const kinds = FILTER_KINDS[tab];
+  $("filterBar").classList.toggle("hidden", !kinds);
+  if (!kinds) return;
+  $("filterKinds").innerHTML = kinds
+    .map(([kind, label]) => `<button class="secondary${state.filter.kind[tab] === kind ? " active" : ""}" data-kind="${kind}">${label}</button>`)
+    .join("");
+  $("filterKinds").querySelectorAll("button").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      state.filter.kind[tab] = btn.dataset.kind;
+      renderFilterBar();
+      (tab === "data" ? renderData : renderReview)();
+    }),
+  );
+}
+// "12 of 398": said by the tab that is on screen, when something is filtered out.
+function showFilterCount(tab, shown, total) {
+  if (activeTab() === tab) $("filterCount").textContent = filterActive(tab) ? `${shown} of ${total}` : "";
+}
+
 // ---------- tabs ----------
 function renderData() {
   // One collapsible group per object (like the Review tab), instead of one endless table.
-  const rows = valuesOf(state.eq).filter(({ v }) => v.value !== null && v.value !== undefined);
+  const known = valuesOf(state.eq).filter(({ v }) => v.value !== null && v.value !== undefined);
+  const rows = known.filter(({ path, v }) => passes("data", path, v));
+  const filtering = filterActive("data");
+  showFilterCount("data", rows.length, known.length);
   const groups = new Map();
   for (const row of rows) {
     if (!groups.has(row.group)) groups.set(row.group, []);
@@ -383,24 +535,35 @@ function renderData() {
   const renderRow = ({ path, v }) => {
     const highlight = state.selected?.paths?.includes(path) ? " highlight" : "";
     return `<tr class="row${highlight}" data-path="${escapeHtml(path)}">
-      <td>${escapeHtml(path.split(".").slice(-1)[0])}<div class="src">${escapeHtml(sourceText(v.sources[0]))}</div></td>
-      <td>${escapeHtml(fmt(v))}${v.review !== "draft" ? ` <span class="chip">${v.review}</span>` : ""}</td>
-      <td><span class="conf" style="background:${confColour(v.confidence)}">${v.confidence.toFixed(2)}</span></td></tr>`;
+      <td title="${escapeHtml(path)}">${escapeHtml(fieldLabel(path))}<div class="src" title="${escapeHtml(v.sources[0]?.document ?? "")}">${escapeHtml(sourceText(v.sources[0]))}</div></td>
+      <td>${escapeHtml(plainValue(v))} ${originChip(v)}${otherReading(path) ? `<span class="warn-mark" title="Another reading says ${escapeHtml(otherReading(path).value)}: see Findings">⚠</span>` : ""}${noteMark(path)}</td>
+      <td>${confChip(v)}</td></tr>`;
   };
   $("tab-data").innerHTML = [...groups].map(([group, groupRows]) =>
-    `<details class="obj" data-group="${escapeHtml(group)}"${openDataGroups.has(group) ? " open" : ""}>
-      <summary><span class="obj-name">${escapeHtml(group)}</span><span class="obj-count muted">${groupRows.length} value(s)</span></summary>
-      <table>${groupRows.map(renderRow).join("")}</table></details>`,
+    `<details class="obj" data-group="${escapeHtml(group)}" data-path="${escapeHtml(groupRows[0].path)}"${filtering || openDataGroups.has(group) ? " open" : ""}>
+      <summary><span class="obj-name">${escapeHtml(group === "design" ? "Design data" : cap(group))}</span><span class="obj-count muted">${groupRows.length} value${groupRows.length > 1 ? "s" : ""}</span></summary>
+      <table><tr><th>Value</th><th>What was read</th><th>Confidence</th></tr>${groupRows.map(renderRow).join("")}</table></details>`,
   ).join("");
-  $("tab-data").querySelectorAll("tr.row").forEach((tr) =>
-    tr.addEventListener("click", () => showEvidence(tr.dataset.path, valueAt(tr.dataset.path))),
+  const key = (c, text) => `<span><span class="swatch" style="background:${confColour(c)}"></span>${text}</span>`;
+  $("tab-data").insertAdjacentHTML(
+    "afterbegin",
+    `${rows.length ? "" : `<p class="muted">Nothing matches the search.</p>`}<div class="data-legend"><b>Confidence</b>${key(1, `high: ${REVIEW_THRESHOLD * 100}% or more`)}${key(0.6, `medium: 50 to ${REVIEW_THRESHOLD * 100}%, goes to Review`)}${key(0, "low: under 50%, or assumed")}</div>`,
   );
-  $("tab-data").querySelectorAll("details.obj").forEach((group) =>
+  $("tab-data").querySelectorAll("tr.row").forEach((tr) =>
+    tr.addEventListener("click", () => {
+      showObject(tr.dataset.path);
+      showEvidence(tr.dataset.path, valueAt(tr.dataset.path));
+    }),
+  );
+  $("tab-data").querySelectorAll("details.obj").forEach((group) => {
     group.addEventListener("toggle", () => {
       if (group.open) openDataGroups.add(group.dataset.group);
       else openDataGroups.delete(group.dataset.group);
-    }),
-  );
+    });
+    group.querySelector("summary").addEventListener("click", () => {
+      if (!group.open) showObject(group.dataset.path);
+    });
+  });
 }
 
 // ---------- review by object ----------
@@ -416,18 +579,26 @@ const OBJECT_LABELS = {
   "heads.top": "Top head",
   "heads.bottom": "Bottom head",
   support: "Support",
+  package: "Package",
   general: "General",
   design: "Design data",
   weights: "Weights",
 };
-const objectLabel = (key) => OBJECT_LABELS[key] ?? `Nozzle ${key.split(".")[1]}`;
+const objectLabel = (key) => OBJECT_LABELS[key] ?? (key.startsWith("nozzles.") ? `Nozzle ${key.split(".")[1]}` : cap(key));
 // Geometry first (shell, heads, support, nozzles by mark), then the objects with no 3D part.
-const OBJECT_ORDER = ["shell", "heads.top", "heads.bottom", "support", "nozzles", "general", "design", "weights"];
-const objectRank = (key) => OBJECT_ORDER.indexOf(key.startsWith("nozzles.") ? "nozzles" : key);
+const OBJECT_ORDER = ["shell", "heads.top", "heads.bottom", "support", "package", "nozzles", "general", "design", "weights"];
+const objectRank = (key) => {
+  const rank = OBJECT_ORDER.indexOf(key.startsWith("nozzles.") ? "nozzles" : key);
+  return rank < 0 ? OBJECT_ORDER.length : rank;
+};
 
 // Every object of the equipment with its queued paths: an object with none left is "no pending".
 function reviewObjects() {
-  const keys = [...new Set(valuesOf(state.eq).map(({ path }) => objectKey(path)))];
+  // An object with no value at all and nothing asked of it (the package box of a vessel) is left out.
+  const known = new Set(valuesOf(state.eq).filter(({ v }) => v && v.value !== null && v.value !== undefined).map(({ path }) => objectKey(path)));
+  const keys = [...new Set(valuesOf(state.eq).map(({ path }) => objectKey(path)))].filter(
+    (key) => known.has(key) || state.queue.some((p) => objectKey(p) === key) || state.decisions[key],
+  );
   keys.sort((a, b) => objectRank(a) - objectRank(b) || a.localeCompare(b, undefined, { numeric: true }));
   return keys.map((key) => ({ key, pending: state.queue.filter((p) => objectKey(p) === key) }));
 }
@@ -436,6 +607,56 @@ function reviewObjects() {
 // only a value to fill in.
 const isGuess = (v) => !v || v.value === null || v.value === undefined || v.sources[0]?.method === "default";
 
+// Fields that only take a number: decided by the field, not by what it holds now (an empty
+// elevation is still a number). Mirrors NUMBER_FIELDS in viewer/app.py, which checks again.
+const NUMBER_FIELDS = new Set(
+  "size_dn elevation orientation projection offset wall_thickness inner_diameter thickness tangent_length depth height spacing length width base_height pressure temperature corrosion_allowance empty operating test full".split(" "),
+);
+const SIGNED_FIELDS = new Set(["elevation", "temperature", "pressure"]); // may be below zero
+const ANGLE_FIELDS = new Set(["orientation"]);
+const NUMBER_TEXT = /^[+-]?\d+([.,]\d+)?$/; // 1250, 12.5 or 12,5
+const lastPart = (path) => path.split(".").pop();
+const isNumberField = (path) => NUMBER_FIELDS.has(lastPart(path));
+// What is wrong with what was typed in a number field, in words; null when it can be saved.
+function numberProblem(path, text) {
+  const field = lastPart(path);
+  if (!NUMBER_FIELDS.has(field) || !text) return null;
+  if (!NUMBER_TEXT.test(text)) {
+    const unit = valueAt(path)?.unit;
+    return `“${text}” is not a number: type only the number, like 1250 or 12.5${unit ? ` (it is already in ${unit === "deg" ? "degrees" : unit})` : ""}`;
+  }
+  const number = Number(text.replace(",", "."));
+  if (ANGLE_FIELDS.has(field)) return number < 0 || number > 360 ? "an angle goes from 0 to 360" : null;
+  return number < 0 && !SIGNED_FIELDS.has(field) ? "this value cannot be negative" : null;
+}
+// A typed number as the program writes it, so "13415,0" is the same as the 13415 that was read.
+const typedValue = (path, text) => (isNumberField(path) && NUMBER_TEXT.test(text) ? String(Number(text.replace(",", "."))) : text);
+// Says it under the box without redrawing the card, so what was typed stays there to be fixed.
+function typedNote(card, problem) {
+  const input = card.querySelector("input");
+  input.classList.toggle("invalid", Boolean(problem));
+  let note = card.querySelector(".typed-note");
+  if (!problem) return note?.remove();
+  if (!note) {
+    note = document.createElement("div");
+    note.className = "error-note typed-note";
+    input.closest(".actions").after(note);
+  }
+  note.textContent = `Not saved: ${problem}`;
+}
+
+// Why a value waits in Review, in one line: the engineer should know what is being asked.
+function whyQueued(path, v) {
+  if (isFlagged(path)) return "it was marked as wrong";
+  if ((v?.checks ?? []).some((c) => c.startsWith("changed since reviewed"))) return "it changed since it was reviewed in an earlier revision";
+  if (!v || v.value === null || v.value === undefined) return REQUIRED.includes(path) ? "nobody read it, and the 3D cannot be built without it" : "nobody read it";
+  if (v.sources[0]?.method === "default") return "nobody read it: the 3D uses an assumed value";
+  if (otherReading(path)) return "two readings disagree";
+  if (state.eq.findings.some((f) => f.path === path && f.message.startsWith("geometry: "))) return "the 3D had to adapt it";
+  return `the reading is not sure enough (${Math.round(v.confidence * 100)}%, under ${REVIEW_THRESHOLD * 100}%)`;
+}
+const queuedLine = (path, v) => `<div class="queue-why">In the queue because ${escapeHtml(whyQueued(path, v))}.</div>`;
+
 function guessCard(path, v, off) {
   const assumed = v?.value !== null && v?.value !== undefined;
   const why = v?.sources[0]?.raw_text;
@@ -443,26 +664,27 @@ function guessCard(path, v, off) {
   const text = assumed
     ? `Not read from the drawing: the model assumes <b>${escapeHtml(fmt(v))}</b>${why ? ` (${escapeHtml(why)})` : ""}.`
     : "Not read from the drawing.";
-  return `<h3>${escapeHtml(path)} <span class="chip missing">missing, fill it in</span>${required}</h3>
-      <div class="muted">${text}</div>
+  return `<h3 title="${escapeHtml(path)}">${escapeHtml(fieldLabel(path))} <span class="chip missing">${assumed ? "assumed, not read" : "missing, fill it in"}</span>${required}</h3>
+      ${queuedLine(path, v)}<div class="muted">${text}</div>
       <div class="actions">
         <input type="text" placeholder="${assumed ? `assumed ${escapeHtml(fmt(v))}` : "value"}"${off}>
         <button data-act="correct"${off}>Fill in</button>
-      </div>`;
+      </div>
+      <div class="implies">Fill in saves what you type as a value given by the engineer. It can be undone from the value's card in Data.</div>`;
 }
 
 function readCard(path, v, off) {
   const s = v.sources[0];
   const url = evidenceUrl(s);
   const derived = s?.method === "derived" ? `<div class="muted">Derived from other values: approve it if they are right.</div>` : "";
-  return `<h3>${escapeHtml(path)} <span class="conf" style="background:${confColour(v.confidence)}">${v.confidence.toFixed(2)}</span></h3>
-      <div>${escapeHtml(fmt(v))} <span class="src">${escapeHtml(sourceText(s))} “${escapeHtml(s?.raw_text ?? "")}”</span></div>
-      ${derived}${url ? `<img src="${url}" alt="evidence" loading="lazy">` : ""}
+  return `<h3 title="${escapeHtml(path)}">${escapeHtml(fieldLabel(path))} ${confChip(v)} ${originChip(v)}</h3>
+      ${queuedLine(path, v)}<div><b>${escapeHtml(plainValue(v))}</b> <span class="src" title="${escapeHtml(s?.document ?? "")}">${escapeHtml(sourceText(s))} “${escapeHtml(s?.raw_text ?? "")}”</span></div>
+      ${derived}${otherReadingNote(path)}${url ? `<img src="${url}" alt="evidence" loading="lazy">` : ""}
       <div class="actions">
-        <button data-act="approve"${off}>Approve</button>
-        <input type="text" placeholder="corrected value" value="${escapeHtml(v.value ?? "")}"${off}>
-        <button class="secondary" data-act="correct"${off}>Correct</button>
-      </div>`;
+        <input type="text" title="Right as it is? Press Confirm. Wrong? Type the right value, then press the button" value="${escapeHtml(v.value ?? "")}"${off}>
+        <button data-act="confirm"${off}>Confirm</button>
+      </div>
+      <div class="implies">Confirm keeps this value and records it as approved by you. Type another value to save it as your correction. Either can be undone from the value's card in Data.</div>`;
 }
 
 // Why an object has no mesh: data with no part, a nozzle the drawing deletes or a sensor (both left out
@@ -484,7 +706,9 @@ function reviewCard(path) {
       ? `<div class="error-note">Not saved: ${escapeHtml(state.reviewErrors.get(path))}</div>`
       : "";
   const body = isGuess(v) ? guessCard(path, v, off) : readCard(path, v, off);
-  return `<div class="card${busy ? " saving" : ""}${isGuess(v) ? " guess" : ""}" data-path="${escapeHtml(path)}">${body}${note}</div>`;
+  const asked = (v?.checks ?? []).find((c) => c.startsWith("changed since reviewed"));
+  const again = asked ? `<div class="warn-note">↻ ${escapeHtml(cap(asked))}: check it again.</div>` : "";
+  return `<div class="card${busy ? " saving" : ""}${isGuess(v) ? " guess" : ""}${isFlagged(path) ? " flagged" : ""}" data-path="${escapeHtml(path)}">${again}${body}${note}${v ? whyBox(path) + noteBox(path, "value", true) : ""}</div>`;
 }
 
 // Decisions go to the server one at a time: each one rewrites review.json and the outputs, so two
@@ -498,6 +722,7 @@ function send(paths, url, body) {
     state.saving.set(path, "queued");
   });
   renderReview();
+  refreshPanels();
   // The user may switch equipment or revision while this waits: then it must not touch the new one.
   const stillHere = () => state.tag === tag && state.rev === rev;
   decisions = decisions.then(async () => {
@@ -508,7 +733,7 @@ function send(paths, url, body) {
       const res = await api(`/api/${tag}/${rev}/${url}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ ...body, by: reviewer() || null }),
       });
       if (!stillHere()) return;
       paths.forEach((path) => state.saving.delete(path));
@@ -516,6 +741,8 @@ function send(paths, url, body) {
       const [deltas] = await Promise.all([api(`/api/${tag}/deltas`), loadMeshes()]);
       state.deltas = deltas;
       renderDelta();
+      refreshPanels();
+      showSaved();
     } catch (err) {
       if (!stillHere()) return;
       paths.forEach((path) => {
@@ -523,8 +750,58 @@ function send(paths, url, body) {
         state.reviewErrors.set(path, err.message);
       });
       renderReview();
+      refreshPanels();
     }
   });
+}
+
+// Who is reviewing: typed once in the header, remembered by the browser, saved with every decision.
+const reviewer = () => $("reviewer").value.trim();
+const isFlagged = (path) => state.decisions[path]?.action === "flag";
+// "Something is wrong here" without knowing the right value, or a note for whoever comes next. On a
+// value or on a whole part (`path` is then the object key, e.g. "nozzles.B1").
+function noteBox(path, what = "value", quiet = false) {
+  const d = state.decisions[path] ?? {};
+  const flagged = d.action === "flag";
+  const who = d.by ? ` by ${escapeHtml(d.by)}` : "";
+  const line =
+    flagged || d.note
+      ? `<div class="${flagged ? "flag-note" : "kept-note"}">${flagged ? "⚑ Marked as wrong" : "✎ Note"}${who}${d.note ? `: ${escapeHtml(d.note)}` : ""}</div>`
+      : "";
+  // `quiet`: inside a Review card, which already says it is saving or why it failed.
+  // A decision of this revision can be taken back: the value returns to how it was before it.
+  const decided = d.action === "approve" || d.action === "correct";
+  const decision = decided
+    ? `<div class="decided-note">${d.action === "approve" ? "✓ Approved" : "✎ Corrected"}${d.signing ? " at sign-off" : ""}${who}${d.at ? ` · ${escapeHtml(dateTime(d.at))}` : ""}
+        <button class="secondary undo" data-note-act="undo" title="Take this decision back: the value returns to how it was before">Undo</button></div>`
+    : "";
+  const busy = !quiet && state.saving.has(path) ? `<div class="saving-note">Saving…</div>` : "";
+  const error = !quiet && state.reviewErrors.has(path) ? `<div class="error-note">Not saved: ${escapeHtml(state.reviewErrors.get(path))}</div>` : "";
+  return `<div class="note-box" data-note-path="${escapeHtml(path)}">${decision}${line}
+    <details><summary>${flagged ? "Change the note or remove the mark" : `Is this ${what} wrong, or not sure? Mark it or leave a note`}</summary>
+      <div class="actions"><input type="text" class="note-input" placeholder="e.g. check with the vendor" value="${escapeHtml(d.note ?? "")}">
+        ${flagged ? `<button class="secondary" data-note-act="unflag">Remove the mark</button>` : `<button class="secondary flag" data-note-act="flag">Mark as wrong</button>`}
+        <button class="secondary" data-note-act="note">Save note</button></div>
+    </details>${busy}${error}</div>`;
+}
+function wireNotes(root) {
+  root.querySelectorAll("[data-note-act]").forEach((btn) =>
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const box = btn.closest(".note-box");
+      const path = box.dataset.notePath;
+      const action = btn.dataset.noteAct;
+      const note = box.querySelector(".note-input").value.trim();
+      send([path], "review", { path, action, ...(action === "unflag" || action === "undo" ? {} : { note }) });
+    }),
+  );
+  // The 3D and the lists behind must not react to a click or a key inside the box.
+  root.querySelectorAll(".note-box").forEach((box) => box.addEventListener("click", (e) => e.stopPropagation()));
+}
+// The part panel and the value card show review state too: redraw them when it changes.
+function refreshPanels() {
+  renderSelection();
+  if (state.evidencePath && !$("evidence").classList.contains("hidden") && valueAt(state.evidencePath)) showEvidence(state.evidencePath, valueAt(state.evidencePath));
 }
 
 const decide = (path, action, value) => send([path], "review", { path, action, value });
@@ -545,13 +822,44 @@ function markSelectedGroup() {
 // 3D -> list: open the object of the clicked part, bring it into view and flash it.
 function revealGroup(key) {
   state.openGroups.clear();
-  if (reviewObjects().find((o) => o.key === key)?.pending.length) state.openGroups.add(key);
+  state.openGroups.add(key);
   renderReview();
   const group = reviewGroup(key);
   if (!group) return;
   group.scrollIntoView({ block: "nearest", behavior: "smooth" });
   group.classList.add("flash");
   setTimeout(() => group.classList.remove("flash"), 1200);
+}
+
+// 3D -> list, on any tab: the object of the clicked part unfolds on the left and comes into view.
+function revealInList(key) {
+  const tab = document.querySelector("nav button.active")?.dataset.tab;
+  if (tab === "review") return revealGroup(key);
+  markSelectedGroup();
+  const flash = (el) => {
+    el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    el.classList.add("flash");
+    setTimeout(() => el.classList.remove("flash"), 1200);
+  };
+  if (tab === "data") {
+    const groups = [...$("tab-data").querySelectorAll("details.obj")];
+    const mine = groups.find((g) => [...g.querySelectorAll("tr.row")].some((tr) => objectKey(tr.dataset.path) === key));
+    if (!mine) return;
+    // One object open at a time, like Review, so the one just clicked is the one in sight.
+    groups.forEach((g) => (g.open = g === mine));
+    flash(mine);
+  } else if (tab === "delta") {
+    const groups = [...$("tab-delta").querySelectorAll("details.obj")];
+    const mine = groups.find((g) => g.dataset.key === key);
+    if (!mine) return;
+    groups.forEach((g) => (g.open = g === mine));
+    flash(mine);
+  } else if (tab === "findings") {
+    const card = [...$("tab-findings").querySelectorAll(".card.finding")].find((c) => objectKey(state.eq.findings[c.dataset.i].path) === key);
+    if (!card) return;
+    card.closest("details").open = true;
+    flash(card);
+  }
 }
 
 const readPaths = (pending) => pending.filter((p) => !isGuess(valueAt(p)));
@@ -568,21 +876,146 @@ function validateBar(key, pending, missing) {
     ${error ? `<div class="error-note">${escapeHtml(error)}</div>` : ""}</div>`;
 }
 
+const dateTime = (at) => new Date(at).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+// What the engineer has decided in this revision, counted: for the sign-off and the saved points.
+function reviewCounts(since = "") {
+  const mine = Object.values(state.decisions).filter((d) => !d.signing && d.at > since);
+  const count = (action) => mine.filter((d) => d.action === action).length;
+  return { approved: count("approve"), corrected: count("correct"), flagged: count("flag"), notes: Object.values(state.decisions).filter((d) => d.note).length };
+}
+// A small window that asks before something goes on the record: who, an optional comment and, for a
+// sign-off, a statement to tick. Resolves to { by, comment }, or null when cancelled.
+function askRecord({ title, rows, statement, confirm }) {
+  let box = $("recordDialog");
+  if (!box) {
+    box = document.createElement("dialog");
+    box.id = "recordDialog";
+    document.body.appendChild(box);
+  }
+  box.innerHTML = `<h3>${escapeHtml(title)}</h3>
+    <table>${rows.map(([name, value]) => `<tr><td>${escapeHtml(name)}</td><td><b>${escapeHtml(value)}</b></td></tr>`).join("")}</table>
+    <label>Name <input type="text" class="by" value="${escapeHtml(reviewer())}" placeholder="your name"></label>
+    <label>Comment (optional) <textarea class="comment" rows="2" placeholder="e.g. support still to check with the vendor"></textarea></label>
+    ${statement ? `<label class="tick"><input type="checkbox" class="agree"> ${escapeHtml(statement)}</label>` : ""}
+    <div class="actions"><button class="secondary" data-go="cancel">Cancel</button><button data-go="ok">${escapeHtml(confirm)}</button></div>`;
+  const ok = box.querySelector('[data-go="ok"]');
+  const ready = () => (ok.disabled = !box.querySelector(".by").value.trim() || (statement && !box.querySelector(".agree").checked));
+  box.querySelectorAll("input").forEach((el) => el.addEventListener("input", ready));
+  ready();
+  box.showModal();
+  return new Promise((resolve) => {
+    const close = (result) => {
+      box.close();
+      resolve(result);
+    };
+    box.addEventListener("cancel", () => resolve(null), { once: true });
+    box.querySelector('[data-go="cancel"]').addEventListener("click", () => close(null));
+    ok.addEventListener("click", () => {
+      const by = box.querySelector(".by").value.trim();
+      $("reviewer").value = by;
+      localStorage.setItem("ga2model.reviewer", by);
+      close({ by, comment: box.querySelector(".comment").value.trim() });
+    });
+  });
+}
+async function signOff() {
+  const { approved, corrected, notes } = reviewCounts();
+  const rest = valuesOf(state.eq).filter(({ v }) => v && v.value !== null && v.value !== undefined && v.review === "draft").length;
+  const answer = await askRecord({
+    title: `Sign off ${state.tag} ${state.rev}`,
+    rows: [
+      ["Approved by you, one by one", approved],
+      ["Corrected or filled in by the engineer", corrected],
+      ["Read with high confidence: approved by this sign-off, not checked one by one", rest],
+      ["Notes left on values or parts", notes],
+    ],
+    statement: "I have checked this model against the drawing and the data sheet.",
+    confirm: "Sign off",
+  });
+  if (answer) send([SIGN], "review/sign", { comment: answer.comment });
+}
+// Every decision is saved when it is taken; this marks on the record where the reviewer stopped.
+async function saveProgress() {
+  const last = state.record.at(-1)?.at ?? "";
+  const { approved, corrected, flagged } = reviewCounts(last);
+  const answer = await askRecord({
+    title: `Save progress on ${state.tag} ${state.rev}`,
+    rows: [
+      [last ? "Approved since the last save" : "Approved so far", approved],
+      [last ? "Corrected since the last save" : "Corrected so far", corrected],
+      [last ? "Flagged as wrong since the last save" : "Flagged as wrong so far", flagged],
+      ["Still to check", state.queue.length],
+    ],
+    confirm: "Save progress",
+  });
+  if (!answer) return;
+  const { tag, rev } = state;
+  const res = await api(`/api/${tag}/${rev}/review/checkpoint`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(answer) });
+  if (state.tag !== tag || state.rev !== rev) return;
+  await applyEquipment(res);
+  showSaved("✓ Progress saved on the record");
+}
+let savedTimer = null;
+function showSaved(text = "✓ Saved") {
+  $("savedNote").textContent = text;
+  $("savedNote").classList.remove("hidden");
+  clearTimeout(savedTimer);
+  savedTimer = setTimeout(() => $("savedNote").classList.add("hidden"), 2500);
+}
+
+// Sign-off: with the queue empty, one button approves the values that never needed a check and
+// closes the review in the name of who signs.
+const SIGN = "sign"; // key of the signing request in state.saving / state.reviewErrors
+function reviewSummary(objects) {
+  const when = (at) => new Date(at).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  if (state.eq.status === "APPROVED") {
+    const who = state.signed?.by ? ` by <b>${escapeHtml(state.signed.by)}</b>` : "";
+    const comment = state.signed?.comment ? `<div class="kept-note">“${escapeHtml(state.signed.comment)}”</div>` : "";
+    return `<div class="sign-box done"><b>✓ Checked and signed off</b>${who}${state.signed ? ` · ${when(state.signed.at)}` : ""}${comment}<div class="muted">Every value of this revision is approved or corrected by the engineer. A correction from now on reopens it.</div></div>`;
+  }
+  if (state.queue.length) {
+    const open = objects.filter((o) => o.pending.length).length;
+    return `<p class="obj-summary"><b>${open} of ${objects.length} objects</b> still have values to check (${state.queue.length} values).</p>
+      <p class="keys-hint">Keyboard: <kbd>←</kbd> <kbd>→</kbd> previous / next object · <kbd>A</kbd> confirm · <kbd>C</kbd> correct</p>`;
+  }
+  const rest = valuesOf(state.eq).filter(({ v }) => v && v.value !== null && v.value !== undefined && v.review === "draft").length;
+  const marked = Object.entries(state.decisions).filter(([, d]) => d.action === "flag").map(([path]) => objectLabel(objectKey(path)));
+  const blocked = marked.length ? `<div class="error-note">Marked as wrong: ${escapeHtml([...new Set(marked)].join(", "))}. Solve it or remove the mark before signing.</div>` : "";
+  const busy = state.saving.has(SIGN);
+  const again = state.reopened ? `<div class="warn-note">Signed off by ${escapeHtml(state.reopened.by)} on ${escapeHtml(dateTime(state.reopened.at))}, and changed since: it has to be signed again.</div>` : "";
+  const error = state.reviewErrors.has(SIGN) ? `<div class="error-note">Not signed: ${escapeHtml(state.reviewErrors.get(SIGN))}</div>` : "";
+  return `<div class="sign-box"><b>Nothing left to check.</b>
+    <div class="muted">${rest ? `${rest} more value${rest === 1 ? " was" : "s were"} read with high confidence and never needed a check. Signing off approves ${rest === 1 ? "it" : "them"} too and marks this revision as APPROVED.` : "Signing off marks this revision as APPROVED."}</div>
+    ${again}${blocked}<button class="sign"${busy || marked.length ? " disabled" : ""}>${busy ? "Signing…" : "Sign off…"}</button>${error}</div>`;
+}
+
 function renderReview() {
   const objects = reviewObjects();
-  const open = objects.filter((o) => o.pending.length).length;
-  const groups = objects.map(({ key, pending }) => {
-    const status = pending.length ? `<span class="obj-state draft">draft</span>` : `<span class="obj-state done">no pending</span>`;
+  const filtering = filterActive("review");
+  let shownCount = 0;
+  const groups = objects.map(({ key, pending: all }) => {
+    // With a search or a filter on, only what matches is listed (and can be validated at once).
+    const pending = all.filter((p) => passes("review", p, valueAt(p)));
+    shownCount += pending.length;
+    if (filtering && !pending.length) return "";
+    const mine = valuesOf(state.eq).filter(({ path, v }) => objectKey(path) === key && v);
+    const marked = isFlagged(key) || mine.some(({ path }) => isFlagged(path));
+    const checked = mine.some(({ v }) => v.review !== "draft");
+    const status = marked
+      ? `<span class="obj-state flagged">⚑ marked as wrong</span>`
+      : pending.length
+        ? `<span class="obj-state draft">to check</span>`
+        : `<span class="obj-state done">${checked ? "✓ checked" : "nothing to check"}</span>`;
     const missing = pending.filter((p) => isGuess(valueAt(p))).length;
-    const count = pending.length ? `${pending.length} pending${missing ? ` · ${missing} missing` : ""}` : "";
+    const count = pending.length ? `${pending.length} to check${missing ? ` · ${missing} to fill in` : ""}` : "";
     const noPart = state.meshKeys && !state.meshKeys.has(key) ? `<span class="obj-flag">${noPartReason(key)}</span>` : "";
-    return `<details class="obj" data-key="${escapeHtml(key)}"${state.openGroups.has(key) && pending.length ? " open" : ""}>
+    return `<details class="obj" data-key="${escapeHtml(key)}"${filtering || state.openGroups.has(key) ? " open" : ""}>
       <summary><span class="obj-name">${escapeHtml(objectLabel(key))}</span>${noPart}<span class="obj-count muted">${count}</span>${status}</summary>
-      ${validateBar(key, pending, missing)}${pending.map(reviewCard).join("")}</details>`;
+      ${validateBar(key, pending, missing)}${pending.map(reviewCard).join("")}
+      <div class="card part-note">${noteBox(key, "whole part")}</div></details>`;
   });
-  const summary = state.queue.length
-    ? `<p class="obj-summary"><b>${open} of ${objects.length} objects</b> still have values to review (${state.queue.length} values).</p>`
-    : `<p class="muted">Nothing left to review: the model is APPROVED.</p>`;
+  showFilterCount("review", shownCount, state.queue.length);
+  const summary = reviewSummary(objects) + (filtering && !shownCount ? `<p class="muted">Nothing matches the search.</p>` : "");
   $("tab-review").innerHTML = summary + groups.join("");
   $("tab-review").querySelectorAll("details.obj").forEach((group) => {
     group.addEventListener("toggle", () => {
@@ -607,6 +1040,9 @@ function renderReview() {
     });
   });
   markSelectedGroup();
+  wireNotes($("tab-review"));
+  wireWhy($("tab-review"));
+  $("tab-review").querySelector("button.sign")?.addEventListener("click", signOff);
   $("tab-review").querySelectorAll("button.validate").forEach((btn) =>
     btn.addEventListener("click", () => {
       const key = btn.dataset.key;
@@ -617,28 +1053,47 @@ function renderReview() {
         return card.querySelector("input").value.trim() !== String(valueAt(card.dataset.path)?.value ?? "");
       });
       if (edited.length) {
-        state.reviewErrors.set(`object:${key}`, `you changed ${edited.length} box${edited.length > 1 ? "es" : ""}: press Correct on it first, or put the value back`);
+        state.reviewErrors.set(`object:${key}`, `you changed ${edited.length} box${edited.length > 1 ? "es" : ""}: press Save correction on it first, or put the value back`);
         return renderReview();
       }
       state.reviewErrors.delete(`object:${key}`);
       validateObject(reads);
     }),
   );
-  $("tab-review").querySelectorAll(".card").forEach((card) => {
-    card.querySelectorAll("button").forEach((btn) =>
+  // The button says what it will do: confirm what was read, or save what was typed instead.
+  $("tab-review").querySelectorAll('.card[data-path] button[data-act="confirm"]').forEach((btn) => {
+    const input = btn.closest(".card").querySelector("input");
+    const read = String(valueAt(btn.closest(".card").dataset.path)?.value ?? "");
+    input.addEventListener("input", () => {
+      const edited = typedValue(btn.closest(".card").dataset.path, input.value.trim()) !== read;
+      btn.textContent = edited ? "Save correction" : "Confirm";
+      btn.classList.toggle("correcting", edited);
+    });
+  });
+  $("tab-review").querySelectorAll(".card[data-path]").forEach((card) => {
+    card.addEventListener("click", (e) => {
+      if (!e.target.closest("button, input, summary, img")) showObject(card.dataset.path);
+    });
+    card.querySelector(".actions input")?.addEventListener("input", (e) => typedNote(card, numberProblem(card.dataset.path, e.target.value.trim())));
+    card.querySelectorAll("button[data-act]").forEach((btn) =>
       btn.addEventListener("click", () => {
-        const value = card.querySelector("input").value.trim();
+        const typed = card.querySelector("input").value.trim();
+        const problem = numberProblem(card.dataset.path, typed);
+        if (problem) return typedNote(card, problem);
+        const value = typedValue(card.dataset.path, typed);
         if (btn.dataset.act === "correct" && !value) {
           state.reviewErrors.set(card.dataset.path, "type a value first");
           return renderReview();
         }
-        // Approve keeps the value that was read: an edited box would be silently thrown away.
-        const read = valueAt(card.dataset.path)?.value;
-        if (btn.dataset.act === "approve" && value !== String(read ?? "")) {
-          state.reviewErrors.set(card.dataset.path, `you changed it to "${value}": press Correct to save that, or put back ${read}`);
+        // One button for a value that was read: untouched, it approves what was read; edited, it
+        // saves what the engineer typed as a correction.
+        const read = String(valueAt(card.dataset.path)?.value ?? "");
+        if (btn.dataset.act === "confirm" && !value) {
+          state.reviewErrors.set(card.dataset.path, `type the right value, or put back ${read}`);
           return renderReview();
         }
-        decide(card.dataset.path, btn.dataset.act, value);
+        const action = btn.dataset.act === "confirm" ? (value === read ? "approve" : "correct") : btn.dataset.act;
+        decide(card.dataset.path, action, value);
       }),
     );
   });
@@ -665,6 +1120,27 @@ function conflictSides(f) {
     return { raw: value, value: plainText(value), docs: names, source: pick(from), where: [...new Set(names.map(docKind))].join(" + ") };
   };
   return { a: side(m[1], m[2], (l) => l[0]), b: side(m[3], m[4], (l) => l[l.length - 1]), older: !!m[5] };
+}
+// Another reading of the same value that disagrees, while the engineer has not chosen: Review and the
+// part panel warn about it, Findings has both side by side.
+function otherReading(path) {
+  if (valueAt(path)?.review !== "draft") return null;
+  for (const f of state.eq.findings) {
+    const sides = f.path === path ? conflictSides(f) : null;
+    if (sides) return sides.b;
+  }
+  return null;
+}
+function otherReadingNote(path) {
+  const other = otherReading(path);
+  return other ? `<div class="warn-note">⚠ Another reading says <b>${escapeHtml(other.value)}</b> (${escapeHtml(other.where)}): compare them in Findings.</div>` : "";
+}
+// A small mark beside a value the engineer flagged as wrong or left a note on.
+function noteMark(path) {
+  const d = state.decisions[path];
+  if (!d || (d.action !== "flag" && !d.note)) return "";
+  const text = `${d.action === "flag" ? "Marked as wrong" : "Note"}${d.note ? `: ${d.note}` : ""}${d.by ? ` (${d.by})` : ""}`;
+  return `<span class="${d.action === "flag" ? "flag-mark" : "note-mark"}" title="${escapeHtml(text)}">${d.action === "flag" ? "⚑" : "✎"}</span>`;
 }
 const choiceText = (v, raw) => (typeof v.value === "number" ? String(parseFloat(raw)) : raw);
 // Which document the 3D uses now, by its value: the pipeline picked A, but a decision may have
@@ -710,8 +1186,12 @@ function renderFindings() {
   const all = state.eq.findings.map((f, i) => ({ f, i, sides: conflictSides(f) }));
   const apart = (x) => x.sides && x.sides.a.docs.every((d) => !x.sides.b.docs.includes(d));
   const rank = (x) => (x.f.severity === "conflict" ? 0 : 1);
-  const between = all.filter(apart).sort((x, y) => rank(x) - rank(y));
-  const within = all.filter((x) => x.sides && !apart(x));
+  // A disagreement the engineer has settled (Use this, or a decision in Review) leaves the open groups.
+  const settled = (x) => x.sides && chosenSide(x.f.path, x.sides).byYou;
+  const between = all.filter((x) => apart(x) && !settled(x)).sort((x, y) => rank(x) - rank(y));
+  const within = all.filter((x) => x.sides && !apart(x) && !settled(x));
+  const resolved = all.filter(settled);
+  $("findingCount").textContent = all.length - resolved.length;
   const others = all.filter((x) => !x.sides);
   const conflictCard = ({ f, i, sides: { a, b, older } }) => `<div class="card finding sev-${f.severity}" data-i="${i}">
       <div class="finding-name"><b>${escapeHtml(findingName(f.path))}</b>${older ? ` <span class="chip" title="The ${escapeHtml(b.where)} is older than the ${escapeHtml(a.where)}">${escapeHtml(b.where)} is older: it may have changed since</span>` : ""}</div>
@@ -728,11 +1208,13 @@ function renderFindings() {
   $("tab-findings").innerHTML = all.length
     ? group("GA drawing and data sheet disagree", "The same value says one thing in one document and another in the other. Press See both to compare them, and Use this on the one that is right.", between, conflictCard, true) +
       group("Two readings in the same document", "Two different numbers were read for the same value: usually one of them belongs to something else.", within, conflictCard, !between.length) +
-      group("How the 3D was drawn", "What was missing and how the 3D model filled it in.", others, otherCard, false)
+      group("How the 3D was drawn", "What was missing and how the 3D model filled it in.", others, otherCard, false) +
+      group("Settled by you", "You chose which value to use. Press Use this on the other one to change your mind.", resolved, conflictCard, false)
     : `<p class="muted">No conflicts or failed checks.</p>`;
   $("tab-findings").querySelectorAll(".card").forEach((card) =>
     card.addEventListener("click", (e) => {
       const x = all[card.dataset.i];
+      showObject(x.f.path);
       if (e.target.closest(".see-both")) return openCompare(x.f, x.sides);
       const use = e.target.closest(".use-this");
       if (use) return chooseSide(x.f, x.sides, use.dataset.side);
@@ -744,6 +1226,7 @@ function renderFindings() {
 // The two places that disagree, side by side, each zoomed to its box.
 function openCompare(f, { a, b, older }) {
   closeEvidence();
+  $("view").classList.remove("with-drawing");
   const box = drawingBox();
   const i = state.eq.findings.indexOf(f);
   const col = (side, key) => {
@@ -795,29 +1278,76 @@ function renderDelta() {
     recolour();
     return;
   }
+  // One group per object (like Review and Data): what changed in nozzle A1, all together.
   let html = "";
   for (const d of relevant) {
-    html += `<h3>${d.from_revision} → ${d.to_revision}: ${d.changes.length} change(s)</h3>`;
-    html += d.notes.map((n) => `<div class="note">${escapeHtml(n)}</div>`).join("");
+    const di = state.deltas.indexOf(d);
+    const objects = new Map();
     d.changes.forEach((c, i) => {
-      const dot = `<span class="swatch" style="background:${css(STATUS_VAR[c.kind])}"></span>`;
-      html += `<div class="card" data-d="${state.deltas.indexOf(d)}" data-i="${i}"><div>${dot}${escapeHtml(c.summary)}</div>
-        <div>${c.disciplines.map((x) => `<span class="chip">${x}</span>`).join("")}</div></div>`;
+      const key = objectKey(c.path);
+      if (!objects.has(key)) objects.set(key, []);
+      objects.get(key).push({ c, i });
     });
+    const keys = [...objects.keys()].sort((a, b) => objectRank(a) - objectRank(b) || a.localeCompare(b, undefined, { numeric: true }));
+    html += `<p class="obj-summary"><b>${d.from_revision} → ${d.to_revision}</b>: ${d.changes.length} change${d.changes.length === 1 ? "" : "s"} in ${keys.length} object${keys.length === 1 ? "" : "s"}.</p>`;
+    html += d.notes.map((n) => `<div class="note">${escapeHtml(n)}</div>`).join("");
+    html += keys.map((key) => deltaGroup(d, di, key, objects.get(key))).join("");
   }
   $("tab-delta").innerHTML = html;
-  $("tab-delta").querySelectorAll(".card").forEach((card) =>
-    card.addEventListener("click", () => {
-      const change = state.deltas[card.dataset.d].changes[card.dataset.i];
-      openChangeView(changeContext(), state.deltas[card.dataset.d], change.path);
-    }),
+  $("tab-delta").querySelectorAll("details.obj").forEach((group) => {
+    group.addEventListener("toggle", () => {
+      if (group.open) openDeltaGroups.add(group.dataset.key);
+      else openDeltaGroups.delete(group.dataset.key);
+    });
+    // As in Review: one object open at a time, and opening it turns the camera to its part.
+    group.querySelector("summary").addEventListener("click", () => {
+      if (group.open) return;
+      $("tab-delta").querySelectorAll("details.obj[open]").forEach((other) => (other.open = false));
+      const mesh = partForPath(group.dataset.key);
+      if (mesh) focusPart(mesh);
+    });
+  });
+  $("tab-delta").querySelectorAll("[data-open]").forEach((el) =>
+    el.addEventListener("click", () => openChangeView(changeContext(), state.deltas[el.dataset.d], el.dataset.open)),
   );
   recolour();
+}
+
+// The earlier revision only had a default (or nothing): the value is stated for the first time.
+const firstStated = (c) => c.kind === "modified" && (!c.old || c.old.value === null || c.old.sources?.[0]?.method === "default");
+const deltaValue = (v) => (v && v.value !== null && v.value !== undefined ? plainValue(v) : "–");
+function deltaRow(d, di, { c }) {
+  const whole = c.path === objectKey(c.path);
+  const what = whole
+    ? c.kind === "added"
+      ? `New in ${d.to_revision}`
+      : `Removed in ${d.to_revision}`
+    : `<span class="delta-field">${escapeHtml(fieldName(c.path))}</span> ${escapeHtml(deltaValue(c.old))} → <b>${escapeHtml(deltaValue(c.new))}</b>`;
+  const step = typeof c.delta === "number" && c.delta ? ` <span class="muted">(${c.delta > 0 ? "+" : "−"}${Math.abs(c.delta)}${c.unit ? " " + escapeHtml(c.unit) : ""})</span>` : "";
+  const first = firstStated(c) ? ` <span class="chip" title="Not read in ${d.from_revision}: check before treating it as a design change">first stated</span>` : "";
+  // Reviewed in the earlier revision and different now: it is back in the Review queue.
+  const again = state.rev === d.to_revision && (valueAt(c.path)?.checks ?? []).some((ch) => ch.startsWith("changed since reviewed")) && valueAt(c.path).review === "draft";
+  const recheck = again ? ` <span class="chip missing" title="You reviewed this value in ${d.from_revision} and it changed: check it again in Review">↻ check again</span>` : "";
+  return `<div class="delta-row" data-d="${di}" data-open="${escapeHtml(c.path)}" title="${escapeHtml(c.summary)}"><span class="swatch" style="background:${css(STATUS_VAR[c.kind])}"></span>${what}${whole ? "" : step}${first}${recheck}</div>`;
+}
+function deltaGroup(d, di, key, items) {
+  const kind = items.find(({ c }) => c.path === key && c.kind !== "modified")?.c.kind ?? "modified";
+  const label = { added: "new", removed: "removed", modified: `${items.length} change${items.length === 1 ? "" : "s"}` }[kind];
+  const firsts = items.filter(({ c }) => firstStated(c)).length;
+  const disciplines = [...new Set(items.flatMap(({ c }) => c.disciplines))];
+  return `<details class="obj delta-obj" data-key="${escapeHtml(key)}"${openDeltaGroups.has(key) ? " open" : ""}>
+    <summary><span class="swatch" style="background:${css(STATUS_VAR[kind])}"></span><span class="obj-name">${escapeHtml(objectLabel(key))}</span>
+      <span class="obj-count muted">${label}${firsts && kind === "modified" ? ` · ${firsts} first stated` : ""}</span></summary>
+    <div class="delta-body">
+      ${items.map((it) => deltaRow(d, di, it)).join("")}
+      <div class="delta-foot">${disciplines.length ? `<span class="muted">Affects:</span> ${disciplines.map((x) => `<span class="chip">${escapeHtml(x)}</span>`).join("")}` : ""}
+        <button class="secondary" data-d="${di}" data-open="${escapeHtml(key)}">Compare ${d.from_revision} and ${d.to_revision}</button></div>
+    </div></details>`;
 }
 // What the change view (changes.js) reads from here; it isolates the object in 3D and shows
 // the evidence crops of both revisions on its own.
 const changeContext = () => ({
-  state, api, valuesOf, objectKey, objectLabel, objectRank, fmt, escapeHtml, partKey,
+  state, api, valuesOf, objectKey, objectLabel, objectRank, fmt, escapeHtml, partKey, fieldLabel, plainValue, valueName,
   evidenceUrl, sourceText, noPartReason,
   scene, camera, controls, model, ghosts, canvas,
   container: $("tab-delta"),
@@ -844,6 +1374,10 @@ const model = new THREE.Group();
 scene.add(model);
 const ghosts = new THREE.Group();
 scene.add(ghosts);
+// While the chat shows a preview: the parts of the saved model that the preview moves or removes,
+// see-through, so the engineer sees before and after together. Not pickable.
+const before = new THREE.Group();
+scene.add(before);
 // Outline of the selected part, drawn on the rendered image: the same width in pixels from any angle,
 // the accent blue of the Review list, and fainter where another part hides it (a nozzle inside the skirt).
 const OUTLINE_STRENGTH = 6;
@@ -881,13 +1415,15 @@ composer.addPass(outline); // after the amber one, so the selection is drawn on 
 composer.addPass(new OutputPass());
 
 function resize() {
-  const { clientWidth: w, clientHeight: h } = canvas.parentElement;
+  // The canvas, not its parent: with a drawing beside it the 3D only takes part of the view.
+  const { clientWidth: w, clientHeight: h } = canvas;
+  if (!w || !h) return;
   renderer.setSize(w, h, false);
   composer.setSize(w, h);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
 }
-new ResizeObserver(resize).observe(canvas.parentElement);
+new ResizeObserver(resize).observe(canvas);
 // A short camera flight (focusPart) eased in the render loop; dragging the view cancels it.
 const FLIGHT_MS = 500;
 let flight = null;
@@ -903,6 +1439,8 @@ renderer.setAnimationLoop(() => {
   }
   controls.update();
   composer.render();
+  placeLabels();
+  placeScale();
 });
 
 function partConfidence(paths) {
@@ -955,8 +1493,9 @@ function makeMesh(m, material) {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute("position", new THREE.Float32BufferAttribute(m.verts, 3));
   geometry.setIndex(m.faces);
-  geometry.computeVertexNormals();
-  const mesh = new THREE.Mesh(geometry, material);
+  // Averaging the normals at every shared corner makes a box look like a pillow and melts a
+  // cylinder's cap into its side: only smooth across faces that are nearly in line.
+  const mesh = new THREE.Mesh(toCreasedNormals(geometry, CREASE_ANGLE), material);
   mesh.userData = { ...m, bbox: bboxOf(m.verts) };
   return mesh;
 }
@@ -978,6 +1517,7 @@ function setLook(mesh, colour, opacity) {
 // its Data colours, as "we have this one". What changed between revisions stays on the Delta tab.
 const REVIEW_DRAFT_OPACITY = 0.5;
 const reviewColours = () => reviewTabOpen() && model.children.length > 0;
+const partFlagged = (part) => Object.entries(state.decisions).some(([path, d]) => d.action === "flag" && covers(partKey(part), path));
 const hasPending = (part) => state.queue.some((p) => objectKey(p) === partKey(part));
 // Inside another part: a nozzle in the skirt, the bottom head in it, or a nozzle drawn on top of another
 // one. A part merely behind or touching another is not, so it never lights up.
@@ -1017,6 +1557,7 @@ function recolour() {
     : changes
       ? "The Delta tab colours parts by change; open another tab to colour by confidence"
       : "";
+  $("colorConfWhy").textContent = review || changes ? "(on the Data tab)" : ""; // said in sight, not only in the tooltip
   const byConf = toggle.checked && !changes && !review;
   const current = new Map(model.children.map((m) => [m.userData.guid, m.userData]));
   for (const mesh of model.children) {
@@ -1025,7 +1566,8 @@ function recolour() {
     let opacity = 1;
     if (byConf) colour = new THREE.Color(confColour(partConfidence(part.paths || [])).trim());
     else if (review) {
-      if (hasPending(part)) {
+      if (partFlagged(part)) colour = new THREE.Color(css("--bad"));
+      else if (hasPending(part)) {
         colour = new THREE.Color(css("--review-draft"));
         opacity = REVIEW_DRAFT_OPACITY;
       }
@@ -1052,7 +1594,93 @@ function recolour() {
     const colour = new THREE.Color(css(status ? STATUS_VAR[status] : "--faded"));
     setLook(ghost, colour, state.selected === part ? 0.6 : GHOST_OPACITY);
   }
+  refreshLabels();
   renderLegend();
+  syncUrl();
+}
+
+// ---------- names on the 3D ----------
+// Every nozzle carries its mark, and an arrow on the ground shows where the angles start, so the
+// model can be checked against the drawing without opening the list. Plain HTML over the canvas:
+// the text stays sharp and the same size at any zoom.
+const LABEL_GAP = 1.15; // label this far past the nozzle's outer end, in half nozzle lengths
+const GUIDE_REACH = 1.5; // length of the 0° arrow, in vessel radii
+const labelLayer = $("labels");
+const guides = new THREE.Group();
+scene.add(guides);
+let labels = [];
+function addLabel(text, anchor, cls, part = null) {
+  const el = document.createElement("div");
+  el.className = `part-label ${cls}`;
+  el.textContent = text;
+  labelLayer.appendChild(el);
+  labels.push({ el, anchor, part, text });
+}
+function buildLabels() {
+  labelLayer.innerHTML = "";
+  labels = [];
+  guides.clear();
+  const shell = model.children.find((m) => m.userData.object_type === "SHELL");
+  if (!shell) return; // a package box has no nozzle angles to show
+  const body = new THREE.Box3().setFromObject(shell);
+  const size = body.getSize(new THREE.Vector3());
+  const centre = body.getCenter(new THREE.Vector3());
+  const horizontal = size.x > size.z;
+  const axis = horizontal ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1);
+  const radius = (horizontal ? Math.min(size.y, size.z) : Math.min(size.x, size.y)) / 2;
+  for (const mesh of model.children) {
+    if (mesh.userData.object_type !== "NOZZLE") continue;
+    const box = new THREE.Box3().setFromObject(mesh);
+    const mid = box.getCenter(new THREE.Vector3());
+    const from = mid.clone().sub(centre);
+    const along = from.dot(axis);
+    let out = from.clone().addScaledVector(axis, -along);
+    if (out.length() < radius * 0.2) out = axis.clone().multiplyScalar(Math.sign(along) || 1); // on a head, along the axis
+    out.normalize();
+    const half = box.getSize(new THREE.Vector3()).multiplyScalar(0.5);
+    const reach = Math.abs(out.x) * half.x + Math.abs(out.y) * half.y + Math.abs(out.z) * half.z;
+    addLabel(mesh.userData.name, mid.addScaledVector(out, reach * LABEL_GAP), "nozzle", mesh.userData);
+  }
+  // Where 0° is and which way the angles grow (ga2model/geometry: plan_direction, section_direction):
+  // standing, 0° = +Y and 90° = +X on the ground; lying, 0° = up and 90° = -Y, drawn at one end.
+  const whole = new THREE.Box3().setFromObject(model);
+  const origin = horizontal ? new THREE.Vector3(whole.min.x - radius * 0.4, centre.y, centre.z) : new THREE.Vector3(centre.x, centre.y, whole.min.z);
+  const zero = horizontal ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(0, 1, 0);
+  const ninety = horizontal ? new THREE.Vector3(0, -1, 0) : new THREE.Vector3(1, 0, 0);
+  const colour = new THREE.Color(css("--accent"));
+  const reach = radius * GUIDE_REACH;
+  guides.add(new THREE.ArrowHelper(zero, origin, reach, colour, reach * 0.18, reach * 0.09));
+  guides.add(new THREE.ArrowHelper(ninety, origin, reach * 0.6, colour, reach * 0.12, reach * 0.06));
+  addLabel("0°", origin.clone().addScaledVector(zero, reach * 1.12), "guide");
+  addLabel("90°", origin.clone().addScaledVector(ninety, reach * 0.72), "guide");
+}
+// The selected nozzle's label also says where it is: "A1 · EL 23090 mm · 90°".
+function refreshLabels() {
+  for (const { el, part, text } of labels) {
+    if (!part) continue;
+    const selected = part === state.selected;
+    const at = (field, write) => {
+      const v = valueAt(`nozzles.${part.name}.${field}`);
+      return v && v.value !== null && v.value !== undefined ? ` · ${write(v)}` : "";
+    };
+    el.textContent = selected ? `${text}${at("elevation", (v) => `EL ${v.value} ${v.unit ?? ""}`.trim())}${at("orientation", (v) => `${v.value}°`)}` : text;
+    el.classList.toggle("selected", selected);
+    el.classList.toggle("flagged", partFlagged(part));
+  }
+}
+const projected = new THREE.Vector3();
+function placeLabels() {
+  const show = $("showLabels").checked && model.visible && labels.length > 0;
+  labelLayer.classList.toggle("hidden", !show);
+  guides.visible = show;
+  if (!show) return;
+  const { clientWidth: w, clientHeight: h } = canvas;
+  for (const { el, anchor } of labels) {
+    projected.copy(anchor).project(camera);
+    const behind = projected.z > 1;
+    el.style.display = behind ? "none" : "";
+    if (!behind) el.style.transform = `translate(${((projected.x + 1) / 2) * w}px, ${((1 - projected.y) / 2) * h}px) translate(-50%, -50%)`;
+  }
 }
 
 function reviewLegend() {
@@ -1062,9 +1690,10 @@ function reviewLegend() {
   const fill = (colour, opacity, text) =>
     `<div><span class="swatch" style="background:${colour};opacity:${opacity}"></span>${text}</div>`;
   const shell = `#${new THREE.Color(ROLE_COLOURS.SHELL).getHexString()}`;
-  return `<b>Review: ${done} of ${parts.length} parts with no pending values</b>
-    ${fill(css("--review-draft"), REVIEW_DRAFT_OPACITY, "draft: values still to review")}
-    ${fill(shell, 1, "no pending: as on the Data tab (read with confidence ≥ 0.8 or reviewed)")}
+  return `<b>Review: ${done} of ${parts.length} parts with nothing left to check</b>
+    ${fill(css("--review-draft"), REVIEW_DRAFT_OPACITY, "to check: values still to review")}
+    ${parts.some(partFlagged) ? fill(css("--bad"), 1, "marked as wrong by the engineer") : ""}
+    ${fill(shell, 1, "nothing to check: read with confidence ≥ 80% or already reviewed")}
     <div><span class="swatch ring dashed" style="border-color:${css("--review-draft")}"></span>still to review, inside another part</div>
     <div><span class="swatch ring" style="border-color:${css("--accent")}"></span>selected</div>
     ${noPart ? `<div class="muted">${noPart} object(s) with no 3D part: see the list</div>` : ""}`;
@@ -1085,12 +1714,19 @@ function renderLegend() {
     return box.classList.remove("hidden");
   }
   if (!showingChanges()) {
-    if (!$("colorConf").checked) return box.classList.add("hidden");
     const swatch = (c, text) => `<div><span class="swatch" style="background:${c}"></span>${text}</div>`;
+    if (!$("colorConf").checked) {
+      // The plain colours: which kind of part each one is.
+      const roles = [...new Set(model.children.map((m) => m.userData.object_type))];
+      const hex = (role) => `#${new THREE.Color(ROLE_COLOURS[role] ?? 0x999999).getHexString()}`;
+      box.innerHTML = `<b>Parts of the 3D model</b>${roles.map((r) => swatch(hex(r), ROLE_NAMES[r] ?? r.toLowerCase())).join("")}
+        <div class="muted">Click a part to see its values</div>`;
+      return box.classList.remove("hidden");
+    }
     box.innerHTML = `<b>Confidence of the values behind each part</b>
-      ${swatch(confColour(1), `≥ ${REVIEW_THRESHOLD}: reliable`)}
-      ${swatch(confColour(0.6), `0.5 – ${REVIEW_THRESHOLD}: to review`)}
-      ${swatch(confColour(0), "< 0.5: weak or a default guess")}`;
+      ${swatch(confColour(1), `≥ ${REVIEW_THRESHOLD * 100}%: reliable`)}
+      ${swatch(confColour(0.6), `50 – ${REVIEW_THRESHOLD * 100}%: to review`)}
+      ${swatch(confColour(0), "< 50%: weak, or assumed by the model")}`;
     return box.classList.remove("hidden");
   }
   const counts = { added: new Set(), modified: new Set(), removed: new Set() };
@@ -1146,12 +1782,34 @@ async function loadMeshes() {
   }
   // The meshes are new objects after a decision: keep the same part selected.
   if (selectedKey) state.selected = model.children.find((m) => partKey(m.userData) === selectedKey)?.userData ?? null;
+  buildLabels();
   await loadGhosts();
+  await loadBefore(preview, meshes);
   state.meshKeys = new Set(model.children.map((m) => partKey(m.userData)));
   renderReview(); // the "no 3D part" flags need the meshes
   renderEmpty(meshes.length > 0);
   recolour();
   if (!keepView && meshes.length) frame();
+}
+
+const BEFORE_OPACITY = 0.22; // in the accent colour: grey disappears on the dark background
+async function loadBefore(preview, previewMeshes) {
+  before.clear();
+  if (!preview) return;
+  const saved = await api(`/api/${state.tag}/${state.rev}/meshes`).catch(() => []);
+  if (state.preview !== preview) return;
+  const after = new Map(previewMeshes.map((m) => [partKey(m), { bbox: bboxOf(m.verts) }]));
+  for (const m of saved) {
+    // Outer faces only, pushed back in depth: where it coincides with the new model (same shell
+    // radius) the solid always wins instead of flickering in stripes, and it is drawn first.
+    const material = new THREE.MeshBasicMaterial({ polygonOffset: true, polygonOffsetFactor: 4, polygonOffsetUnits: 4 });
+    const mesh = makeMesh(m, material);
+    mesh.renderOrder = -1;
+    const twin = after.get(partKey(m));
+    if (twin && !moved(mesh.userData, twin)) continue;
+    setLook(mesh, new THREE.Color(css("--accent")), BEFORE_OPACITY);
+    before.add(mesh);
+  }
 }
 
 async function loadGhosts() {
@@ -1171,6 +1829,19 @@ async function loadGhosts() {
 function partForPath(path) {
   const all = [...model.children, ...ghosts.children.filter((g) => g.visible)];
   return all.find((m) => covers(partKey(m.userData), path)) ?? null;
+}
+// Any click on something that belongs to an object (a Data group or row, a Finding, a part in 3D)
+// brings that object in front of the camera. One with no 3D part shows the whole equipment.
+function showObject(path) {
+  const mesh = partForPath(objectKey(path));
+  if (mesh) focusPart(mesh);
+  else {
+    state.selected = null;
+    recolour();
+    flyHome();
+  }
+  if (!mesh || !$("selection").classList.contains("hidden")) renderSelection();
+  markSelectedGroup();
 }
 const FOCUS_RISE = 0.35; // look slightly down on the part
 const FOCUS_TURN = 1; // how far round the vessel axis from straight out (1 = 45 deg)
@@ -1239,6 +1910,36 @@ function frame() {
   camera.far = radius * 100;
   camera.updateProjectionMatrix();
 }
+// The views of a drawing: front (elevation), plan (from above) and side. `fit` is the usual corner.
+const VIEW_DISTANCE = 1.7; // camera distance, in equipment sizes
+const VIEW_FROM = { front: [0, -1, 0], side: [1, 0, 0], plan: [0, -0.001, 1] }; // plan: a hair off straight down, which the orbit cannot hold
+function viewFrom(name) {
+  if (!model.children.length) return;
+  if (name === "fit") return flyHome();
+  const { radius, target } = homeView();
+  const position = target.clone().add(new THREE.Vector3(...VIEW_FROM[name]).normalize().multiplyScalar(radius * VIEW_DISTANCE));
+  flight = { from: camera.position.clone(), to: position, fromTarget: controls.target.clone(), toTarget: target, start: performance.now() };
+}
+document.querySelectorAll("#viewTools button").forEach((btn) => btn.addEventListener("click", () => viewFrom(btn.dataset.view)));
+// A scale bar for the centre of the view: a round length (1, 2 or 5 times a power of ten) about
+// SCALE_PX wide. In perspective it only holds at that depth, which is where the eye is looking.
+const SCALE_PX = 110;
+let scaleShown = "";
+function placeScale() {
+  const bar = $("scaleBar");
+  const h = canvas.clientHeight;
+  bar.classList.toggle("hidden", !h || !model.children.length || !model.visible);
+  if (!h || !model.children.length) return;
+  const mmPerPx = (2 * camera.position.distanceTo(controls.target) * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / h;
+  const power = 10 ** Math.floor(Math.log10(mmPerPx * SCALE_PX));
+  const length = [5, 2, 1].map((n) => n * power).find((v) => v <= mmPerPx * SCALE_PX) ?? power;
+  const width = Math.round(length / mmPerPx);
+  const text = length >= 1000 ? `${length / 1000} m` : `${length} mm`;
+  if (scaleShown === `${width}|${text}`) return;
+  scaleShown = `${width}|${text}`;
+  bar.querySelector("i").style.width = `${width}px`;
+  bar.querySelector("span").textContent = text;
+}
 // Fly back out to the whole equipment, e.g. on opening an object that has no 3D part.
 function flyHome() {
   if (!model.children.length) return;
@@ -1247,16 +1948,22 @@ function flyHome() {
 }
 
 const raycaster = new THREE.Raycaster();
+// Turning the view ends in a click too: only a press and release on the same spot picks a part.
+const CLICK_SLOP_PX = 5;
+let pressedAt = null;
+canvas.addEventListener("pointerdown", (e) => (pressedAt = { x: e.clientX, y: e.clientY }));
 canvas.addEventListener("click", (event) => {
+  if (pressedAt && Math.hypot(event.clientX - pressedAt.x, event.clientY - pressedAt.y) > CLICK_SLOP_PX) return;
   const rect = canvas.getBoundingClientRect();
   const pointer = new THREE.Vector2(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
   raycaster.setFromCamera(pointer, camera);
   const targets = [...model.children, ...ghosts.children.filter((g) => g.visible)];
   const hit = raycaster.intersectObjects(targets)[0];
   state.selected = hit ? hit.object.userData : null;
+  if (hit && model.children.includes(hit.object)) focusPart(hit.object);
   recolour();
   renderData();
-  if (state.selected && reviewTabOpen()) revealGroup(partKey(state.selected));
+  if (state.selected) revealInList(partKey(state.selected));
   else markSelectedGroup();
   renderSelection();
 });
@@ -1264,11 +1971,14 @@ canvas.addEventListener("click", (event) => {
 // Floating panel with the values behind the selected part (and its changes on the Delta tab).
 function renderSelection() {
   const panel = $("selection");
+  // With the drawing beside the 3D, picking another part brings up its drawing.
+  if (besideDrawing() && state.selected && drawing.title !== state.selected.name && model.children.some((m) => m.userData === state.selected))
+    openDrawing(state.selected.name, state.selected.paths);
   if (!state.selected) return panel.classList.add("hidden");
   const rows = state.selected.paths
     .map((p) => [p, valueAt(p)])
     .filter(([, v]) => v && v.value !== null)
-    .map(([p, v]) => `<tr class="row" data-path="${escapeHtml(p)}"><td>${escapeHtml(p)}</td><td>${escapeHtml(fmt(v))}</td><td><span class="conf" style="background:${confColour(v.confidence)}">${v.confidence.toFixed(2)}</span></td></tr>`)
+    .map(([p, v]) => `<tr class="row" data-path="${escapeHtml(p)}"><td title="${escapeHtml(p)}">${escapeHtml(fieldLabel(p))}</td><td>${escapeHtml(plainValue(v))} ${originChip(v)}${otherReading(p) ? `<span class="warn-mark" title="Another reading says ${escapeHtml(otherReading(p).value)}: see Findings">⚠ also ${escapeHtml(otherReading(p).value)}</span>` : ""}${noteMark(p)}</td><td>${confChip(v)}</td></tr>`)
     .join("");
   const changes = showingChanges() ? partChanges(state.selected) : [];
   const status = showingChanges() ? partStatus(state.selected) : null;
@@ -1278,8 +1988,9 @@ function renderSelection() {
     .join("");
   const header = status ? `<div><b>${STATUS_LABEL[status]}</b>${ghostNote}</div>${changeRows}` : "";
   panel.innerHTML = `<button class="close" onclick="this.parentElement.classList.add('hidden')">✕</button>
-    <b>${escapeHtml(state.selected.name)}</b> <span class="muted">${state.selected.ifc_class} · ${state.selected.guid}</span>${header}<table>${rows}</table>
-    <button class="show-drawing">Show on drawing</button>`;
+    <b title="${escapeHtml(`${state.selected.ifc_class} · ${state.selected.guid}`)}">${escapeHtml(objectLabel(partKey(state.selected)))}</b>${header}<table>${rows}</table>
+    <button class="show-drawing">Show on drawing</button>${state.eq && !ghosts.children.some((g) => g.userData === state.selected) ? noteBox(partKey(state.selected), "whole part") : ""}`;
+  wireNotes(panel);
   panel.classList.remove("hidden");
   const showOnDrawing = () => openDrawing(state.selected.name, state.selected.paths);
   panel.querySelector(".show-drawing").addEventListener("click", showOnDrawing);
@@ -1288,22 +1999,146 @@ function renderSelection() {
   panel.querySelectorAll(".change-row").forEach((div) => div.addEventListener("click", () => showChangeEvidence(changes[div.dataset.i])));
 }
 
+// ---------- why this value ----------
+// Every reading the program found for a value and why it used one of them (trace.jsonl), in words.
+const WHY_REASON = {
+  kept: "used",
+  "non-preferred document": "not used: the other document has priority",
+  "weaker agreement": "not used: fewer readings agree on it",
+};
+const WHY_PLACE = {
+  table: "in a table",
+  label: "on a label of the drawing",
+  derived: "calculated from other values",
+  plan_angle: "in the plan view",
+  keyword: "beside its keyword",
+  dimension: "on a dimension line",
+  filename: "in the file name",
+  tag_code: "in the tag",
+};
+function whyHtml(record) {
+  const say = (value, unit) => plainValue({ value, unit });
+  if (record.method === "default" || !record.clusters?.length) {
+    const guess = record.value === null || record.value === undefined ? "" : ` The model uses ${say(record.value, record.unit)}${record.filled_by ? ` (${record.filled_by})` : ""} so that the 3D can be drawn.`;
+    return `<p><b>Nobody read it.</b> The program did not find this value in the documents.${escapeHtml(guess)}</p>`;
+  }
+  const n = record.clusters.length;
+  const readings = record.clusters
+    .map((c) => {
+      const kept = c.reason === "kept";
+      const places = c.readings
+        .map((r) => `${docKind(r.document)}${r.page ? ` page ${r.page}` : ""}, ${WHY_PLACE[r.origin] ?? r.origin ?? "read"}: “${r.raw_text ?? ""}”`)
+        .map((line) => `<li>${escapeHtml(line)}</li>`)
+        .join("");
+      return `<div class="why-reading${kept ? " kept" : ""}"><b>${escapeHtml(say(c.value, c.unit))}</b> <span class="chip${kept ? " origin-approved" : ""}">${escapeHtml(WHY_REASON[c.reason] ?? c.reason ?? "")}</span><ul>${places}</ul></div>`;
+    })
+    .join("");
+  const checks = (record.checks ?? []).map((c) => `<li>${escapeHtml(checkWords(c))}</li>`).join("");
+  return `<p>The program found <b>${n === 1 ? "one reading" : `${n} different readings`}</b> for this value${n > 1 ? " and had to choose" : ""}:</p>${readings}
+    ${checks ? `<p class="muted">Checks it ran afterwards:</p><ul class="muted">${checks}</ul>` : ""}
+    <p class="muted">Confidence ${Math.round((record.confidence ?? 0) * 100)}%: how strong the reading it used is.</p>`;
+}
+// The program's own check lines, in words where they are common.
+function checkWords(check) {
+  const agree = check.match(/^sources agree: (\d+)$/);
+  if (agree) return agree[1] === "1" ? "only one document gives this value" : `${agree[1]} documents give the same value`;
+  const other = check.match(/^(?:conflict|changed since): (.+?) \((.+)\)$/);
+  if (other) return `another reading says ${plainText(other[1])} (${docKind(other[2])})`;
+  return check.replace(/^ok: /, "passed: ");
+}
+const whyBox = (path) => `<details class="why" data-why="${escapeHtml(path)}"><summary>Why this value?</summary><div class="why-body muted">Looking…</div></details>`;
+function wireWhy(root) {
+  root.querySelectorAll("details.why").forEach((box) => {
+    box.addEventListener("click", (e) => e.stopPropagation());
+    box.addEventListener("toggle", async () => {
+      if (!box.open || box.dataset.loaded) return;
+      box.dataset.loaded = "1";
+      const body = box.querySelector(".why-body");
+      try {
+        const q = new URLSearchParams({ path: box.dataset.why });
+        body.innerHTML = whyHtml(await api(`/api/${state.tag}/${state.rev}/trace?${q}`));
+        body.classList.remove("muted");
+      } catch {
+        body.textContent = "The program kept no record of how it read this value.";
+      }
+    });
+  });
+}
+
+// What the History diary (versioning.js) needs from here: the same names, and a way to show an object.
+window.ga2modelNames = { valueName: (path) => (state.eq && !valueAt(path) ? objectLabel(path) : valueName(path)), objectName: (path) => objectLabel(objectKey(path)) };
+window.addEventListener("ga2model:show", (e) => {
+  if (e.detail.rev === state.rev && state.eq) showObject(e.detail.path);
+});
+
 // ---------- loading ----------
 async function applyEquipment(res) {
   state.eq = res.equipment;
   state.queue = res.queue;
-  $("status").textContent = state.eq.status;
+  state.decisions = res.decisions ?? {};
+  state.signed = res.signed ?? null;
+  state.reopened = res.reopened ?? null; // the sign-off this revision had before it was changed
+  state.record = res.record ?? [];
+  $("status").textContent = state.eq.status === "APPROVED" && state.signed?.by ? `APPROVED · ${state.signed.by}` : state.eq.status;
   $("status").className = `badge ${state.eq.status}`;
+  $("status").title = state.eq.status === "APPROVED" ? "Every value was approved or corrected by the engineer" : "Draft made by the program: an engineer still has to check it in Review";
+  renderProgress();
+  renderKindNote();
   $("queueCount").textContent = state.queue.length;
-  $("findingCount").textContent = state.eq.findings.length;
-  $("counts").textContent = `${state.eq.nozzles.length} nozzles`;
+  $("counts").textContent = `${state.eq.nozzles.length} nozzles`; // the kind of equipment is in the picker
   $("download").href = `/api/${state.tag}/${state.rev}/model.ifc`;
   renderData();
   renderReview();
   renderFindings();
+  renderSteps();
+  const option = $("tag").selectedOptions[0];
+  const mine = state.tags.find((t) => t.tag === state.tag);
+  if (option && mine && state.rev === mine.revisions.at(-1)) {
+    Object.assign(mine, { status: state.eq.status, pending: state.queue.length });
+    option.textContent = tagLabel(mine);
+  }
+  window.dispatchEvent(new CustomEvent("ga2model:changed"));
+}
+
+// How far the review is, always in sight: values the engineer has decided against values left in the queue.
+function renderProgress() {
+  const known = valuesOf(state.eq).filter(({ v }) => v && v.value !== null && v.value !== undefined);
+  const checked = known.filter(({ v }) => v.review !== "draft").length;
+  const left = state.queue.length;
+  const approved = state.eq.status === "APPROVED";
+  $("introText").innerHTML = approved
+    ? `Checked and signed off${state.signed?.by ? ` by <b>${escapeHtml(state.signed.by)}</b> · ${escapeHtml(dateTime(state.signed.at))}` : ""} · ${escapeHtml(state.rev)}: every value is approved or corrected by the engineer.`
+    : state.reopened
+      ? `<b>Changed after the sign-off</b> of ${escapeHtml(state.reopened.by)} (${escapeHtml(dateTime(state.reopened.at))}): it is a draft again until it is signed.`
+      : "Draft made by the program from the GA drawing and the data sheet. Check the amber parts in <b>Review</b>, then sign off.";
+  $("saveProgress").classList.toggle("hidden", approved);
+  $("progressBar").style.width = `${approved ? 100 : Math.round((checked / Math.max(checked + left, 1)) * 100)}%`;
+  $("progressText").textContent = approved
+    ? `Signed: all ${known.length} values approved`
+    : left
+      ? `${checked} of ${checked + left} checked (${Math.round((checked / Math.max(checked + left, 1)) * 100)}%) · ${left} left`
+      : "Nothing left to check: ready to sign in Review";
+}
+// Pumps and compressors only get a box of their overall size: say so, or it reads as a real model.
+function renderKindNote() {
+  const boxed = Object.values(state.eq.package ?? {}).some((v) => v && v.value !== null && v.value !== undefined);
+  $("kindNote").classList.toggle("hidden", !boxed);
+  $("kindNote").textContent = boxed
+    ? "Pump / compressor package: base, driver and casing sizes are typical proportions on the shaft line read from the drawing; connections stand at their drawing positions where the drawing gives them. Check the amber parts in Review."
+    : "";
 }
 
 async function loadRevision() {
+  $("loading").textContent = `Loading ${state.tag} ${state.rev}…`;
+  $("loading").classList.remove("hidden");
+  try {
+    await loadRevisionData();
+  } finally {
+    $("loading").classList.add("hidden");
+  }
+}
+
+async function loadRevisionData() {
   state.selected = null;
   state.openGroups.clear();
   state.saving.clear();
@@ -1311,6 +2146,7 @@ async function loadRevision() {
   state.meshKeys = null;
   $("selection").classList.add("hidden");
   $("evidence").classList.add("hidden");
+  state.evidencePath = null;
   closeDrawing(); // its page belongs to the previous drawing
   await applyEquipment(await api(`/api/${state.tag}/${state.rev}/equipment`));
   state.deltas = await api(`/api/${state.tag}/deltas`);
@@ -1328,13 +2164,67 @@ window.addEventListener("ga2model:reload", async () => {
   await loadRevision();
 });
 
+// What the picker says of an equipment: "BF-C-0003 · Column · 56 to check".
+const tagLabel = (t) =>
+  `${t.tag}${t.type ? ` · ${cap(String(t.type).replaceAll("_", " "))}` : ""} · ${t.status === "APPROVED" ? "approved" : `${t.pending} to check`}`;
+// The four steps of a review and where each stands: a tick when nothing is left in it.
+function renderSteps() {
+  const approved = state.eq.status === "APPROVED";
+  const done = { review: state.queue.length === 0, findings: Number($("findingCount").textContent) === 0 };
+  for (const [tab, isDone] of Object.entries(done)) document.querySelector(`nav button[data-tab="${tab}"]`).classList.toggle("done", isDone);
+  $("stepSign").classList.toggle("done", approved);
+  $("stepSign").classList.toggle("ready", !approved && done.review);
+  $("stepSign").title = approved ? "This revision is signed off" : done.review ? "Nothing left to check: sign off the revision" : `${state.queue.length} value(s) still to check before signing off`;
+}
+// One line under the tabs: what this tab is for and what to do in it.
+const TAB_HINTS = {
+  data: "Every value the program read, grouped by part. Click a row to see where it was read.",
+  review: "The values the program is not sure about. Confirm, correct or fill in each one, then sign off.",
+  findings: "Places where two readings disagree. Compare them and choose the right one.",
+  delta: "What changed between the two revisions of the drawing, part by part.",
+  history: "Who read, checked and signed what, and when.",
+};
+// The address always says what is on screen (equipment, revision, tab and selected part), so a
+// copied link opens the same view: #tag=BF-C-0003&rev=rev2&tab=review&path=nozzles.B1
+function syncUrl() {
+  if (!state.tag || !state.eq) return;
+  const tab = document.querySelector("nav button.active")?.dataset.tab ?? "data";
+  const path = state.selected ? `&path=${encodeURIComponent(partKey(state.selected))}` : "";
+  const hash = `#tag=${encodeURIComponent(state.tag)}&rev=${encodeURIComponent(state.rev)}&tab=${tab}${path}`;
+  if (location.hash !== hash) window.history.replaceState(null, "", hash);
+}
+// Review by keyboard: ← → move between the objects with something to check, A confirms the first
+// value of the open one, C puts the cursor in its box to correct it.
+document.addEventListener("keydown", (e) => {
+  if (!reviewTabOpen() || e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.("input, textarea, select, dialog")) return;
+  const groups = [...$("tab-review").querySelectorAll("details.obj")].filter((g) => g.querySelector(".card[data-path]"));
+  const at = groups.findIndex((g) => g.open);
+  if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+    const next = groups[at < 0 ? 0 : Math.min(Math.max(at + (e.key === "ArrowRight" ? 1 : -1), 0), groups.length - 1)];
+    if (next && !next.open) next.querySelector("summary").click();
+    next?.scrollIntoView({ block: "nearest" });
+    return e.preventDefault();
+  }
+  const card = groups[at]?.querySelector(".card[data-path]");
+  const key = e.key.toLowerCase();
+  if (!card || (key !== "a" && key !== "c")) return;
+  e.preventDefault();
+  if (key === "a") card.querySelector('button[data-act="confirm"]')?.click();
+  else {
+    card.querySelector(".actions input")?.focus();
+    card.querySelector(".actions input")?.select();
+  }
+});
+
 async function init() {
   const tags = await api("/api/tags");
   if (!tags.length) {
-    $("tab-data").innerHTML = `<p class="muted">No outputs yet: run the pipeline first.</p>`;
+    $("tab-data").innerHTML = `<p class="muted">There is nothing to show yet. Read the documents first, then reload this page:</p>
+      <pre class="command">uv run python -m ga2model.pipeline --all --data data/tr --out outputs/tr</pre>`;
     return;
   }
-  $("tag").innerHTML = tags.map((t) => `<option>${t.tag}</option>`).join("");
+  state.tags = tags;
+  $("tag").innerHTML = tags.map((t) => `<option value="${escapeHtml(t.tag)}">${escapeHtml(tagLabel(t))}</option>`).join("");
   const fillRevs = () => {
     const t = tags.find((x) => x.tag === $("tag").value);
     $("rev").innerHTML = t.revisions.map((r) => `<option>${r}</option>`).join("");
@@ -1351,20 +2241,59 @@ async function init() {
     await loadRevision();
   });
   $("colorConf").addEventListener("change", recolour);
+  $("reviewer").value = localStorage.getItem("ga2model.reviewer") ?? "";
+  $("saveProgress").addEventListener("click", saveProgress);
+  $("reviewer").addEventListener("input", () => {
+    localStorage.setItem("ga2model.reviewer", reviewer());
+    if (state.eq) renderReview();
+  });
   const showTab = (name) => {
     document.querySelectorAll("nav button, .tab").forEach((el) => el.classList.remove("active"));
+    $("filterCount").textContent = "";
     document.querySelector(`nav button[data-tab="${name}"]`).classList.add("active");
     $(`tab-${name}`).classList.add("active");
+    $("tabHint").textContent = TAB_HINTS[name] ?? "";
+    renderFilterBar();
+    if (state.eq && FILTER_KINDS[name]) (name === "data" ? renderData : renderReview)();
+    closeDrawing();
     recolour();
   };
-  document.querySelectorAll("nav button").forEach((btn) => btn.addEventListener("click", () => showTab(btn.dataset.tab)));
+  renderFilterBar();
+  $("filterText").addEventListener("input", () => {
+    state.filter.text = $("filterText").value;
+    renderData();
+    renderReview();
+  });
+  // Step 4: with nothing left to check it opens the sign-off; before that, it shows what is left.
+  $("stepSign").addEventListener("click", () => {
+    showTab("review");
+    if (state.eq && !state.queue.length && state.eq.status !== "APPROVED") signOff();
+  });
+  $("tabHint").textContent = TAB_HINTS.data;
+  document.querySelectorAll("nav button[data-tab]").forEach((btn) => btn.addEventListener("click", () => showTab(btn.dataset.tab)));
   // Deep links for the demo: #tag=<TAG>&rev=<rev>&tab=<data|review|findings|delta>
+  // A link to an equipment or revision that is not here opens the nearest thing and says so.
   const link = new URLSearchParams(location.hash.slice(1));
-  if (link.get("tag")) $("tag").value = link.get("tag");
+  const wrong = [];
+  if (link.get("tag")) {
+    if (tags.some((t) => t.tag === link.get("tag"))) $("tag").value = link.get("tag");
+    else wrong.push(`Equipment “${link.get("tag")}” was not found: showing ${$("tag").value}.`);
+  }
   fillRevs();
-  if (link.get("rev")) $("rev").value = state.rev = link.get("rev");
+  if (link.get("rev") && !wrong.length) {
+    if ([...$("rev").options].some((o) => o.value === link.get("rev"))) $("rev").value = state.rev = link.get("rev");
+    else wrong.push(`${state.tag} has no ${link.get("rev")}: showing ${state.rev}.`);
+  }
+  $("linkNote").textContent = wrong.join(" ");
+  $("linkNote").classList.toggle("hidden", !wrong.length);
   await loadRevision();
-  if (link.get("tab")) showTab(link.get("tab"));
+  if (document.querySelector(`nav button[data-tab="${CSS.escape(link.get("tab") ?? "")}"]`)) showTab(link.get("tab"));
+  // A link to a part opens on it: in front of the camera, and unfolded when the tab is Review.
+  if (link.get("path") && !wrong.length) {
+    showObject(link.get("path"));
+    renderSelection();
+    if (reviewTabOpen()) revealGroup(objectKey(link.get("path")));
+  }
 }
 
 init().catch((err) => {

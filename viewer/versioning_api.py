@@ -10,6 +10,7 @@ from __future__ import annotations
 import difflib
 import json
 import re
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
@@ -17,6 +18,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from ga2model.config import OUTPUTS_DIR
+from ga2model.review import load_record, load_review, load_review_log
 from ga2model.versioning import store
 
 router = APIRouter(prefix="/api")
@@ -80,6 +82,116 @@ def history(tag: str) -> dict:
     }
 
 
+# Diary of a tag: decisions of the same kind taken close together by the same person are one
+# event (a Validate or a sign-off writes many at once); the commits the viewer makes right
+# after a decision belong to it; pipeline runs within RUN_GAP are one "the program read...".
+GROUP_GAP = timedelta(seconds=3)
+CONFIRM_GAP = timedelta(minutes=10)  # confirmations one after another read as one sitting
+REBUILD_GAP = timedelta(seconds=90)
+RUN_GAP = timedelta(minutes=2)
+
+
+def _decisions(rev: Path) -> list[dict]:
+    """Every decision taken in a revision: the log, plus what review.json holds from before the
+    log existed (those only keep the last decision of each value)."""
+    log = load_review_log(rev)
+    first = log[0]["at"] if log else None
+    older = [
+        {**decision, "path": path}
+        for path, decision in load_review(rev).items()
+        if first is None or decision["at"] < first
+    ]
+    return [*older, *log]
+
+
+def _decision_events(folder: Path) -> list[dict]:
+    decisions = [
+        {**decision, "rev": rev.name, "when": datetime.fromisoformat(decision["at"])}
+        for rev in sorted(folder.iterdir())
+        if rev.is_dir()
+        for decision in _decisions(rev)
+    ]
+    events: list[dict] = []
+    for d in sorted(decisions, key=lambda d: d["when"]):
+        last = events[-1] if events else None
+        signing = bool(d.get("signing"))
+        same = last and (last["action"], last["by"], last["rev"], last["signing"]) == (
+            d["action"],
+            d.get("by"),
+            d["rev"],
+            signing,
+        )
+        gap = CONFIRM_GAP if d["action"] == "approve" else GROUP_GAP
+        if same and d["when"] - last["end"] <= gap:
+            last["end"] = d["when"]
+        else:
+            last = {
+                "kind": "decision",
+                "action": d["action"],
+                "by": d.get("by"),
+                "rev": d["rev"],
+                "signing": signing,
+                "start": d["when"],
+                "end": d["when"],
+                "values": [],
+            }
+            events.append(last)
+        was = d.get("before") or {}
+        last["values"].append(
+            {
+                "path": d["path"],
+                "value": d.get("value"),
+                "note": d.get("note"),
+                "was": was.get("value"),
+                "undid": d.get("undid"),
+            }
+        )
+    return events
+
+
+@router.get("/{tag}/activity")
+def activity(tag: str) -> list[dict]:
+    """What happened to this equipment, newest first, for people: who decided what and when,
+    and when the program read the documents. Built from review.json and the commit log."""
+    folder = tag_dir(tag)
+    record = load_record(folder)
+    signed = {e["rev"] for e in record if e["kind"] == "signoff"}
+    decided = _decision_events(folder)
+    commits = [
+        {**entry, "when": datetime.fromisoformat(entry["timestamp"])}
+        for entry in store.read_log(folder)
+    ]
+    runs: list[dict] = []
+    # A commit made while or shortly after someone was deciding is the viewer rebuilding the
+    # outputs, not the program reading the documents again.
+    for entry in commits:
+        entry["used"] = any(
+            e["start"] - GROUP_GAP <= entry["when"] <= e["end"] + REBUILD_GAP for e in decided
+        )
+    # The approvals a sign-off wrote are told by its own line of the record.
+    events = [e for e in decided if not (e["signing"] and e["rev"] in signed)]
+    for entry in commits:
+        if entry.get("used"):
+            continue
+        if not runs or entry["when"] - runs[-1]["end"] > RUN_GAP:
+            runs.append({"kind": "run", "start": entry["when"], "revisions": [], "documents": []})
+        run = runs[-1]
+        run["end"] = entry["when"]
+        if entry.get("kind") == "delta":
+            run["compared"] = True
+        elif entry.get("revision") and entry["revision"] not in run["revisions"]:
+            run["revisions"].append(entry["revision"])
+            run["documents"] += [d["name"] for d in entry.get("documents", [])]
+    for run in runs:
+        run["documents"] = sorted(set(run["documents"]))
+    points = [
+        {**e, "start": datetime.fromisoformat(e["at"]), "end": datetime.fromisoformat(e["at"])}
+        for e in record
+    ]
+    ordered = sorted([*events, *runs, *points], key=lambda e: e["end"], reverse=True)
+    return [{**e, "start": e["start"].isoformat(), "end": e["end"].isoformat()} for e in ordered]
+
+
 def _artefacts(folder: Path, entry: dict) -> list[dict]:
     """The files a commit indexed, with their size and where to download them."""
     base = folder / entry["revision"] if entry.get("revision") else folder
@@ -115,8 +227,12 @@ def add_tag(tag: str, request: TagRequest) -> dict:
     if not TAG_NAME.match(request.name):
         raise HTTPException(400, "tag names are lowercase words (a-z, 0-9, _, -)")
     folder = tag_dir(tag)
-    if not any(entry["commit"] == request.commit for entry in store.read_log(folder)):
+    entry = next((e for e in store.read_log(folder) if e["commit"] == request.commit), None)
+    if entry is None:
         raise HTTPException(404, f"no commit {request.commit} for {tag}")
+    # "approved" is a claim about the review: a version still in DRAFT cannot carry it.
+    if request.name == "approved" and entry.get("status") == "DRAFT":
+        raise HTTPException(400, "this version is still a DRAFT: finish its review first")
     return {
         "tag": tag,
         "name": request.name,
