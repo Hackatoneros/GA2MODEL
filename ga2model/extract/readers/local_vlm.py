@@ -455,6 +455,16 @@ def _ground(
     return source, False
 
 
+def grounded_candidate(
+    path: str, value, unit, page: Page, tile: BBox, text: str
+) -> Candidate | None:
+    """The model's reading as a candidate only when its text is found on the page, inside the
+    tile it saw and next to its field's marker: a value the document does not write never
+    enters the reconciliation."""
+    source, grounded = _ground(page, tile, text, value, path)
+    return Candidate(path, value, unit, source, "model_grounded") if grounded else None
+
+
 def _candidate(path: str, value, unit, page: Page, tile: BBox, text: str) -> Candidate:
     source, grounded = _ground(page, tile, text, value, path)
     origin = "model_grounded" if grounded else "model_ungrounded"
