@@ -322,8 +322,22 @@ def _head_nozzle(frame: Frame, eq: Equipment, nozzle: Nozzle, dn: float) -> list
         outward = 1.0 if top else -1.0
         face = tl + (depth + HEAD_NOZZLE_STANDOUT) * outward
     offset = nozzle.offset.number or 0.0
-    centre = _add(frame.point(tl), frame.radial(nozzle.orientation.number or 0.0), offset)
-    _, _, flange_t = _flange_size(dn)
+    direction = frame.radial(nozzle.orientation.number or 0.0)
+    centre = _add(frame.point(tl), direction, offset)
+    pipe_r, _, flange_t = _flange_size(dn)
+    projection = nozzle.projection.number
+    through_skirt = (
+        not top
+        and not frame.horizontal
+        and projection is not None
+        and projection > frame.outer_radius
+        and face < tl - depth
+    )
+    if through_skirt:
+        # Below its head and reaching past the shell: the pipe drops from the head and turns
+        # out through the skirt, its flange facing out at the standout.
+        drop = Cylinder(centre, axis, tl - face, pipe_r, pipe_r * (1 - NECK_WALL_RATIO))
+        return [drop, *_nozzle_solids(frame.point(face), direction, projection - flange_t, dn)]
     neck = abs(face - tl) - flange_t
     return _nozzle_solids(centre, axis, neck, dn)
 
