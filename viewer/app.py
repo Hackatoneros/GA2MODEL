@@ -12,6 +12,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
+import pymupdf
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -102,8 +103,8 @@ def deltas(tag: str) -> list[dict]:
     return [Delta.model_validate_json(f.read_text(encoding="utf-8")).model_dump() for f in files]
 
 
-@app.get("/api/evidence")
-def evidence(tag: str, doc: str, page: int, bbox: str) -> Response:
+def _document(tag: str, doc: str) -> Path:
+    """A source document of `tag`, by file name: only those, never an arbitrary path."""
     docs = discover(DATA_DIR).get(tag)
     if docs is None:
         raise HTTPException(404, f"unknown tag {tag}")
@@ -120,10 +121,40 @@ def evidence(tag: str, doc: str, page: int, bbox: str) -> Response:
     }
     if doc not in known:
         raise HTTPException(404, f"{doc} is not a document of {tag}")
+    return known[doc]
+
+
+@app.get("/api/evidence")
+def evidence(tag: str, doc: str, page: int, bbox: str) -> Response:
+    path = _document(tag, doc)
     box = tuple(float(v) for v in bbox.split(","))
     if len(box) != 4:
         raise HTTPException(400, "bbox must be x0,y0,x1,y1")
-    return Response(render_evidence(known[doc], page, box), media_type="image/png")
+    return Response(render_evidence(path, page, box), media_type="image/png")
+
+
+DRAWING_DPI = 100  # app.js draws the boxes at DRAWING_DPI / 72 pixels per PDF point
+
+
+@lru_cache(maxsize=16)
+def _page_png(path: Path, mtime: float, number: int) -> bytes:
+    with pymupdf.open(path) as source:
+        # Images (scans, photos): render through a PDF copy, as render_evidence does.
+        doc = source if source.is_pdf else pymupdf.open("pdf", source.convert_to_pdf())
+        if not 1 <= number <= len(doc):
+            raise HTTPException(404, f"{path.name} has no page {number}")
+        return doc[number - 1].get_pixmap(dpi=DRAWING_DPI).tobytes("png")
+
+
+@app.get("/api/drawing")
+def drawing(tag: str, doc: str, page: int) -> Response:
+    """A whole page of a source drawing: the viewer marks on it where each value was read."""
+    path = _document(tag, doc)
+    return Response(
+        _page_png(path, path.stat().st_mtime, page),
+        media_type="image/png",
+        headers={"Cache-Control": "max-age=3600"},
+    )
 
 
 def _coerce(current, text: str | None):

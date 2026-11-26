@@ -101,6 +101,179 @@ function showChangeEvidence(change) {
   box.classList.remove("hidden");
 }
 
+// ---------- follow the data: the part on its drawing ----------
+// The page comes from /api/drawing at DRAWING_DPI (viewer/app.py); boxes are PDF points scaled to it.
+const DRAWING_DPI = 100;
+const PT_TO_PX = DRAWING_DPI / 72;
+const DRAWING_MAX_ZOOM = 4;
+const DRAWING_FIT_PAD = 6; // how many box sizes of drawing to keep around the marked values
+const drawing = { pages: [], index: 0, zoom: 1, title: "" };
+
+// Every value of the part that was read at a place on a drawing, grouped by document page.
+function drawingPages(paths) {
+  const pages = new Map();
+  for (const path of paths) {
+    const v = valueAt(path);
+    if (!v || v.value === null || v.value === undefined) continue;
+    for (const s of v.sources || []) {
+      if (!s.page || !s.bbox) continue;
+      const key = `${s.document}|${s.page}`;
+      if (!pages.has(key)) pages.set(key, { doc: s.document, page: s.page, marks: [] });
+      const marks = pages.get(key).marks;
+      if (!marks.some((m) => m.path === path && m.bbox.join() === s.bbox.join())) marks.push({ path, bbox: s.bbox, raw: s.raw_text });
+    }
+  }
+  return [...pages.values()].sort((a, b) => b.marks.length - a.marks.length);
+}
+
+function drawingBox() {
+  let box = $("drawing");
+  if (!box) {
+    box = document.createElement("div");
+    box.id = "drawing";
+    box.className = "overlay hidden";
+    $("view").appendChild(box);
+  }
+  return box;
+}
+
+const closeDrawing = () => drawingBox().classList.add("hidden");
+const drawingOpen = () => !drawingBox().classList.contains("hidden");
+
+function openDrawing(name, paths) {
+  drawing.pages = drawingPages(paths);
+  drawing.index = 0;
+  drawing.title = name;
+  renderDrawing();
+}
+
+function renderDrawing() {
+  const box = drawingBox();
+  const current = drawing.pages[drawing.index];
+  const tabs = drawing.pages
+    .map((pg, i) => `<button class="secondary${i === drawing.index ? " active" : ""}" data-page="${i}">${escapeHtml(pg.doc)} p${pg.page} · ${pg.marks.length}</button>`)
+    .join("");
+  const head = `<div class="drawing-head"><b>${escapeHtml(drawing.title)}</b>
+    <span class="drawing-pages">${tabs}</span>
+    <span class="drawing-marks">${(current?.marks ?? []).map((m, i) => `<button class="secondary" data-mark="${i}" title="Zoom to it">${escapeHtml(m.path.split(".").pop())}</button>`).join("")}</span>
+    <span class="drawing-zoom"><button class="secondary" data-zoom="out" title="Zoom out">−</button><button class="secondary" data-zoom="fit" title="Back to the marked values">Fit</button><button class="secondary" data-zoom="in" title="Zoom in">+</button></span>
+    <button class="close" title="Close">✕</button></div>`;
+  if (!current) {
+    box.innerHTML = `${head}<p class="muted">None of the values of ${escapeHtml(drawing.title)} was read at a place on a drawing (they come from a table, an Excel cell or a default).</p>`;
+  } else {
+    const q = new URLSearchParams({ tag: state.tag, doc: current.doc, page: current.page });
+    const marks = current.marks
+      .map((m, i) => `<div class="mark" data-i="${i}" title="${escapeHtml(m.path)}: “${escapeHtml(m.raw)}”"><span>${escapeHtml(m.path.split(".").pop())}</span></div>`)
+      .join("");
+    box.innerHTML = `${head}<div class="drawing-scroll"><div class="drawing-stage"><img alt="drawing" src="/api/drawing?${q}">${marks}</div></div>
+      <div class="muted drawing-hint">Click a box to see the value · wheel to zoom · drag to move</div>`;
+  }
+  box.classList.remove("hidden");
+  box.querySelector(".close").addEventListener("click", closeDrawing);
+  box.querySelectorAll("[data-page]").forEach((b) =>
+    b.addEventListener("click", () => {
+      drawing.index = Number(b.dataset.page);
+      renderDrawing();
+    }),
+  );
+  if (!current) return;
+  const scroll = box.querySelector(".drawing-scroll");
+  const stage = box.querySelector(".drawing-stage");
+  const img = stage.querySelector("img");
+  img.addEventListener("load", () => {
+    const w = img.naturalWidth;
+    const h = img.naturalHeight;
+    stage.querySelectorAll(".mark").forEach((el) => {
+      const [x0, y0, x1, y1] = current.marks[el.dataset.i].bbox;
+      Object.assign(el.style, {
+        left: `${((x0 * PT_TO_PX) / w) * 100}%`,
+        top: `${((y0 * PT_TO_PX) / h) * 100}%`,
+        width: `${(((x1 - x0) * PT_TO_PX) / w) * 100}%`,
+        height: `${(((y1 - y0) * PT_TO_PX) / h) * 100}%`,
+      });
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const { path } = current.marks[el.dataset.i];
+        showEvidence(path, valueAt(path));
+      });
+    });
+    fitDrawing(scroll, stage, img, current);
+  });
+  // One button per value: zoom to where it was read and flash its box.
+  box.querySelectorAll("[data-mark]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const i = Number(b.dataset.mark);
+      fitDrawing(scroll, stage, img, { marks: [current.marks[i]] });
+      const el = stage.querySelector(`.mark[data-i="${i}"]`);
+      el.classList.remove("flash");
+      void el.offsetWidth; // restart the animation
+      el.classList.add("flash");
+    }),
+  );
+  box.querySelector('[data-zoom="fit"]').addEventListener("click", () => fitDrawing(scroll, stage, img, current));
+  box.querySelector('[data-zoom="in"]').addEventListener("click", () => zoomDrawing(scroll, stage, img, 1.4));
+  box.querySelector('[data-zoom="out"]').addEventListener("click", () => zoomDrawing(scroll, stage, img, 1 / 1.4));
+  scroll.addEventListener(
+    "wheel",
+    (e) => {
+      e.preventDefault();
+      const r = scroll.getBoundingClientRect();
+      zoomDrawing(scroll, stage, img, e.deltaY < 0 ? 1.2 : 1 / 1.2, e.clientX - r.left, e.clientY - r.top);
+    },
+    { passive: false },
+  );
+  let drag = null;
+  scroll.addEventListener("pointerdown", (e) => {
+    if (e.target.closest(".mark")) return;
+    drag = { x: e.clientX, y: e.clientY, left: scroll.scrollLeft, top: scroll.scrollTop };
+    scroll.setPointerCapture(e.pointerId);
+    scroll.classList.add("dragging");
+  });
+  scroll.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    scroll.scrollLeft = drag.left - (e.clientX - drag.x);
+    scroll.scrollTop = drag.top - (e.clientY - drag.y);
+  });
+  const stop = () => {
+    drag = null;
+    scroll.classList.remove("dragging");
+  };
+  scroll.addEventListener("pointerup", stop);
+  scroll.addEventListener("pointercancel", stop);
+}
+
+function setDrawingZoom(stage, img, zoom) {
+  // Never smaller than the whole page in the panel, never more than DRAWING_MAX_ZOOM x the image.
+  const scroll = stage.parentElement;
+  const whole = Math.min(scroll.clientWidth / img.naturalWidth, scroll.clientHeight / img.naturalHeight);
+  drawing.zoom = Math.min(Math.max(zoom, whole), DRAWING_MAX_ZOOM);
+  stage.style.width = `${img.naturalWidth * drawing.zoom}px`;
+  stage.style.height = `${img.naturalHeight * drawing.zoom}px`;
+}
+
+function zoomDrawing(scroll, stage, img, factor, cx = scroll.clientWidth / 2, cy = scroll.clientHeight / 2) {
+  const before = drawing.zoom;
+  const px = (scroll.scrollLeft + cx) / before;
+  const py = (scroll.scrollTop + cy) / before;
+  setDrawingZoom(stage, img, before * factor);
+  scroll.scrollLeft = px * drawing.zoom - cx;
+  scroll.scrollTop = py * drawing.zoom - cy;
+}
+
+// Show the marked values with some drawing around them, centred.
+function fitDrawing(scroll, stage, img, page) {
+  const xs = page.marks.flatMap((m) => [m.bbox[0], m.bbox[2]]).map((v) => v * PT_TO_PX);
+  const ys = page.marks.flatMap((m) => [m.bbox[1], m.bbox[3]]).map((v) => v * PT_TO_PX);
+  const x0 = Math.min(...xs);
+  const x1 = Math.max(...xs);
+  const y0 = Math.min(...ys);
+  const y1 = Math.max(...ys);
+  const size = Math.max(x1 - x0, y1 - y0, 40);
+  setDrawingZoom(stage, img, Math.min(scroll.clientWidth, scroll.clientHeight) / ((size * DRAWING_FIT_PAD) / 2));
+  scroll.scrollLeft = ((x0 + x1) / 2) * drawing.zoom - scroll.clientWidth / 2;
+  scroll.scrollTop = ((y0 + y1) / 2) * drawing.zoom - scroll.clientHeight / 2;
+}
+
 // ---------- tabs ----------
 function renderData() {
   const rows = valuesOf(state.eq);
@@ -868,8 +1041,13 @@ function renderSelection() {
     .join("");
   const header = status ? `<div><b>${STATUS_LABEL[status]}</b>${ghostNote}</div>${changeRows}` : "";
   panel.innerHTML = `<button class="close" onclick="this.parentElement.classList.add('hidden')">✕</button>
-    <b>${escapeHtml(state.selected.name)}</b> <span class="muted">${state.selected.ifc_class} · ${state.selected.guid}</span>${header}<table>${rows}</table>`;
+    <b>${escapeHtml(state.selected.name)}</b> <span class="muted">${state.selected.ifc_class} · ${state.selected.guid}</span>${header}<table>${rows}</table>
+    <button class="show-drawing">Show on drawing</button>`;
   panel.classList.remove("hidden");
+  const showOnDrawing = () => openDrawing(state.selected.name, state.selected.paths);
+  panel.querySelector(".show-drawing").addEventListener("click", showOnDrawing);
+  // Follow the data: with the drawing open, picking another part moves the drawing to it.
+  if (drawingOpen()) showOnDrawing();
   panel.querySelectorAll("tr.row").forEach((tr) => tr.addEventListener("click", () => showEvidence(tr.dataset.path, valueAt(tr.dataset.path))));
   panel.querySelectorAll(".change-row").forEach((div) => div.addEventListener("click", () => showChangeEvidence(changes[div.dataset.i])));
 }
@@ -897,6 +1075,7 @@ async function loadRevision() {
   state.meshKeys = null;
   $("selection").classList.add("hidden");
   $("evidence").classList.add("hidden");
+  closeDrawing(); // its page belongs to the previous drawing
   await applyEquipment(await api(`/api/${state.tag}/${state.rev}/equipment`));
   state.deltas = await api(`/api/${state.tag}/deltas`);
   renderDelta();
