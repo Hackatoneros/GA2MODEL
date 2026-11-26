@@ -2334,6 +2334,9 @@ canvas.addEventListener("click", (event) => {
     hidePartPanels();
     if (drawingOpen()) closeDrawing();
     state.picked = null;
+    // ...and the camera goes back to the whole equipment, from the usual corner.
+    viewBefore = null;
+    flyHome();
   } else leavePrevious(partKey(hit.object.userData), true);
   if (hit && model.children.includes(hit.object)) focusPart(hit.object);
   recolour();
