@@ -212,6 +212,7 @@ NUMBER_FIELDS = frozenset(
         *("inner_diameter", "thickness", "tangent_length", "depth", "height", "spacing"),
         *("length", "width", "base_height", "pressure", "temperature", "corrosion_allowance"),
         *("empty", "operating", "test", "full"),
+        *("machine_axis", "machine_length", "dbse", "driver_length"),
     }
 )
 SIGNED_FIELDS = frozenset({"elevation", "temperature", "pressure"})  # may be below zero

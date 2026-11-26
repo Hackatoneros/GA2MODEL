@@ -20,6 +20,18 @@ from ga2model.ingest import Page, Segment, Token
 MIN_DIM_LINE_PT = 15.0
 SEARCH_PT = 12.0  # max distance between a dimension text and its line
 MARK_TOL_PT = 8.0  # dimension end to TL/base mark
+ON_LINE_PT = 2.0  # a line broken for its text runs through the text centre
+LOOSE_REACH = 1.5  # machine GAs: text heights between a number and its line (large lettering)
+GAP_SLACK_PT = 4.0  # and its pieces stop this close to the text
+# Legs in the elevation view, as shares of the support height on paper.
+LEG_LINE_SHARE = 0.6  # leg lines run at least this far up from the base
+LEG_BASE_TOL = 0.05  # and end this close to the base (the base plate)
+LEG_TOP_REACH = 0.5  # and stop within this far above the tangent line (not a centre line)
+LEG_REACH = 3.0  # and stand within this far of the support dimension
+LEG_ON_AXIS = 0.3  # a leg line this close to the axis, as a share of the half spread
+LEGS_DIAGONAL_DEG = 45.0  # first leg angle when two columns show
+LEGS_SQUARE_DEG = 0.0  # and when one stands on the axis
+LEG_LAYOUT_BONUS = -0.2  # read from how the legs project: the engineer checks it
 
 
 @dataclass
@@ -65,9 +77,9 @@ class _Lines:
         items.sort(key=lambda item: (item[0], item[1]))
         return cls([offset for offset, _, _ in items], [(i, seg) for _, i, seg in items])
 
-    def near(self, offset: float) -> list[tuple[int, Segment]]:
-        start = bisect_left(self.offsets, offset - SEARCH_PT)
-        return self.lines[start : bisect_right(self.offsets, offset + SEARCH_PT)]
+    def near(self, offset: float, reach: float = SEARCH_PT) -> list[tuple[int, Segment]]:
+        start = bisect_left(self.offsets, offset - reach)
+        return self.lines[start : bisect_right(self.offsets, offset + reach)]
 
 
 def _dimension_lines(segments: list[Segment]) -> tuple[_Lines, _Lines]:
@@ -83,11 +95,13 @@ def _dimension_lines(segments: list[Segment]) -> tuple[_Lines, _Lines]:
     return _Lines.of(vertical), _Lines.of(horizontal)
 
 
-def _line_for(token: Token, vertical: _Lines, horizontal: _Lines) -> Segment | None:
+def _line_for(
+    token: Token, vertical: _Lines, horizontal: _Lines, reach: float = SEARCH_PT
+) -> Segment | None:
     """Nearest segment parallel to the text that spans the text's centre."""
     offset, along = (token.cx, token.cy) if token.vertical else (token.cy, token.cx)
-    best, best_key = None, (SEARCH_PT, -1)
-    for order, seg in (vertical if token.vertical else horizontal).near(offset):
+    best, best_key = None, (reach, -1)
+    for order, seg in (vertical if token.vertical else horizontal).near(offset, reach):
         text_length = token.height if token.vertical else token.bbox[2] - token.bbox[0]
         if seg.length < 2 * text_length:
             continue
@@ -99,6 +113,32 @@ def _line_for(token: Token, vertical: _Lines, horizontal: _Lines) -> Segment | N
     return best
 
 
+def _broken_line_for(token: Token, vertical: _Lines, horizontal: _Lines) -> Segment | None:
+    """A dimension line drawn in two pieces with its text in the gap (ANSI style): the line runs
+    through the text centre, one piece stops just before the text and the other starts just
+    after it. The text may lie along the line or across it (level text on a vertical line)."""
+    for lines, along_y in ((horizontal, False), (vertical, True)):
+        offset, along = (token.cx, token.cy) if along_y else (token.cy, token.cx)
+        half = (token.bbox[3] - token.bbox[1] if along_y else token.bbox[2] - token.bbox[0]) / 2
+        starts, ends = [], []
+        for _, seg in lines.near(offset):
+            if abs((seg.x0 if along_y else seg.y0) - offset) > ON_LINE_PT:
+                continue
+            low, high = sorted((seg.y0, seg.y1) if along_y else (seg.x0, seg.x1))
+            if along - half - GAP_SLACK_PT <= high <= along:
+                starts.append(low)
+            elif along <= low <= along + half + GAP_SLACK_PT:
+                ends.append(high)
+        if starts and ends:
+            low, high = min(starts), max(ends)
+            return (
+                Segment(offset, low, offset, high)
+                if along_y
+                else Segment(low, offset, high, offset)
+            )
+    return None
+
+
 def _between_marks(segment: Segment, mark_x: list[float]) -> bool:
     """A horizontal line running from one TL mark to another (by x position)."""
     if not segment.horizontal:
@@ -108,7 +148,9 @@ def _between_marks(segment: Segment, mark_x: list[float]) -> bool:
     return start is not None and end is not None and start != end
 
 
-def find_dimensions(page: Page, *, all_axes: bool = False) -> list[Dimension]:
+def find_dimensions(page: Page, *, all_axes: bool = False, loose: bool = False) -> list[Dimension]:
+    """`loose` (machine GAs): a number may also sit in the gap of a line drawn in two pieces, or
+    further off its line in proportion to its lettering."""
     tangent_x = _mark_x(page, TANGENT_MARKS)
     vertical, horizontal = _dimension_lines(page.segments)
     dims = []
@@ -116,7 +158,10 @@ def find_dimensions(page: Page, *, all_axes: bool = False) -> list[Dimension]:
         parsed = _dimension_value(token.text)
         if parsed is None:
             continue
-        segment = _line_for(token, vertical, horizontal)
+        reach = max(SEARCH_PT, LOOSE_REACH * token.text_height) if loose else SEARCH_PT
+        segment = _line_for(token, vertical, horizontal, reach)
+        if segment is None and loose:
+            segment = _broken_line_for(token, vertical, horizontal)
         if segment is None:
             continue
         # Plain horizontal numbers are mostly table cells: keep them only on a TL-to-TL line.
@@ -208,3 +253,43 @@ def dimension_candidates(page: Page) -> list[Candidate]:
         bonus = 0.0 if source.component in {"shell", "head"} else -0.2
         found.append(Candidate(path, dim.value_mm, "mm", source, "dimension", bonus))
     return found
+
+
+def _leg_lines(page: Page, support: Dimension) -> list[float]:
+    """x of the long vertical lines that stand on the support's base: the legs' edges."""
+    top, base = support.ends
+    height = base - top
+    lines = []
+    for seg in page.segments:
+        low, high = min(seg.y0, seg.y1), max(seg.y0, seg.y1)
+        if not seg.vertical or high - low < LEG_LINE_SHARE * height:
+            continue
+        if abs(high - base) > LEG_BASE_TOL * height or low < top - LEG_TOP_REACH * height:
+            continue
+        if MARK_TOL_PT < abs(seg.x0 - support.segment.x0) <= LEG_REACH * height:
+            lines.append(seg.x0)
+    return lines
+
+
+def leg_layout_candidates(page: Page) -> list[Candidate]:
+    """Which way four legs stand, from the elevation view, which looks along a plant axis:
+    legs at 45, 135, 225 and 315 deg show as two columns either side of the vessel axis, legs
+    at 0, 90, 180 and 270 deg as three, the middle one on the axis."""
+    dims = find_dimensions(page)
+    support = _support_below_tl(dims, _mark_positions(page, TANGENT_MARKS))
+    if support is None:
+        return []
+    lines = _leg_lines(page, support)
+    if len(lines) < 4:
+        return []
+    axis, half = (min(lines) + max(lines)) / 2, (max(lines) - min(lines)) / 2
+    on_axis = any(abs(x - axis) <= LEG_ON_AXIS * half for x in lines)
+    angle = LEGS_SQUARE_DEG if on_axis else LEGS_DIAGONAL_DEG
+    columns = "one on the vessel axis" if on_axis else "two either side of the axis"
+    source = DrawingContext(page).source(
+        [support.token],
+        component="legs",
+        raw_text=f"legs seen as columns in the elevation view, {columns}: first leg at {angle:g}°",
+    )
+    source.method = "vector"
+    return [Candidate("support.orientation", angle, "deg", source, "dimension", LEG_LAYOUT_BONUS)]

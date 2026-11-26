@@ -187,6 +187,10 @@ def parse_nominal_size(text: str) -> float | None:
     if metric:  # `25mm`: a metric nominal size is the DN itself
         return float(metric.group(1))
     inches = _inches(norm) if re.search(r"\"|''|\bIN(CH)?\b", norm) else None
+    # `3/4` or `1 1/2` with no inch mark (how a model copies a size cell) is still NPS 3/4.
+    bare = re.fullmatch(r"(?:(\d+)\s*-?\s*)?(\d+/\d+)", norm)
+    if inches is None and bare:
+        inches = int(bare.group(1) or 0) + float(Fraction(bare.group(2)))
     if inches is None:
         found = first_number(norm)
         if found is None:
