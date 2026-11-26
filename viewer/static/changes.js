@@ -195,14 +195,14 @@ function evidenceSide(ctx, rev, value) {
   const crop = url
     ? `<img src="${url}" alt="${e(rev)} evidence" title="Click to enlarge">`
     : `<div class="muted">${source?.cell ? "Excel cell " + e(source.cell) : "no drawing region (" + e(source?.method ?? "no source") + ")"}</div>`;
-  return `<div class="cv-side"><b>${e(rev)}</b>: ${e(ctx.fmt(value))}
+  return `<div class="cv-side"><b>${e(rev)}</b>: ${e(ctx.plainValue(value))}
     <div class="src">${e(ctx.sourceText(source))}${raw}</div>${crop}</div>`;
 }
 
 function showRowEvidence(ctx, row) {
   ctx.container.querySelectorAll("#change-view tr.row").forEach((tr) => tr.classList.toggle("selected", tr.dataset.path === row.path));
   const box = ctx.container.querySelector(".cv-evidence");
-  box.innerHTML = `<div class="cv-evidence-title">Evidence · ${ctx.escapeHtml(row.path)}</div>
+  box.innerHTML = `<div class="cv-evidence-title">Where each revision read it · ${ctx.escapeHtml(ctx.valueName(row.path))}</div>
     ${evidenceSide(ctx, view.delta.from_revision, row.old)}${evidenceSide(ctx, view.delta.to_revision, row.now)}`;
   box.querySelectorAll("img").forEach((img) => img.addEventListener("click", () => openLightbox(box)));
 }
@@ -235,9 +235,9 @@ function render() {
     .map(({ path, old, now }) => {
       const change = changeAt(path);
       return `<tr class="row${change ? " changed" : ""}" data-path="${e(path)}">
-        <td>${e(path.slice(key.length + 1) || path)}</td>
-        <td class="num">${old ? e(ctx.fmt(old)) : "–"}</td>
-        <td class="num">${now ? e(ctx.fmt(now)) : "–"}</td>
+        <td title="${e(path)}">${e(ctx.fieldLabel(path))}</td>
+        <td class="num">${old && old.value !== null ? e(ctx.plainValue(old)) : "–"}</td>
+        <td class="num">${now && now.value !== null ? e(ctx.plainValue(now)) : "–"}</td>
         <td class="num cv-diff">${e(diffText(change))}</td></tr>`;
     })
     .join("");
@@ -251,8 +251,8 @@ function render() {
     </div>
     <div class="cv-title"><h3>${e(ctx.objectLabel(key))}</h3>
       <span class="cv-kind" style="background:var(${KIND_VAR[kind]})">${kind}</span>
-      <span class="muted">${changes.length} change(s)</span></div>
-    <table><tr><th>Field</th><th>${e(delta.from_revision)}</th><th>${e(delta.to_revision)}</th><th>Δ</th></tr>${rows}</table>
+      <span class="muted">${changes.length} change${changes.length === 1 ? "" : "s"}</span></div>
+    <table><tr><th>Value</th><th>${e(delta.from_revision)}</th><th>${e(delta.to_revision)}</th><th>Change</th></tr>${rows}</table>
     <div class="cv-evidence"></div>
     <p class="muted cv-hint">Click a row to see where each revision read it · ◀ ▶ or the arrow keys move between changed objects · Esc goes back to the list</p>
   </div>`;
