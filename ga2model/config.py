@@ -77,4 +77,5 @@ CRITIC_URL = os.environ.get(
 CRITIC_MODEL = os.environ.get("GA2MODEL_CRITIC_MODEL", "databricks-claude-opus-5-5")
 REVIEWER_MODEL = os.environ.get("GA2MODEL_REVIEWER_MODEL", "databricks-claude-opus-5-5")
 CRITIC_ROUNDS = 3  # a round runs again only while the reviewer rejects fixes
-CRITIC_TURNS = {"main": 20, "nozzles": 30, "reviewer": 16}  # per agent conversation
+# per agent conversation: measuring and looking at the 3D take turns
+CRITIC_TURNS = {"main": 24, "nozzles": 45, "reviewer": 22}
