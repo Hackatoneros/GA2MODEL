@@ -1,26 +1,26 @@
-"""Decode PDF text whose font has no character map, so extraction returns glyph ids.
+"""Read vector text drawn with a font that carries no character map.
 
-Excel tables pasted into a CAD drawing often embed Calibri subsets with Identity-H encoding and no
-ToUnicode map. Text extraction then returns each glyph's id as if it were a character: `ϭϬϴϱϮ`
-for `10852`, `^ŚĞůů` for `Shell`. The page looks fine and the text is exact once each glyph id is
-mapped back to its character. The map comes from, in order:
+Some CAD and office exports embed fonts without a ToUnicode table: the PDF then gives glyph
+numbers where characters should be (`>tE Z& #300` drawn, `LWN RF #300` meant), although every
+glyph sits at its exact place. The glyph -> character table comes from, in order:
 
 1. the embedded font's own cmap, when the subset kept one;
-2. the glyph order of the same font (`glyph_tables/<font>.json`, built from an installed copy by
-   `scripts/build_glyph_tables.py`).
+2. the glyph order of the same font family (`glyph_tables/<family>.json`, built from an
+   installed copy by `scripts/build_glyph_tables.py`; the weights of a family share it);
+3. the page itself: OCR words are laid over the glyphs they cover and each glyph takes the
+   character most OCR words agree on.
 
-Maps cover ASCII, Latin-1 and the technical symbols of drawings only: font versions differ in
-their rarer glyphs, and a wrong letter would be silent. A glyph id missing from the map is
-dropped: in the TR drawings the only one is a blank spacer that some exports add after
-punctuation drawn with no advance (`16,` + spacer + `6`). Words are then split by the gaps
-between glyphs, per line and across spans (a size like `1-1/2"` spans two), with positions from
-the PDF itself, so they stay exact.
+Known orders are exact and need no OCR; votes fill what they do not cover. In a family with a
+known order, a glyph outside it is a blank (exports add an empty glyph after punctuation drawn
+with no advance). Words whose glyphs are all known are then read from the vector text, exact in
+position and free of OCR misreadings; the rest stay with OCR.
 """
 
 from __future__ import annotations
 
 import json
-import re
+from bisect import bisect_left, bisect_right
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -30,14 +30,9 @@ import pymupdf
 from ga2model.schema import BBox
 
 TABLE_DIR = Path(__file__).parent / "glyph_tables"
-SUBSET_PREFIX = re.compile(r"^[A-Z]{6}\+")
-# A font whose spans have more unreadable characters than this extracts as glyph ids.
-GARBLED_SHARE = 0.3
-REGION_PAD_PT = 0.5
-WORD_GAP = 0.3  # a gap wider than this many font sizes between two glyphs separates words
-
-# Characters a glyph map is built for, in priority order (the first character found for a glyph id
-# wins): ASCII, Latin-1, then punctuation and technical symbols seen on drawings.
+# Characters a known glyph order is built for, in priority order (the first one found for a glyph
+# wins): ASCII, Latin-1, then punctuation and technical symbols seen on drawings. Rarer glyphs
+# differ between font versions, and a wrong letter would be silent.
 CANDIDATES: tuple[int, ...] = (
     *range(32, 127),
     *range(160, 256),
@@ -46,28 +41,54 @@ CANDIDATES: tuple[int, ...] = (
     0x2205, 0x2212, 0x2248, 0x2260, 0x2264, 0x2265, 0x2300, 0x03A9, 0x03BC,
 )  # fmt: skip
 
+UNMAPPED_FONT_KINDS = {"Type0", "Type3"}  # fonts that can come without a character map
+SPACE_GLYPH = "\x03"  # TrueType convention: glyph 3 is the space
+MIN_VOTES = 3
+MIN_SHARE = 0.8  # of a glyph's votes for one character: OCR confuses 0/O, 1/l/I, 5/S
+WORD_GAP = 0.3  # of the font size: a wider gap between glyphs starts a new word
+AXIS_TOL = 0.5
+
 
 @dataclass(frozen=True)
-class Word:
+class Glyph:
+    family: str
+    code: str
+    bbox: BBox
+    size: float
+
+    @property
+    def cx(self) -> float:
+        return (self.bbox[0] + self.bbox[2]) / 2
+
+    @property
+    def cy(self) -> float:
+        return (self.bbox[1] + self.bbox[3]) / 2
+
+
+@dataclass(frozen=True)
+class DecodedWord:
     text: str
     bbox: BBox
     direction: tuple[float, float]
 
 
-@dataclass
-class Decoded:
-    words: list[Word]
-    regions: list[BBox]  # the decoded spans: extracted words inside them are replaced
+def _family(font: str) -> str:
+    """`ABCDEF+Calibri,Bold` -> `Calibri`: the weights of one family share their glyph order."""
+    return font.split("+")[-1].split(",")[0]
 
 
-def font_key(name: str) -> str:
-    """`BMOEFN+Calibri,Bold` -> `calibri-bold`, `Arial-BoldMT` -> `arial-bold`."""
-    name = SUBSET_PREFIX.sub("", name).lower().replace(",", "-")
-    return re.sub(r"mt(?=$|-)", "", name)
+def _unmapped_families(page: pymupdf.Page) -> set[str]:
+    doc = page.parent
+    return {
+        # A nameless font is known in the text spans by its kind and object number.
+        _family(name) if name else f"{kind} ({xref} 0 R)"
+        for xref, _ext, kind, name, *_ in page.get_fonts(full=True)
+        if kind in UNMAPPED_FONT_KINDS and doc.xref_get_key(xref, "ToUnicode")[0] == "null"
+    }
 
 
 def glyph_map(font: pymupdf.Font) -> dict[int, str]:
-    """Glyph id -> character from a font's own cmap (empty when the cmap was stripped)."""
+    """Glyph number -> character from a font's own cmap (empty when the cmap was stripped)."""
     inverse: dict[int, str] = {}
     for codepoint in CANDIDATES:
         gid = font.has_glyph(codepoint)
@@ -77,72 +98,186 @@ def glyph_map(font: pymupdf.Font) -> dict[int, str]:
 
 
 @cache
-def _table(key: str) -> dict[int, str]:
-    path = TABLE_DIR / f"{key}.json"
+def _family_table(family: str) -> dict[int, str]:
+    path = TABLE_DIR / f"{family.lower()}.json"
     if not path.exists():
         return {}
     return {int(gid): char for gid, char in json.loads(path.read_text())["map"].items()}
 
 
-def _embedded(doc: pymupdf.Document, xref: int) -> dict[int, str]:
-    _, _, _, buffer = doc.extract_font(xref)
-    return glyph_map(pymupdf.Font(fontbuffer=buffer)) if buffer else {}
-
-
-def _candidate_maps(doc: pymupdf.Document, page: pymupdf.Page) -> dict[str, dict[int, str]]:
-    """Span font name -> glyph id map, for Identity-H fonts without a ToUnicode map."""
-    maps = {}
-    for xref, _ext, _type, basefont, _name, encoding, *_ in page.get_fonts():
-        if encoding != "Identity-H" or doc.xref_get_key(xref, "ToUnicode")[0] != "null":
+def _known(page: pymupdf.Page, families: set[str]) -> dict[tuple[str, str], str]:
+    """(family, glyph) -> character from the fonts' own cmaps or the families' glyph orders."""
+    doc = page.parent
+    known: dict[tuple[str, str], str] = {}
+    for xref, _ext, kind, name, *_ in page.get_fonts(full=True):
+        family = _family(name) if name else None
+        if family not in families or kind not in UNMAPPED_FONT_KINDS:
             continue
-        mapping = _embedded(doc, xref) or _table(font_key(basefont))
-        if mapping:
-            maps[SUBSET_PREFIX.sub("", basefont)] = mapping
-    return maps
+        _, _, _, buffer = doc.extract_font(xref)
+        mapping = glyph_map(pymupdf.Font(fontbuffer=buffer)) if buffer else {}
+        for gid, char in (mapping or _family_table(family)).items():
+            known.setdefault((family, chr(gid)), char)
+    return known
 
 
-def _unreadable(text: str) -> int:
-    return sum(not (32 <= ord(c) < 127 or 160 <= ord(c) < 256) for c in text)
+def _lines(page: pymupdf.Page, families: set[str]) -> list[tuple[tuple[float, float], list]]:
+    """Per text line: its direction and its runs of glyphs in unmapped fonts (a run ends where
+    a mapped font takes over)."""
+    lines = []
+    for block in page.get_text("rawdict")["blocks"]:
+        for line in block.get("lines", []):
+            runs: list[list[Glyph]] = [[]]
+            for span in line["spans"]:
+                family = _family(span["font"])
+                if family not in families:
+                    runs.append([])
+                    continue
+                runs[-1] += [
+                    Glyph(family, char["c"], tuple(char["bbox"]), span["size"])
+                    for char in span["chars"]
+                ]
+            lines.append((tuple(line["dir"]), [run for run in runs if run]))
+    return lines
 
 
-def _garbled_fonts(spans: list[dict]) -> set[str]:
-    """Fonts whose extracted text is mostly unreadable, i.e. glyph ids rather than characters."""
-    totals: dict[str, list[int]] = {}
-    for span in spans:
-        text = "".join(c["c"] for c in span["chars"])
-        bad, total = totals.setdefault(span["font"], [0, 0])
-        totals[span["font"]] = [bad + _unreadable(text), total + len(text)]
-    return {font for font, (bad, total) in totals.items() if total and bad / total > GARBLED_SHARE}
+def _covered(inked: list[Glyph], centres: list[float], word) -> list[Glyph]:
+    x0, y0, x1, y1 = word.bbox
+    return [
+        g for g in inked[bisect_left(centres, x0) : bisect_right(centres, x1)] if y0 <= g.cy <= y1
+    ]
 
 
-def _line_words(spans: list[dict], maps: dict[str, dict[int, str]], direction) -> list[Word]:
-    """Words of one line, joined across its spans: a size like `1-1/2"` can span two of them."""
-    words: list[Word] = []
-    text: list[str] = []
-    boxes: list[BBox] = []
+def _vote(glyphs: list[Glyph], ocr_words: list, blanks: set[tuple[str, str]]) -> dict:
+    """Per (family, glyph), how often each character was read over it: only by horizontal OCR
+    words that cover exactly as many inked glyphs of one family as they have characters."""
+    inked = sorted((g for g in glyphs if (g.family, g.code) not in blanks), key=lambda g: g.cx)
+    centres = [g.cx for g in inked]
+    votes: dict[tuple[str, str], Counter] = defaultdict(Counter)
+    for word in ocr_words:
+        if abs(word.direction[1]) > AXIS_TOL:
+            continue
+        under = _covered(inked, centres, word)
+        if len(under) != len(word.text) or len({g.family for g in under}) != 1:
+            continue
+        for glyph, char in zip(under, word.text, strict=True):
+            votes[glyph.family, glyph.code][char] += 1
+    return votes
 
-    def flush() -> None:
-        if text:
-            words.append(Word("".join(text), _union(boxes), direction))
-        text.clear()
-        boxes.clear()
 
-    for span in spans:
-        mapping, size = maps[span["font"]], span["size"]
-        for char in span["chars"]:
-            box = tuple(char["bbox"])
-            decoded = mapping.get(ord(char["c"]))
-            if decoded is None:
+def _blanks(glyphs: list[Glyph], ocr_words: list, votes: dict, table: dict) -> set:
+    """Glyphs that draw nothing (spaces of any width): OCR words never count them, so a word
+    only matches its glyphs once the glyphs of that one unread number are left out. A glyph
+    read as a character more often than it was skipped is ink, not a blank."""
+    inked = sorted(glyphs, key=lambda g: g.cx)
+    centres = [g.cx for g in inked]
+    skipped: Counter = Counter()
+    for word in ocr_words:
+        if abs(word.direction[1]) > AXIS_TOL:
+            continue
+        under = _covered(inked, centres, word)
+        unread = {(g.family, g.code) for g in under} - set(table)
+        if len(unread) == 1 and len(under) - len(word.text) == sum(
+            (g.family, g.code) in unread for g in under
+        ):
+            skipped[unread.pop()] += 1
+    return {
+        key
+        for key, count in skipped.items()
+        if count >= MIN_VOTES and count > sum(votes.get(key, {}).values())
+    }
+
+
+def _table(votes: dict) -> dict[tuple[str, str], str]:
+    table = {}
+    for key, counted in votes.items():
+        char, top = counted.most_common(1)[0]
+        total = sum(counted.values())
+        if total >= MIN_VOTES and top / total >= MIN_SHARE:
+            table[key] = char
+    return table
+
+
+def _learn(
+    glyphs: list[Glyph], ocr_words: list, known: dict[tuple[str, str], str]
+) -> tuple[dict[tuple[str, str], str], set]:
+    """(family, glyph) -> character, and the blank glyphs. Known glyph orders win; OCR votes
+    fill the rest in two rounds: the blanks found with the first table let the words around
+    them line up in the second. In a family with a known order, an unknown glyph is a blank."""
+    blanks = {(family, SPACE_GLYPH) for family in {g.family for g in glyphs}}
+    table = dict(known)
+    if ocr_words:
+        votes = _vote(glyphs, ocr_words, blanks)
+        first = {**_table(votes), **known}
+        non_space = [g for g in glyphs if g.code != SPACE_GLYPH]
+        blanks |= _blanks(non_space, ocr_words, votes, first)
+        table = {**_table(_vote(glyphs, ocr_words, blanks)), **known}
+    ordered = {family for family, _code in known}
+    blanks |= {
+        (g.family, g.code)
+        for g in glyphs
+        if g.family in ordered and (g.family, g.code) not in table
+    }
+    return table, blanks
+
+
+def _words(run: list[Glyph], blanks: set, horizontal: bool) -> list[list[Glyph]]:
+    """A space glyph or a gap wider than `WORD_GAP` ends a word; narrower blanks vanish."""
+    words: list[list[Glyph]] = [[]]
+    for glyph in run:
+        if glyph.code == SPACE_GLYPH:
+            words.append([])
+            continue
+        if (glyph.family, glyph.code) in blanks:
+            continue
+        last = words[-1][-1] if words[-1] else None
+        if last and horizontal and glyph.bbox[0] - last.bbox[2] > WORD_GAP * glyph.size:
+            words.append([])
+        words[-1].append(glyph)
+    return [word for word in words if word]
+
+
+def unmapped_text_boxes(page: pymupdf.Page) -> list[BBox]:
+    """Where the page draws text in fonts without a character map that no known glyph order
+    reads: OCR must read there, since the vector text is glyph numbers that can look like plain
+    punctuation (`! "#$ %!`)."""
+    families = _unmapped_families(page)
+    if not families:
+        return []
+    ordered = {family for family, _code in _known(page, families)}
+    return [
+        _union([g.bbox for g in run])
+        for _dir, runs in _lines(page, families)
+        for run in runs
+        if run[0].family not in ordered
+    ]
+
+
+def read_unmapped(page: pymupdf.Page, ocr_words: list) -> tuple[list[DecodedWord], list[BBox]]:
+    """The words of unmapped fonts that decode fully, and the boxes of every run of such text:
+    there the raw vector words are glyph numbers, not text. OCR reads every run no known glyph
+    order covers (`unmapped_text_boxes`), so a family that could not be learned is left to OCR."""
+    families = _unmapped_families(page)
+    if not families:
+        return [], []
+    known = _known(page, families)
+    if not known and not ocr_words:
+        return [], []
+    lines = _lines(page, families)
+    glyphs = [g for _dir, runs in lines for run in runs for g in run]
+    table, blanks = _learn(glyphs, ocr_words, known)
+    learned = {family for family, _code in table}
+    decoded, replaced = [], []
+    for direction, runs in lines:
+        for run in runs:
+            replaced.append(_union([g.bbox for g in run]))
+            if run[0].family not in learned:
                 continue
-            if decoded.isspace():
-                flush()
-                continue
-            if boxes and box[0] - boxes[-1][2] > WORD_GAP * size:
-                flush()
-            text.append(decoded)
-            boxes.append(box)
-    flush()
-    return words
+            for word in _words(run, blanks, horizontal=abs(direction[1]) <= AXIS_TOL):
+                chars = [table.get((g.family, g.code)) for g in word]
+                if all(chars):
+                    box = _union([g.bbox for g in word])
+                    decoded.append(DecodedWord("".join(chars), box, direction))
+    return decoded, replaced
 
 
 def _union(boxes: list[BBox]) -> BBox:
@@ -152,28 +287,3 @@ def _union(boxes: list[BBox]) -> BBox:
         max(b[2] for b in boxes),
         max(b[3] for b in boxes),
     )
-
-
-def decode_glyph_ids(doc: pymupdf.Document, page: pymupdf.Page) -> Decoded:
-    maps = _candidate_maps(doc, page)
-    if not maps:
-        return Decoded([], [])
-    lines = [
-        (tuple(line["dir"]), [s for s in line["spans"] if s["font"] in maps and s["chars"]])
-        for block in page.get_text("rawdict")["blocks"]
-        for line in block.get("lines", [])
-    ]
-    garbled = _garbled_fonts([span for _, spans in lines for span in spans])
-    words: list[Word] = []
-    regions: list[BBox] = []
-    pad = REGION_PAD_PT
-    for direction, spans in lines:
-        spans = [s for s in spans if s["font"] in garbled]
-        if not spans:
-            continue
-        regions += [
-            (s["bbox"][0] - pad, s["bbox"][1] - pad, s["bbox"][2] + pad, s["bbox"][3] + pad)
-            for s in spans
-        ]
-        words += _line_words(spans, maps, direction)
-    return Decoded(words, regions)

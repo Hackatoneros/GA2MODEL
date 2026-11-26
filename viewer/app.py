@@ -12,6 +12,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
+import pymupdf
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -26,11 +27,15 @@ from ga2model.review import record_decision, review_queue
 from ga2model.schema import Delta, get_value
 from ga2model.versioning import commit
 from viewer.chat_api import router as chat_router
+from viewer.insight_api import router as insight_router
+from viewer.versioning_api import router as versioning_router
 
 STATIC = Path(__file__).parent / "static"
 app = FastAPI(title="GA2MODEL viewer")
 app.include_router(chat_router)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
+app.include_router(versioning_router)
+app.include_router(insight_router)
 
 
 class Decision(BaseModel):
@@ -53,6 +58,11 @@ def _revisions(tag_dir: Path) -> list[str]:
 @app.get("/")
 def index() -> FileResponse:
     return FileResponse(STATIC / "index.html")
+
+
+@app.get("/score")
+def score_page() -> FileResponse:
+    return FileResponse(STATIC / "score.html")
 
 
 @app.get("/api/tags")
@@ -99,11 +109,11 @@ def model_ifc(tag: str, rev: str) -> FileResponse:
 def deltas(tag: str) -> list[dict]:
     tag_dir = OUTPUTS_DIR / tag
     files = sorted(tag_dir.glob("delta_*.json")) if tag_dir.exists() else []
-    return [Delta.model_validate_json(f.read_text()).model_dump() for f in files]
+    return [Delta.model_validate_json(f.read_text(encoding="utf-8")).model_dump() for f in files]
 
 
-@app.get("/api/evidence")
-def evidence(tag: str, doc: str, page: int, bbox: str) -> Response:
+def _document(tag: str, doc: str) -> Path:
+    """A source document of `tag`, by file name: only those, never an arbitrary path."""
     docs = discover(DATA_DIR).get(tag)
     if docs is None:
         raise HTTPException(404, f"unknown tag {tag}")
@@ -120,10 +130,40 @@ def evidence(tag: str, doc: str, page: int, bbox: str) -> Response:
     }
     if doc not in known:
         raise HTTPException(404, f"{doc} is not a document of {tag}")
+    return known[doc]
+
+
+@app.get("/api/evidence")
+def evidence(tag: str, doc: str, page: int, bbox: str) -> Response:
+    path = _document(tag, doc)
     box = tuple(float(v) for v in bbox.split(","))
     if len(box) != 4:
         raise HTTPException(400, "bbox must be x0,y0,x1,y1")
-    return Response(render_evidence(known[doc], page, box), media_type="image/png")
+    return Response(render_evidence(path, page, box), media_type="image/png")
+
+
+DRAWING_DPI = 100  # app.js draws the boxes at DRAWING_DPI / 72 pixels per PDF point
+
+
+@lru_cache(maxsize=16)
+def _page_png(path: Path, mtime: float, number: int) -> bytes:
+    with pymupdf.open(path) as source:
+        # Images (scans, photos): render through a PDF copy, as render_evidence does.
+        doc = source if source.is_pdf else pymupdf.open("pdf", source.convert_to_pdf())
+        if not 1 <= number <= len(doc):
+            raise HTTPException(404, f"{path.name} has no page {number}")
+        return doc[number - 1].get_pixmap(dpi=DRAWING_DPI).tobytes("png")
+
+
+@app.get("/api/drawing")
+def drawing(tag: str, doc: str, page: int) -> Response:
+    """A whole page of a source drawing: the viewer marks on it where each value was read."""
+    path = _document(tag, doc)
+    return Response(
+        _page_png(path, path.stat().st_mtime, page),
+        media_type="image/png",
+        headers={"Cache-Control": "max-age=3600"},
+    )
 
 
 def _coerce(current, text: str | None):
@@ -140,18 +180,16 @@ def _coerce(current, text: str | None):
     return text
 
 
-@app.post("/api/{tag}/{rev}/review")
-def review(tag: str, rev: str, decision: Decision) -> dict:
-    out = _rev_dir(tag, rev)
-    eq = load_equipment(out)
-    if decision.action not in ("approve", "correct"):
-        raise HTTPException(400, "action must be approve or correct")
+def _docs(tag: str):
     docs = discover(DATA_DIR).get(tag)
     if docs is None:
         raise HTTPException(404, f"no source documents for {tag}")
-    value = _coerce(get_value(eq, decision.path), decision.value)
+    return docs
+
+
+def _regenerate(tag: str, rev: str, out: Path, eq, docs) -> dict:
+    """Publish this revision with its decisions, the later ones against it, and every delta."""
     revs = _revisions(out.parent)
-    record_decision(out, decision.path, decision.action, value)
     index = revs.index(rev)
     previous = load_equipment(out.parent / revs[index - 1]) if index else None
     publish(eq, out, previous)
@@ -165,3 +203,43 @@ def review(tag: str, rev: str, decision: Decision) -> dict:
     for old_rev, new_rev in zip(revs, revs[1:], strict=False):
         write_delta(out.parent, old_rev, new_rev, docs)
     return equipment(tag, rev)
+
+
+@app.post("/api/{tag}/{rev}/review")
+def review(tag: str, rev: str, decision: Decision) -> dict:
+    out = _rev_dir(tag, rev)
+    eq = load_equipment(out)
+    if decision.action not in ("approve", "correct"):
+        raise HTTPException(400, "action must be approve or correct")
+    docs = _docs(tag)
+    value = _coerce(get_value(eq, decision.path), decision.value)
+    record_decision(out, decision.path, decision.action, value)
+    return _regenerate(tag, rev, out, eq, docs)
+
+
+def _guessed(value) -> bool:
+    """Missing, or a default the pipeline assumed: nothing was read, so it must be filled in."""
+    if value is None or not value.known:
+        return True
+    return bool(value.sources) and value.sources[0].method == "default"
+
+
+class Validation(BaseModel):
+    paths: list[str]
+
+
+@app.post("/api/{tag}/{rev}/review/validate")
+def validate(tag: str, rev: str, validation: Validation) -> dict:
+    """Approve every value of one object at once, regenerating once. Only values that were read:
+    a missing value has nothing to approve and still has to be filled in."""
+    out = _rev_dir(tag, rev)
+    eq = load_equipment(out)
+    if not validation.paths:
+        raise HTTPException(400, "no values to validate")
+    unread = [p for p in validation.paths if _guessed(get_value(eq, p))]
+    if unread:
+        raise HTTPException(400, f"nothing read to approve for {', '.join(unread)}: fill it in")
+    docs = _docs(tag)
+    for path in validation.paths:
+        record_decision(out, path, "approve", None)
+    return _regenerate(tag, rev, out, eq, docs)

@@ -19,17 +19,11 @@ import pymupdf
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from ga2model.ingest.glyphs import TABLE_DIR, glyph_map  # noqa: E402
 
-# Table key (as `glyphs.font_key` names the PDF font) -> font file of a standard Windows install.
+# Font family (as the PDF names it, weights removed) -> font files of a standard Windows install.
+# The weights of a family share one glyph order, so their maps merge into one table.
 FONTS = {
-    "calibri": "calibri.ttf",
-    "calibri-bold": "calibrib.ttf",
-    "calibri-italic": "calibrii.ttf",
-    "calibri-bolditalic": "calibriz.ttf",
-    "calibri-light": "calibril.ttf",
-    "arial": "arial.ttf",
-    "arial-bold": "arialbd.ttf",
-    "arial-italic": "ariali.ttf",
-    "arial-bolditalic": "arialbi.ttf",
+    "calibri": ("calibri.ttf", "calibrib.ttf", "calibrii.ttf", "calibriz.ttf", "calibril.ttf"),
+    "arial": ("arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf"),
 }
 DEFAULT_FONT_DIRS = (Path("/mnt/c/Windows/Fonts"), Path("C:/Windows/Fonts"))
 
@@ -42,22 +36,27 @@ def main() -> None:
     if not folders:
         raise SystemExit("no font folder found: pass --fonts")
     TABLE_DIR.mkdir(parents=True, exist_ok=True)
-    for key, filename in FONTS.items():
-        path = next((f / filename for f in folders if (f / filename).exists()), None)
-        if path is None:
-            print(f"skip {key}: {filename} not found")
+    for family, filenames in FONTS.items():
+        mapping: dict[int, str] = {}
+        sources = []
+        for filename in filenames:
+            path = next((f / filename for f in folders if (f / filename).exists()), None)
+            if path is None:
+                continue
+            for gid, char in glyph_map(pymupdf.Font(fontfile=str(path))).items():
+                mapping.setdefault(gid, char)
+            sources.append(filename)
+        if not mapping:
+            print(f"skip {family}: none of {filenames} found")
             continue
-        font = pymupdf.Font(fontfile=str(path))
-        mapping = glyph_map(font)
         table = {
-            "font": key,
-            "source": filename,
-            "glyph_count": font.glyph_count,
+            "family": family,
+            "sources": sources,
             "map": {str(gid): char for gid, char in sorted(mapping.items())},
         }
-        out = TABLE_DIR / f"{key}.json"
+        out = TABLE_DIR / f"{family}.json"
         out.write_text(json.dumps(table, ensure_ascii=False, indent=0) + "\n", encoding="utf-8")
-        print(f"{key}: {len(mapping)} glyphs from {path} -> {out}")
+        print(f"{family}: {len(mapping)} glyphs from {', '.join(sources)} -> {out}")
 
 
 if __name__ == "__main__":

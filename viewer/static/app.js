@@ -1,5 +1,10 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { OutlinePass } from "three/addons/postprocessing/OutlinePass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { openChangeView } from "./changes.js";
 
 const REVIEW_THRESHOLD = 0.8;
 const ROLE_COLOURS = { SHELL: 0x9fb3c8, HEAD: 0x8aa4bf, SUPPORT: 0x7d8792, NOZZLE: 0x3d8bd9 };
@@ -16,7 +21,23 @@ const LOOSE_SHOWN = 5; // changes with no 3D part named in the legend; the rest 
 const REQUIRED = ["shell.inner_diameter", "shell.tangent_length"];
 
 // `other`: meshes of the revision the active delta compares against, drawn as ghosts.
-const state = { tag: null, rev: null, eq: null, queue: [], deltas: [], selected: null, other: null };
+// `openGroups`: objects unfolded on the Review tab, kept open across the redraw after a decision.
+// `saving`: path -> "queued" | "saving" while a decision is on its way; `reviewErrors`: path -> why it failed.
+const state = {
+  tag: null,
+  rev: null,
+  eq: null,
+  queue: [],
+  deltas: [],
+  selected: null,
+  other: null,
+  openGroups: new Set(),
+  saving: new Map(),
+  reviewErrors: new Map(),
+  meshKeys: null, // partKey() of every 3D part drawn; null until the meshes of this revision arrive
+};
+// Which Data groups are expanded, so the collapse survives re-renders (like review's openGroups).
+const openDataGroups = new Set();
 const $ = (id) => document.getElementById(id);
 const css = (name) => getComputedStyle(document.body).getPropertyValue(name).trim();
 
@@ -82,59 +103,527 @@ function showChangeEvidence(change) {
   box.classList.remove("hidden");
 }
 
+// ---------- follow the data: the part on its drawing ----------
+// The page comes from /api/drawing at DRAWING_DPI (viewer/app.py); boxes are PDF points scaled to it.
+const DRAWING_DPI = 100;
+const PT_TO_PX = DRAWING_DPI / 72;
+const DRAWING_MAX_ZOOM = 4;
+const DRAWING_FIT_PAD = 2.5; // how many times the marked area to show around it
+const DRAWING_CONTEXT_PT = 320; // never show less than this much drawing across (about 11 cm of sheet)
+const DRAWING_FLIGHT_MS = 650;
+const DRAWING_PULL_BACK = 1.8; // how far the flight pulls back halfway, when the value is elsewhere
+const drawing = { pages: [], index: 0, zoom: 1, title: "" };
+
+// Every value of the part that was read at a place on a drawing, grouped by document page.
+function drawingPages(paths) {
+  const pages = new Map();
+  for (const path of paths) {
+    const v = valueAt(path);
+    if (!v || v.value === null || v.value === undefined) continue;
+    for (const s of v.sources || []) {
+      if (!s.page || !s.bbox) continue;
+      const key = `${s.document}|${s.page}`;
+      if (!pages.has(key)) pages.set(key, { doc: s.document, page: s.page, marks: [] });
+      const marks = pages.get(key).marks;
+      if (!marks.some((m) => m.path === path && m.bbox.join() === s.bbox.join())) marks.push({ path, bbox: s.bbox, raw: s.raw_text });
+    }
+  }
+  return [...pages.values()].sort((a, b) => b.marks.length - a.marks.length);
+}
+
+// Plain names for the drawing, which non-experts read: the JSON key stays in the tooltip.
+const FIELD_NAMES = {
+  size_dn: "size",
+  orientation: "angle",
+  projection: "standout",
+  elevation: "elevation",
+  location: "on",
+  depth: "head depth",
+  inner_diameter: "inside diameter",
+  thickness: "wall thickness",
+  tangent_length: "length between tangents",
+  height: "height",
+  spacing: "spacing",
+};
+function fieldName(path) {
+  const field = path.split(".").pop();
+  if (field === "kind") return path.startsWith("heads.") ? "head type" : path.startsWith("support") ? "support type" : "type";
+  return FIELD_NAMES[field] ?? field.replaceAll("_", " ");
+}
+// "ellipsoidal_2_1" -> "ellipsoidal 2:1", "340 deg" -> "340°".
+function plainValue(v) {
+  if (typeof v.value === "string") return v.value.replace(/_(\d+)_(\d+)$/, " $1:$2").replaceAll("_", " ");
+  return v.unit === "deg" ? `${v.value}°` : fmt(v);
+}
+// "support type = skirt": the value and what was read for it, so each box says what it proves.
+const markLabel = (path) => `${fieldName(path)} = ${plainValue(valueAt(path))}`;
+const DOC_KINDS = { GAD: "GA drawing", HDM: "Data sheet", VESOR: "Vendor drawing", ESTRUCTURA: "Structure" };
+const docKind = (name) => DOC_KINDS[name.split("_")[0]] ?? name;
+
+function drawingBox() {
+  let box = $("drawing");
+  if (!box) {
+    box = document.createElement("div");
+    box.id = "drawing";
+    box.className = "overlay hidden";
+    $("view").appendChild(box);
+  }
+  return box;
+}
+
+const closeDrawing = () => drawingBox().classList.add("hidden");
+// A click anywhere else (the list, the 3D, the tabs) closes the drawing. The value card it opens stays usable.
+document.addEventListener("pointerdown", (e) => {
+  if (drawingOpen() && !e.target.closest("#drawing, #evidence, .show-drawing")) closeDrawing();
+});
+const drawingOpen = () => !drawingBox().classList.contains("hidden");
+
+function openDrawing(name, paths) {
+  drawing.pages = drawingPages(paths);
+  drawing.index = 0;
+  drawing.title = name;
+  renderDrawing();
+}
+
+function renderDrawing() {
+  const box = drawingBox();
+  const current = drawing.pages[drawing.index];
+  const tabs = drawing.pages
+    .map((pg, i) => `<button class="secondary${i === drawing.index ? " active" : ""}" data-page="${i}" title="${escapeHtml(pg.doc)}, page ${pg.page}">${escapeHtml(docKind(pg.doc))} · page ${pg.page} · ${pg.marks.length} box${pg.marks.length > 1 ? "es" : ""}</button>`)
+    .join("");
+  const head = `<div class="drawing-head"><b>${escapeHtml(drawing.title)}</b>
+    <span class="drawing-pages">${tabs}</span>
+    <span class="drawing-zoom"><button class="secondary" data-zoom="out" title="Zoom out">−</button><button class="secondary" data-zoom="fit" title="Show every box of this page">All boxes</button><button class="secondary" data-zoom="in" title="Zoom in">+</button></span>
+    <button class="close" title="Close">✕</button></div>
+    <div class="drawing-marks"><span class="muted">Where each value was read:</span>${[...new Set((current?.marks ?? []).map((m) => m.path))]
+      .map((path) => {
+        const n = current.marks.filter((m) => m.path === path).length;
+        return `<button class="secondary" data-mark="${escapeHtml(path)}" title="${escapeHtml(path)}${n > 1 ? ` · read in ${n} places: each click goes to the next` : ""}">${escapeHtml(markLabel(path))}${n > 1 ? ` <span class="mark-count">· ${n} places</span>` : ""}</button>`;
+      })
+      .join("")}</div>`;
+  if (!current) {
+    box.innerHTML = `${head}<p class="muted">None of the values of ${escapeHtml(drawing.title)} was read at a place on a drawing (they come from a table, an Excel cell or a default).</p>`;
+  } else {
+    const q = new URLSearchParams({ tag: state.tag, doc: current.doc, page: current.page });
+    const marks = current.marks
+      .map((m, i) => {
+        // A value read in many places (a diameter in every line of a table) is labelled once.
+        const first = current.marks.findIndex((o) => o.path === m.path) === i;
+        return `<div class="mark" data-i="${i}" title="${escapeHtml(markLabel(m.path))}: “${escapeHtml(m.raw)}”">${first ? `<span>${escapeHtml(markLabel(m.path))}</span>` : ""}</div>`;
+      })
+      .join("");
+    box.innerHTML = `${head}<div class="drawing-scroll"><div class="drawing-stage"><img alt="drawing" src="/api/drawing?${q}">${marks}</div></div>
+      <div class="muted drawing-hint">Press a red button above to jump to where that value was read · click a box for its card · wheel to zoom · drag to move</div>`;
+  }
+  box.classList.remove("hidden");
+  box.querySelector(".close").addEventListener("click", closeDrawing);
+  box.querySelectorAll("[data-page]").forEach((b) =>
+    b.addEventListener("click", () => {
+      drawing.index = Number(b.dataset.page);
+      renderDrawing();
+    }),
+  );
+  if (!current) return;
+  const scroll = box.querySelector(".drawing-scroll");
+  const stage = box.querySelector(".drawing-stage");
+  const img = stage.querySelector("img");
+  img.addEventListener("load", () => {
+    const w = img.naturalWidth;
+    const h = img.naturalHeight;
+    stage.querySelectorAll(".mark").forEach((el) => {
+      const [x0, y0, x1, y1] = current.marks[el.dataset.i].bbox;
+      Object.assign(el.style, {
+        left: `${((x0 * PT_TO_PX) / w) * 100}%`,
+        top: `${((y0 * PT_TO_PX) / h) * 100}%`,
+        width: `${(((x1 - x0) * PT_TO_PX) / w) * 100}%`,
+        height: `${(((y1 - y0) * PT_TO_PX) / h) * 100}%`,
+      });
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const { path } = current.marks[el.dataset.i];
+        showEvidence(path, valueAt(path));
+      });
+    });
+    fitDrawing(scroll, stage, img, current);
+  });
+  // One button per value: zoom to where it was read and flash its box; read in several places, each
+  // click goes to the next one.
+  const visits = new Map();
+  box.querySelectorAll("[data-mark]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const places = current.marks.flatMap((m, i) => (m.path === b.dataset.mark ? [i] : []));
+      const visit = visits.has(b.dataset.mark) ? (visits.get(b.dataset.mark) + 1) % places.length : 0;
+      visits.set(b.dataset.mark, visit);
+      const i = places[visit];
+      const count = b.querySelector(".mark-count");
+      if (count) count.textContent = `· ${visit + 1} of ${places.length}`;
+      fitDrawing(scroll, stage, img, { marks: [current.marks[i]] }, true);
+      const el = stage.querySelector(`.mark[data-i="${i}"]`);
+      stage.querySelectorAll(".mark.active").forEach((m) => m.classList.remove("active"));
+      el.classList.add("active");
+      if (!el.querySelector("span")) el.insertAdjacentHTML("beforeend", `<span>${escapeHtml(markLabel(current.marks[i].path))}</span>`);
+      el.classList.remove("flash");
+      void el.offsetWidth; // restart the animation
+      el.classList.add("flash");
+    }),
+  );
+  box.querySelector('[data-zoom="fit"]').addEventListener("click", () => fitDrawing(scroll, stage, img, current, true));
+  box.querySelector('[data-zoom="in"]').addEventListener("click", () => zoomDrawing(scroll, stage, img, 1.4));
+  box.querySelector('[data-zoom="out"]').addEventListener("click", () => zoomDrawing(scroll, stage, img, 1 / 1.4));
+  scroll.addEventListener(
+    "wheel",
+    (e) => {
+      e.preventDefault();
+      const r = scroll.getBoundingClientRect();
+      zoomDrawing(scroll, stage, img, e.deltaY < 0 ? 1.2 : 1 / 1.2, e.clientX - r.left, e.clientY - r.top);
+    },
+    { passive: false },
+  );
+  let drag = null;
+  scroll.addEventListener("pointerdown", (e) => {
+    if (e.target.closest(".mark")) return;
+    drawing.flight = null;
+    drag = { x: e.clientX, y: e.clientY, left: scroll.scrollLeft, top: scroll.scrollTop };
+    scroll.setPointerCapture(e.pointerId);
+    scroll.classList.add("dragging");
+  });
+  scroll.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    scroll.scrollLeft = drag.left - (e.clientX - drag.x);
+    scroll.scrollTop = drag.top - (e.clientY - drag.y);
+  });
+  const stop = () => {
+    drag = null;
+    scroll.classList.remove("dragging");
+  };
+  scroll.addEventListener("pointerup", stop);
+  scroll.addEventListener("pointercancel", stop);
+}
+
+function setDrawingZoom(stage, img, zoom) {
+  // Never smaller than the whole page in the panel, never more than DRAWING_MAX_ZOOM x the image.
+  const scroll = stage.parentElement;
+  const whole = Math.min(scroll.clientWidth / img.naturalWidth, scroll.clientHeight / img.naturalHeight);
+  drawing.zoom = Math.min(Math.max(zoom, whole), DRAWING_MAX_ZOOM);
+  stage.style.width = `${img.naturalWidth * drawing.zoom}px`;
+  stage.style.height = `${img.naturalHeight * drawing.zoom}px`;
+}
+
+function zoomDrawing(scroll, stage, img, factor, cx = scroll.clientWidth / 2, cy = scroll.clientHeight / 2) {
+  drawing.flight = null; // the user takes over
+  const before = drawing.zoom;
+  const px = (scroll.scrollLeft + cx) / before;
+  const py = (scroll.scrollTop + cy) / before;
+  setDrawingZoom(stage, img, before * factor);
+  scroll.scrollLeft = px * drawing.zoom - cx;
+  scroll.scrollTop = py * drawing.zoom - cy;
+}
+
+// Show the marked values with some drawing around them, centred. Never closer than
+// DRAWING_CONTEXT_PT of drawing across, so you still see where on the sheet the value is.
+function fitDrawing(scroll, stage, img, page, animate = false) {
+  const xs = page.marks.flatMap((m) => [m.bbox[0], m.bbox[2]]).map((v) => v * PT_TO_PX);
+  const ys = page.marks.flatMap((m) => [m.bbox[1], m.bbox[3]]).map((v) => v * PT_TO_PX);
+  const x0 = Math.min(...xs);
+  const x1 = Math.max(...xs);
+  const y0 = Math.min(...ys);
+  const y1 = Math.max(...ys);
+  const region = Math.max((x1 - x0) * DRAWING_FIT_PAD, (y1 - y0) * DRAWING_FIT_PAD, DRAWING_CONTEXT_PT * PT_TO_PX);
+  const zoom = Math.min(scroll.clientWidth, scroll.clientHeight) / region;
+  const centre = { x: (x0 + x1) / 2, y: (y0 + y1) / 2 };
+  if (!animate) return placeDrawing(scroll, stage, img, zoom, centre);
+  // A short flight: pull back a little when the value is somewhere else on the sheet, then go in,
+  // so the eye follows where it moves.
+  const from = { zoom: drawing.zoom, x: (scroll.scrollLeft + scroll.clientWidth / 2) / drawing.zoom, y: (scroll.scrollTop + scroll.clientHeight / 2) / drawing.zoom };
+  const far = Math.hypot(centre.x - from.x, centre.y - from.y) > region / 2;
+  const dip = far ? Math.log(DRAWING_PULL_BACK) : 0;
+  const token = (drawing.flight = {});
+  const start = performance.now();
+  const step = (now) => {
+    if (drawing.flight !== token) return; // another click took over
+    const t = Math.min((now - start) / DRAWING_FLIGHT_MS, 1);
+    const e = t * t * (3 - 2 * t);
+    const z = Math.exp(Math.log(from.zoom) + (Math.log(zoom) - Math.log(from.zoom)) * e - dip * Math.sin(Math.PI * t));
+    placeDrawing(scroll, stage, img, z, { x: from.x + (centre.x - from.x) * e, y: from.y + (centre.y - from.y) * e });
+    if (t < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+function placeDrawing(scroll, stage, img, zoom, centre) {
+  setDrawingZoom(stage, img, zoom);
+  scroll.scrollLeft = centre.x * drawing.zoom - scroll.clientWidth / 2;
+  scroll.scrollTop = centre.y * drawing.zoom - scroll.clientHeight / 2;
+}
+
 // ---------- tabs ----------
 function renderData() {
-  const rows = valuesOf(state.eq);
-  let group = null;
-  let html = "<table>";
-  for (const { path, v, group: g } of rows) {
-    if (v.value === null || v.value === undefined) continue;
-    if (g !== group) {
-      html += `<tr><th colspan="3">${escapeHtml(g)}</th></tr>`;
-      group = g;
-    }
+  // One collapsible group per object (like the Review tab), instead of one endless table.
+  const rows = valuesOf(state.eq).filter(({ v }) => v.value !== null && v.value !== undefined);
+  const groups = new Map();
+  for (const row of rows) {
+    if (!groups.has(row.group)) groups.set(row.group, []);
+    groups.get(row.group).push(row);
+  }
+  const renderRow = ({ path, v }) => {
     const highlight = state.selected?.paths?.includes(path) ? " highlight" : "";
-    html += `<tr class="row${highlight}" data-path="${path}">
+    return `<tr class="row${highlight}" data-path="${escapeHtml(path)}">
       <td>${escapeHtml(path.split(".").slice(-1)[0])}<div class="src">${escapeHtml(sourceText(v.sources[0]))}</div></td>
       <td>${escapeHtml(fmt(v))}${v.review !== "draft" ? ` <span class="chip">${v.review}</span>` : ""}</td>
       <td><span class="conf" style="background:${confColour(v.confidence)}">${v.confidence.toFixed(2)}</span></td></tr>`;
-  }
-  $("tab-data").innerHTML = html + "</table>";
+  };
+  $("tab-data").innerHTML = [...groups].map(([group, groupRows]) =>
+    `<details class="obj" data-group="${escapeHtml(group)}"${openDataGroups.has(group) ? " open" : ""}>
+      <summary><span class="obj-name">${escapeHtml(group)}</span><span class="obj-count muted">${groupRows.length} value(s)</span></summary>
+      <table>${groupRows.map(renderRow).join("")}</table></details>`,
+  ).join("");
   $("tab-data").querySelectorAll("tr.row").forEach((tr) =>
     tr.addEventListener("click", () => showEvidence(tr.dataset.path, valueAt(tr.dataset.path))),
   );
+  $("tab-data").querySelectorAll("details.obj").forEach((group) =>
+    group.addEventListener("toggle", () => {
+      if (group.open) openDataGroups.add(group.dataset.group);
+      else openDataGroups.delete(group.dataset.group);
+    }),
+  );
+}
+
+// ---------- review by object ----------
+// The object a value belongs to, named like partKey() names a 3D part, so both sides line up.
+function objectKey(path) {
+  const parts = path.split(".");
+  if (parts.length === 1) return "general"; // tag, equipment_type
+  if (parts[0] === "nozzles" || parts[0] === "heads") return `${parts[0]}.${parts[1]}`;
+  return parts[0];
+}
+const OBJECT_LABELS = {
+  shell: "Shell",
+  "heads.top": "Top head",
+  "heads.bottom": "Bottom head",
+  support: "Support",
+  general: "General",
+  design: "Design data",
+  weights: "Weights",
+};
+const objectLabel = (key) => OBJECT_LABELS[key] ?? `Nozzle ${key.split(".")[1]}`;
+// Geometry first (shell, heads, support, nozzles by mark), then the objects with no 3D part.
+const OBJECT_ORDER = ["shell", "heads.top", "heads.bottom", "support", "nozzles", "general", "design", "weights"];
+const objectRank = (key) => OBJECT_ORDER.indexOf(key.startsWith("nozzles.") ? "nozzles" : key);
+
+// Every object of the equipment with its queued paths: an object with none left is "no pending".
+function reviewObjects() {
+  const keys = [...new Set(valuesOf(state.eq).map(({ path }) => objectKey(path)))];
+  keys.sort((a, b) => objectRank(a) - objectRank(b) || a.localeCompare(b, undefined, { numeric: true }));
+  return keys.map((key) => ({ key, pending: state.queue.filter((p) => objectKey(p) === key) }));
+}
+
+// Nobody read it: either missing, or a default the pipeline assumed. There is nothing to approve,
+// only a value to fill in.
+const isGuess = (v) => !v || v.value === null || v.value === undefined || v.sources[0]?.method === "default";
+
+function guessCard(path, v, off) {
+  const assumed = v?.value !== null && v?.value !== undefined;
+  const why = v?.sources[0]?.raw_text;
+  const required = REQUIRED.includes(path) ? `<span class="chip needed">needed for the 3D model</span>` : "";
+  const text = assumed
+    ? `Not read from the drawing: the model assumes <b>${escapeHtml(fmt(v))}</b>${why ? ` (${escapeHtml(why)})` : ""}.`
+    : "Not read from the drawing.";
+  return `<h3>${escapeHtml(path)} <span class="chip missing">missing, fill it in</span>${required}</h3>
+      <div class="muted">${text}</div>
+      <div class="actions">
+        <input type="text" placeholder="${assumed ? `assumed ${escapeHtml(fmt(v))}` : "value"}"${off}>
+        <button data-act="correct"${off}>Fill in</button>
+      </div>`;
+}
+
+function readCard(path, v, off) {
+  const s = v.sources[0];
+  const url = evidenceUrl(s);
+  const derived = s?.method === "derived" ? `<div class="muted">Derived from other values: approve it if they are right.</div>` : "";
+  return `<h3>${escapeHtml(path)} <span class="conf" style="background:${confColour(v.confidence)}">${v.confidence.toFixed(2)}</span></h3>
+      <div>${escapeHtml(fmt(v))} <span class="src">${escapeHtml(sourceText(s))} “${escapeHtml(s?.raw_text ?? "")}”</span></div>
+      ${derived}${url ? `<img src="${url}" alt="evidence" loading="lazy">` : ""}
+      <div class="actions">
+        <button data-act="approve"${off}>Approve</button>
+        <input type="text" placeholder="corrected value" value="${escapeHtml(v.value ?? "")}"${off}>
+        <button class="secondary" data-act="correct"${off}>Correct</button>
+      </div>`;
+}
+
+// Why an object has no mesh: data with no part, a nozzle the drawing deletes or a sensor (both left out
+// of the model on purpose), or a nozzle the geometry could not place.
+function noPartReason(key) {
+  if (!key.startsWith("nozzles.")) return "no 3D part";
+  if (valueAt(`${key}.state`)?.value === "deleted") return "deleted: not drawn";
+  if (valueAt(`${key}.kind`)?.value === "surface_sensor") return "sensor: not drawn";
+  return "not placed in 3D";
+}
+
+function reviewCard(path) {
+  const v = valueAt(path);
+  const busy = state.saving.get(path);
+  const off = busy ? " disabled" : "";
+  const note = busy
+    ? `<div class="saving-note">${busy === "queued" ? "Queued: waiting for the previous decision…" : "Saving: rewriting the JSON, the IFC and the delta…"}</div>`
+    : state.reviewErrors.has(path)
+      ? `<div class="error-note">Not saved: ${escapeHtml(state.reviewErrors.get(path))}</div>`
+      : "";
+  const body = isGuess(v) ? guessCard(path, v, off) : readCard(path, v, off);
+  return `<div class="card${busy ? " saving" : ""}${isGuess(v) ? " guess" : ""}" data-path="${escapeHtml(path)}">${body}${note}</div>`;
+}
+
+// Decisions go to the server one at a time: each one rewrites review.json and the outputs, so two
+// at once could lose one. The card shows it is queued or saving; the rest of the list stays usable.
+let decisions = Promise.resolve();
+// Decisions go one request at a time, in order: each regenerates the JSON, the IFC and the deltas.
+function send(paths, url, body) {
+  const { tag, rev } = state;
+  paths.forEach((path) => {
+    state.reviewErrors.delete(path);
+    state.saving.set(path, "queued");
+  });
+  renderReview();
+  // The user may switch equipment or revision while this waits: then it must not touch the new one.
+  const stillHere = () => state.tag === tag && state.rev === rev;
+  decisions = decisions.then(async () => {
+    if (!stillHere()) return;
+    paths.forEach((path) => state.saving.set(path, "saving"));
+    renderReview();
+    try {
+      const res = await api(`/api/${tag}/${rev}/${url}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!stillHere()) return;
+      paths.forEach((path) => state.saving.delete(path));
+      await applyEquipment(res);
+      const [deltas] = await Promise.all([api(`/api/${tag}/deltas`), loadMeshes()]);
+      state.deltas = deltas;
+      renderDelta();
+    } catch (err) {
+      if (!stillHere()) return;
+      paths.forEach((path) => {
+        state.saving.delete(path);
+        state.reviewErrors.set(path, err.message);
+      });
+      renderReview();
+    }
+  });
+}
+
+const decide = (path, action, value) => send([path], "review", { path, action, value });
+
+// Validate object: approve at once every value of the object that was read. Missing or assumed
+// values have nothing to approve and stay, waiting for Fill in.
+const validateObject = (paths) => send(paths, "review/validate", { paths });
+
+const reviewTabOpen = () => document.querySelector('nav button[data-tab="review"]').classList.contains("active");
+const reviewGroup = (key) => $("tab-review").querySelector(`details.obj[data-key="${CSS.escape(key)}"]`);
+
+// The object of the part selected in 3D is outlined in the list.
+function markSelectedGroup() {
+  const key = state.selected ? partKey(state.selected) : null;
+  $("tab-review").querySelectorAll("details.obj").forEach((g) => g.classList.toggle("selected", g.dataset.key === key));
+}
+
+// 3D -> list: open the object of the clicked part, bring it into view and flash it.
+function revealGroup(key) {
+  state.openGroups.clear();
+  if (reviewObjects().find((o) => o.key === key)?.pending.length) state.openGroups.add(key);
+  renderReview();
+  const group = reviewGroup(key);
+  if (!group) return;
+  group.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  group.classList.add("flash");
+  setTimeout(() => group.classList.remove("flash"), 1200);
+}
+
+const readPaths = (pending) => pending.filter((p) => !isGuess(valueAt(p)));
+
+// One button per object: approves what was read, says how many values are left to fill in.
+function validateBar(key, pending, missing) {
+  const reads = readPaths(pending);
+  if (!reads.length) return "";
+  const busy = reads.some((p) => state.saving.has(p));
+  const rest = missing ? `<span class="muted">${missing} to fill in below</span>` : "";
+  const error = state.reviewErrors.get(`object:${key}`);
+  return `<div class="obj-actions"><button class="validate" data-key="${escapeHtml(key)}"${busy ? " disabled" : ""}>
+    Validate ${reads.length} read value${reads.length > 1 ? "s" : ""}</button>${rest}
+    ${error ? `<div class="error-note">${escapeHtml(error)}</div>` : ""}</div>`;
 }
 
 function renderReview() {
-  const cards = state.queue.map((path) => {
-    const v = valueAt(path);
-    const s = v.sources[0];
-    const url = evidenceUrl(s);
-    return `<div class="card" data-path="${path}">
-      <h3>${escapeHtml(path)} <span class="conf" style="background:${confColour(v.confidence)}">${v.confidence.toFixed(2)}</span></h3>
-      <div>${escapeHtml(fmt(v))} <span class="src">${escapeHtml(sourceText(s))} “${escapeHtml(s?.raw_text ?? "")}”</span></div>
-      ${url ? `<img src="${url}" alt="evidence">` : ""}
-      <div class="actions">
-        <button data-act="approve">Approve</button>
-        <input type="text" placeholder="corrected value" value="${escapeHtml(v.value ?? "")}">
-        <button class="secondary" data-act="correct">Correct</button>
-      </div></div>`;
+  const objects = reviewObjects();
+  const open = objects.filter((o) => o.pending.length).length;
+  const groups = objects.map(({ key, pending }) => {
+    const status = pending.length ? `<span class="obj-state draft">draft</span>` : `<span class="obj-state done">no pending</span>`;
+    const missing = pending.filter((p) => isGuess(valueAt(p))).length;
+    const count = pending.length ? `${pending.length} pending${missing ? ` · ${missing} missing` : ""}` : "";
+    const noPart = state.meshKeys && !state.meshKeys.has(key) ? `<span class="obj-flag">${noPartReason(key)}</span>` : "";
+    return `<details class="obj" data-key="${escapeHtml(key)}"${state.openGroups.has(key) && pending.length ? " open" : ""}>
+      <summary><span class="obj-name">${escapeHtml(objectLabel(key))}</span>${noPart}<span class="obj-count muted">${count}</span>${status}</summary>
+      ${validateBar(key, pending, missing)}${pending.map(reviewCard).join("")}</details>`;
   });
-  $("tab-review").innerHTML = cards.length ? cards.join("") : `<p class="muted">Nothing left to review: the model is APPROVED.</p>`;
+  const summary = state.queue.length
+    ? `<p class="obj-summary"><b>${open} of ${objects.length} objects</b> still have values to review (${state.queue.length} values).</p>`
+    : `<p class="muted">Nothing left to review: the model is APPROVED.</p>`;
+  $("tab-review").innerHTML = summary + groups.join("");
+  $("tab-review").querySelectorAll("details.obj").forEach((group) => {
+    group.addEventListener("toggle", () => {
+      if (group.open) state.openGroups.add(group.dataset.key);
+      else state.openGroups.delete(group.dataset.key);
+    });
+    // List -> 3D: opening an object turns the camera to its part. An object with no part clears the
+    // selection, so the highlighted part never belongs to another object, and leaves the camera alone.
+    group.querySelector("summary").addEventListener("click", () => {
+      if (group.open) return;
+      // One object open at a time, so the list stays short.
+      $("tab-review").querySelectorAll("details.obj[open]").forEach((other) => (other.open = false));
+      const mesh = partForPath(group.dataset.key);
+      if (mesh) focusPart(mesh);
+      else {
+        state.selected = null;
+        recolour();
+        flyHome();
+      }
+      renderSelection();
+      markSelectedGroup();
+    });
+  });
+  markSelectedGroup();
+  $("tab-review").querySelectorAll("button.validate").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.key;
+      const reads = readPaths(reviewObjects().find((o) => o.key === key)?.pending ?? []);
+      // Validate keeps the values that were read: a box edited in this object would be thrown away.
+      const edited = [...reviewGroup(key).querySelectorAll(".card")].filter((card) => {
+        if (!reads.includes(card.dataset.path)) return false;
+        return card.querySelector("input").value.trim() !== String(valueAt(card.dataset.path)?.value ?? "");
+      });
+      if (edited.length) {
+        state.reviewErrors.set(`object:${key}`, `you changed ${edited.length} box${edited.length > 1 ? "es" : ""}: press Correct on it first, or put the value back`);
+        return renderReview();
+      }
+      state.reviewErrors.delete(`object:${key}`);
+      validateObject(reads);
+    }),
+  );
   $("tab-review").querySelectorAll(".card").forEach((card) => {
     card.querySelectorAll("button").forEach((btn) =>
-      btn.addEventListener("click", async () => {
-        btn.disabled = true;
-        const body = { path: card.dataset.path, action: btn.dataset.act, value: card.querySelector("input").value };
-        const res = await api(`/api/${state.tag}/${state.rev}/review`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        });
-        await applyEquipment(res);
-        await loadMeshes();
-        state.deltas = await api(`/api/${state.tag}/deltas`);
-        renderDelta();
+      btn.addEventListener("click", () => {
+        const value = card.querySelector("input").value.trim();
+        if (btn.dataset.act === "correct" && !value) {
+          state.reviewErrors.set(card.dataset.path, "type a value first");
+          return renderReview();
+        }
+        // Approve keeps the value that was read: an edited box would be silently thrown away.
+        const read = valueAt(card.dataset.path)?.value;
+        if (btn.dataset.act === "approve" && value !== String(read ?? "")) {
+          state.reviewErrors.set(card.dataset.path, `you changed it to "${value}": press Correct to save that, or put back ${read}`);
+          return renderReview();
+        }
+        decide(card.dataset.path, btn.dataset.act, value);
       }),
     );
   });
@@ -174,12 +663,20 @@ function renderDelta() {
   $("tab-delta").querySelectorAll(".card").forEach((card) =>
     card.addEventListener("click", () => {
       const change = state.deltas[card.dataset.d].changes[card.dataset.i];
-      showChangeEvidence(change);
-      focusPart(partForPath(change.path));
+      openChangeView(changeContext(), state.deltas[card.dataset.d], change.path);
     }),
   );
   recolour();
 }
+// What the change view (changes.js) reads from here; it isolates the object in 3D and shows
+// the evidence crops of both revisions on its own.
+const changeContext = () => ({
+  state, api, valuesOf, objectKey, objectLabel, objectRank, fmt, escapeHtml, partKey,
+  evidenceUrl, sourceText, noPartReason,
+  scene, camera, controls, model, ghosts, canvas,
+  container: $("tab-delta"),
+  onClose: renderDelta,
+});
 
 // ---------- 3D ----------
 const canvas = $("scene");
@@ -201,17 +698,65 @@ const model = new THREE.Group();
 scene.add(model);
 const ghosts = new THREE.Group();
 scene.add(ghosts);
+// Outline of the selected part, drawn on the rendered image: the same width in pixels from any angle,
+// the accent blue of the Review list, and fainter where another part hides it (a nozzle inside the skirt).
+const OUTLINE_STRENGTH = 6;
+const OUTLINE_THICKNESS = 1.5;
+const OUTLINE_HIDDEN = 0.45; // brightness of the hidden part of an outline
+function makeOutline(colour) {
+  const pass = new OutlinePass(new THREE.Vector2(1, 1), scene, camera);
+  pass.edgeStrength = OUTLINE_STRENGTH;
+  pass.edgeThickness = OUTLINE_THICKNESS;
+  pass.edgeGlow = 0;
+  pass.visibleEdgeColor.set(colour);
+  pass.hiddenEdgeColor.set(colour).multiplyScalar(OUTLINE_HIDDEN);
+  // Painted over, not added: added light washes the colour out on the pale background.
+  pass.overlayMaterial.blending = THREE.NormalBlending;
+  return pass;
+}
+// Review tab: a part still to review that sits inside another one (a nozzle inside the skirt, the bottom
+// head inside it) is outlined in amber through it. Added light with a black visible edge, so only the
+// hidden outline shows.
+function makeHiddenOutline(colour) {
+  const pass = new OutlinePass(new THREE.Vector2(1, 1), scene, camera);
+  pass.edgeStrength = OUTLINE_STRENGTH;
+  pass.edgeThickness = OUTLINE_THICKNESS;
+  pass.edgeGlow = 0;
+  pass.visibleEdgeColor.set(0x000000);
+  pass.hiddenEdgeColor.set(colour);
+  return pass;
+}
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const hiddenDrafts = makeHiddenOutline(css("--review-draft"));
+const outline = makeOutline(css("--accent"));
+composer.addPass(hiddenDrafts);
+composer.addPass(outline); // after the amber one, so the selection is drawn on top
+composer.addPass(new OutputPass());
 
 function resize() {
   const { clientWidth: w, clientHeight: h } = canvas.parentElement;
   renderer.setSize(w, h, false);
+  composer.setSize(w, h);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
 }
 new ResizeObserver(resize).observe(canvas.parentElement);
+// A short camera flight (focusPart) eased in the render loop; dragging the view cancels it.
+const FLIGHT_MS = 500;
+let flight = null;
+controls.addEventListener("start", () => (flight = null));
 renderer.setAnimationLoop(() => {
+  if (flight && !model.visible) flight = null; // the change view (changes.js) has taken the camera
+  if (flight) {
+    const t = Math.min(1, (performance.now() - flight.start) / FLIGHT_MS);
+    const k = t * t * (3 - 2 * t);
+    camera.position.lerpVectors(flight.from, flight.to, k);
+    controls.target.lerpVectors(flight.fromTarget, flight.toTarget, k);
+    if (t === 1) flight = null;
+  }
   controls.update();
-  renderer.render(scene, camera);
+  composer.render();
 });
 
 function partConfidence(paths) {
@@ -269,6 +814,9 @@ function makeMesh(m, material) {
   mesh.userData = { ...m, bbox: bboxOf(m.verts) };
   return mesh;
 }
+// The selected part is slightly lighter and outlined in the accent blue (outline pass above).
+const SELECTED_LIGHTEN = 0.08;
+
 function setLook(mesh, colour, opacity) {
   const material = mesh.material;
   material.color = colour;
@@ -280,29 +828,75 @@ function setLook(mesh, colour, opacity) {
   }
 }
 
+// Review tab: a part with values still to review is see-through amber; a part with none left keeps
+// its Data colours, as "we have this one". What changed between revisions stays on the Delta tab.
+const REVIEW_DRAFT_OPACITY = 0.5;
+const reviewColours = () => reviewTabOpen() && model.children.length > 0;
+const hasPending = (part) => state.queue.some((p) => objectKey(p) === partKey(part));
+// Inside another part: a nozzle in the skirt, the bottom head in it, or a nozzle drawn on top of another
+// one. A part merely behind or touching another is not, so it never lights up.
+const INTERIOR_TOL_MM = 20;
+const CYLINDERS = ["Shell", "Support skirt"]; // checked against the round shape, not their square box
+const NOT_CONTAINERS = ["Support saddles", "Support legs"]; // separate blocks: their box is mostly air
+function corners([x0, y0, z0, x1, y1, z1]) {
+  return [x0, x1].flatMap((x) => [y0, y1].flatMap((y) => [z0, z1].map((z) => [x, y, z])));
+}
+function contains(outer, inner) {
+  if (outer === inner || NOT_CONTAINERS.includes(outer.name)) return false;
+  const t = INTERIOR_TOL_MM;
+  const inBox = [0, 1, 2].every((k) => inner.bbox[k] >= outer.bbox[k] - t && inner.bbox[k + 3] <= outer.bbox[k + 3] + t);
+  if (!inBox || !CYLINDERS.includes(outer.name)) return inBox;
+  // Round part: every corner of the inner box within the radius around its axis (its longest side).
+  const size = [0, 1, 2].map((k) => outer.bbox[k + 3] - outer.bbox[k]);
+  const axis = size.indexOf(Math.max(...size));
+  const across = [0, 1, 2].filter((k) => k !== axis);
+  const centre = across.map((k) => (outer.bbox[k] + outer.bbox[k + 3]) / 2);
+  const radius = Math.min(...across.map((k) => size[k] / 2));
+  // A head is round too: its centre's distance from the axis plus its radius. Anything else: its corners.
+  if (inner.name.startsWith("Head")) {
+    const offset = Math.hypot(...across.map((k, i) => (inner.bbox[k] + inner.bbox[k + 3]) / 2 - centre[i]));
+    return offset + Math.max(...across.map((k) => (inner.bbox[k + 3] - inner.bbox[k]) / 2)) <= radius + t;
+  }
+  return corners(inner.bbox).every((c) => Math.hypot(c[across[0]] - centre[0], c[across[1]] - centre[1]) <= radius + t);
+}
+const isInterior = (part) => model.children.some(({ userData: outer }) => contains(outer, part));
+
 function recolour() {
-  const changes = showingChanges();
+  const review = reviewColours();
+  const changes = !review && showingChanges();
   const toggle = $("colorConf");
-  toggle.disabled = changes;
-  toggle.parentElement.title = changes ? "The Delta tab colours parts by change; open another tab to colour by confidence" : "";
-  const byConf = toggle.checked && !changes;
+  toggle.disabled = changes || review;
+  toggle.parentElement.title = review
+    ? "The Review tab colours parts by what is left to review; open Data to colour by confidence"
+    : changes
+      ? "The Delta tab colours parts by change; open another tab to colour by confidence"
+      : "";
+  const byConf = toggle.checked && !changes && !review;
   const current = new Map(model.children.map((m) => [m.userData.guid, m.userData]));
   for (const mesh of model.children) {
     const part = mesh.userData;
     let colour = new THREE.Color(ROLE_COLOURS[part.object_type] ?? 0x999999);
     let opacity = 1;
     if (byConf) colour = new THREE.Color(confColour(partConfidence(part.paths || [])).trim());
-    else if (changes) {
+    else if (review) {
+      if (hasPending(part)) {
+        colour = new THREE.Color(css("--review-draft"));
+        opacity = REVIEW_DRAFT_OPACITY;
+      }
+    } else if (changes) {
       const status = partStatus(part);
       colour = new THREE.Color(css(status ? STATUS_VAR[status] : "--faded"));
       if (!status) opacity = FADED_OPACITY;
     }
     if (state.selected === part) {
-      colour.offsetHSL(0, 0, 0.18);
+      colour.offsetHSL(0, 0, SELECTED_LIGHTEN);
       opacity = 1;
     }
     setLook(mesh, colour, opacity);
   }
+  const picked = [...model.children, ...ghosts.children].find((m) => m.userData === state.selected);
+  outline.selectedObjects = picked ? [picked] : [];
+  hiddenDrafts.selectedObjects = review ? model.children.filter((m) => hasPending(m.userData) && isInterior(m.userData)) : [];
   // Ghosts: parts of the other revision that are missing here, or that moved and changed.
   for (const ghost of ghosts.children) {
     const part = ghost.userData;
@@ -315,6 +909,21 @@ function recolour() {
   renderLegend();
 }
 
+function reviewLegend() {
+  const parts = model.children.map((m) => m.userData);
+  const done = parts.filter((p) => !hasPending(p)).length;
+  const noPart = state.meshKeys ? reviewObjects().filter((o) => !state.meshKeys.has(o.key)).length : 0;
+  const fill = (colour, opacity, text) =>
+    `<div><span class="swatch" style="background:${colour};opacity:${opacity}"></span>${text}</div>`;
+  const shell = `#${new THREE.Color(ROLE_COLOURS.SHELL).getHexString()}`;
+  return `<b>Review: ${done} of ${parts.length} parts with no pending values</b>
+    ${fill(css("--review-draft"), REVIEW_DRAFT_OPACITY, "draft: values still to review")}
+    ${fill(shell, 1, "no pending: as on the Data tab (read with confidence ≥ 0.8 or reviewed)")}
+    <div><span class="swatch ring dashed" style="border-color:${css("--review-draft")}"></span>still to review, inside another part</div>
+    <div><span class="swatch ring" style="border-color:${css("--accent")}"></span>selected</div>
+    ${noPart ? `<div class="muted">${noPart} object(s) with no 3D part: see the list</div>` : ""}`;
+}
+
 function renderLegend() {
   let box = $("legend");
   if (!box) {
@@ -325,6 +934,10 @@ function renderLegend() {
   }
   const delta = activeDelta();
   if (!model.children.length) return box.classList.add("hidden");
+  if (reviewColours()) {
+    box.innerHTML = reviewLegend();
+    return box.classList.remove("hidden");
+  }
   if (!showingChanges()) {
     if (!$("colorConf").checked) return box.classList.add("hidden");
     const swatch = (c, text) => `<div><span class="swatch" style="background:${c}"></span>${text}</div>`;
@@ -372,16 +985,24 @@ function renderEmpty(hasModel) {
 }
 
 async function loadMeshes() {
+  const { tag, rev, preview } = state;
   // While the engineer chat shows a preview (chat.js), draw its model instead of the real one.
-  const base = `/api/${state.tag}/${state.rev}`;
-  const meshes = await api(state.preview ? `${base}/chat/${state.preview}/meshes` : `${base}/meshes`);
+  const base = `/api/${tag}/${rev}`;
+  const meshes = await api(preview ? `${base}/chat/${preview}/meshes` : `${base}/meshes`);
+  // Another revision was picked, or the preview opened or closed, meanwhile: that load draws instead.
+  if (state.tag !== tag || state.rev !== rev || state.preview !== preview) return;
   const keepView = model.children.length > 0;
+  const selectedKey = state.selected ? partKey(state.selected) : null;
   model.clear();
   for (const m of meshes) {
     const material = new THREE.MeshStandardMaterial({ metalness: 0.25, roughness: 0.55, side: THREE.DoubleSide });
     model.add(makeMesh(m, material));
   }
+  // The meshes are new objects after a decision: keep the same part selected.
+  if (selectedKey) state.selected = model.children.find((m) => partKey(m.userData) === selectedKey)?.userData ?? null;
   await loadGhosts();
+  state.meshKeys = new Set(model.children.map((m) => partKey(m.userData)));
+  renderReview(); // the "no 3D part" flags need the meshes
   renderEmpty(meshes.length > 0);
   recolour();
   if (!keepView && meshes.length) frame();
@@ -405,25 +1026,78 @@ function partForPath(path) {
   const all = [...model.children, ...ghosts.children.filter((g) => g.visible)];
   return all.find((m) => covers(partKey(m.userData), path)) ?? null;
 }
-// Highlight a part and turn the camera to it, keeping the current viewing distance.
+const FOCUS_RISE = 0.35; // look slightly down on the part
+const FOCUS_TURN = 1; // how far round the vessel axis from straight out (1 = 45 deg)
+const FOCUS_REACH = 0.85; // aim this far out along a nozzle, from the vessel axis to its flange
+const FOCUS_SIZES = 1.5; // camera distance in part sizes...
+const FOCUS_DIAMETERS = 1.8; // ...but never closer than this many vessel diameters
+// Highlight a part and fly the camera in front of it: on the side of the vessel the part sticks out
+// of, so a nozzle behind the shell is not hidden by it. Parts on the axis (shell, heads, support)
+// keep the current viewing side.
 function focusPart(mesh) {
   if (!mesh) return;
   state.selected = mesh.userData;
   recolour();
-  const centre = new THREE.Box3().setFromObject(mesh).getCenter(new THREE.Vector3());
-  camera.position.add(centre.clone().sub(controls.target));
-  controls.target.copy(centre);
+  const part = new THREE.Box3().setFromObject(mesh);
+  const vessel = new THREE.Box3().setFromObject(model);
+  const size = vessel.getSize(new THREE.Vector3());
+  const horizontal = size.x > size.z; // the vessel axis is its longest side: X lying, Z standing
+  const axis = horizontal ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1);
+  const diameter = horizontal ? Math.min(size.y, size.z) : Math.min(size.x, size.y);
+  const axisPoint = vessel.getCenter(new THREE.Vector3());
+  const radial = (v) => v.clone().sub(axis.clone().multiplyScalar(v.dot(axis)));
+  let aim = part.getCenter(new THREE.Vector3());
+  const out = radial(aim.clone().sub(axisPoint));
+  if (out.length() < diameter * 0.1) {
+    out.copy(radial(camera.position.clone().sub(controls.target)));
+  } else {
+    // A nozzle is drawn from the vessel axis outwards, so the middle of its box can be inside the
+    // shell: aim near its outer end, the flange, instead.
+    const outward = out.clone().normalize();
+    let reach = 0;
+    for (const x of [part.min.x, part.max.x])
+      for (const y of [part.min.y, part.max.y])
+        for (const z of [part.min.z, part.max.z]) reach = Math.max(reach, new THREE.Vector3(x, y, z).sub(axisPoint).dot(outward));
+    aim = aim.addScaledVector(outward, reach * FOCUS_REACH - out.length());
+  }
+  // Three-quarter view: straight down a nozzle's axis it is just a ring (and the shell shows through
+  // its bore), so turn part of the way round the vessel axis to see it side-on against the shell.
+  // The rise only counts across the nozzle: on top of a lying vessel "up" is the nozzle's own axis.
+  out.normalize();
+  const round = axis.clone().cross(out).normalize().multiplyScalar(FOCUS_TURN);
+  const up = new THREE.Vector3(0, 0, 1);
+  const rise = up.sub(out.clone().multiplyScalar(up.dot(out))).multiplyScalar(FOCUS_RISE);
+  const direction = out.clone().add(round).add(rise).normalize();
+  const distance = Math.max(part.getSize(new THREE.Vector3()).length() * FOCUS_SIZES, diameter * FOCUS_DIAMETERS);
+  flight = {
+    from: camera.position.clone(),
+    to: aim.clone().add(direction.multiplyScalar(distance)),
+    fromTarget: controls.target.clone(),
+    toTarget: aim,
+    start: performance.now(),
+  };
 }
-function frame() {
+// The whole equipment in view, from the usual corner.
+function homeView() {
   const box = new THREE.Box3().setFromObject(model);
   const size = box.getSize(new THREE.Vector3());
   const centre = box.getCenter(new THREE.Vector3());
   const radius = Math.max(size.x, size.y, size.z);
-  camera.position.set(centre.x + radius * 0.9, centre.y - radius * 1.3, centre.z + radius * 0.5);
-  controls.target.copy(centre);
+  return { radius, target: centre, position: new THREE.Vector3(centre.x + radius * 0.9, centre.y - radius * 1.3, centre.z + radius * 0.5) };
+}
+function frame() {
+  const { radius, target, position } = homeView();
+  camera.position.copy(position);
+  controls.target.copy(target);
   camera.near = radius / 100;
   camera.far = radius * 100;
   camera.updateProjectionMatrix();
+}
+// Fly back out to the whole equipment, e.g. on opening an object that has no 3D part.
+function flyHome() {
+  if (!model.children.length) return;
+  const { target, position } = homeView();
+  flight = { from: camera.position.clone(), to: position, fromTarget: controls.target.clone(), toTarget: target, start: performance.now() };
 }
 
 const raycaster = new THREE.Raycaster();
@@ -436,12 +1110,19 @@ canvas.addEventListener("click", (event) => {
   state.selected = hit ? hit.object.userData : null;
   recolour();
   renderData();
+  if (state.selected && reviewTabOpen()) revealGroup(partKey(state.selected));
+  else markSelectedGroup();
+  renderSelection();
+});
+
+// Floating panel with the values behind the selected part (and its changes on the Delta tab).
+function renderSelection() {
   const panel = $("selection");
   if (!state.selected) return panel.classList.add("hidden");
   const rows = state.selected.paths
     .map((p) => [p, valueAt(p)])
     .filter(([, v]) => v && v.value !== null)
-    .map(([p, v]) => `<tr class="row" data-path="${p}"><td>${escapeHtml(p)}</td><td>${escapeHtml(fmt(v))}</td><td><span class="conf" style="background:${confColour(v.confidence)}">${v.confidence.toFixed(2)}</span></td></tr>`)
+    .map(([p, v]) => `<tr class="row" data-path="${escapeHtml(p)}"><td>${escapeHtml(p)}</td><td>${escapeHtml(fmt(v))}</td><td><span class="conf" style="background:${confColour(v.confidence)}">${v.confidence.toFixed(2)}</span></td></tr>`)
     .join("");
   const changes = showingChanges() ? partChanges(state.selected) : [];
   const status = showingChanges() ? partStatus(state.selected) : null;
@@ -451,11 +1132,15 @@ canvas.addEventListener("click", (event) => {
     .join("");
   const header = status ? `<div><b>${STATUS_LABEL[status]}</b>${ghostNote}</div>${changeRows}` : "";
   panel.innerHTML = `<button class="close" onclick="this.parentElement.classList.add('hidden')">✕</button>
-    <b>${escapeHtml(state.selected.name)}</b> <span class="muted">${state.selected.ifc_class} · ${state.selected.guid}</span>${header}<table>${rows}</table>`;
+    <b>${escapeHtml(state.selected.name)}</b> <span class="muted">${state.selected.ifc_class} · ${state.selected.guid}</span>${header}<table>${rows}</table>
+    <button class="show-drawing">Show on drawing</button>`;
   panel.classList.remove("hidden");
+  const showOnDrawing = () => openDrawing(state.selected.name, state.selected.paths);
+  panel.querySelector(".show-drawing").addEventListener("click", showOnDrawing);
+
   panel.querySelectorAll("tr.row").forEach((tr) => tr.addEventListener("click", () => showEvidence(tr.dataset.path, valueAt(tr.dataset.path))));
   panel.querySelectorAll(".change-row").forEach((div) => div.addEventListener("click", () => showChangeEvidence(changes[div.dataset.i])));
-});
+}
 
 // ---------- loading ----------
 async function applyEquipment(res) {
@@ -474,8 +1159,13 @@ async function applyEquipment(res) {
 
 async function loadRevision() {
   state.selected = null;
+  state.openGroups.clear();
+  state.saving.clear();
+  state.reviewErrors.clear();
+  state.meshKeys = null;
   $("selection").classList.add("hidden");
   $("evidence").classList.add("hidden");
+  closeDrawing(); // its page belongs to the previous drawing
   await applyEquipment(await api(`/api/${state.tag}/${state.rev}/equipment`));
   state.deltas = await api(`/api/${state.tag}/deltas`);
   renderDelta();

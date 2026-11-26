@@ -20,6 +20,49 @@ inventar un número y cada lectura lleva su recuadro exacto en la página.
 `reconcile.assemble` junta las lecturas de ambos: si coinciden sube la confianza, si
 discrepan sale un conflicto para el ingeniero.
 
+## Cambios tras la primera medición
+
+La primera versión (secciones "Primera medición" y siguientes) añadía mucho ruido: 48
+conflictos nuevos en BF-C-0003 rev1, casi todos por tres causas del propio lector. Desde
+entonces:
+
+- **Solo rellena o confirma.** `read_pages` recibe lo que leyeron las reglas. Una lectura del
+  modelo se conserva si el campo estaba vacío (o era un valor por defecto o derivado) o si
+  coincide con la de las reglas. Si discrepa, se descarta: el valor publicado sigue siendo el
+  de las reglas, determinista. Se pierde la detección de errores de las reglas por
+  discrepancia; es una decisión a revisar cuando haya más respuestas con las que medir.
+- **No crea boquillas.** Solo completa las que ya encontraron las reglas.
+- **De cada boquilla lee tamaño, rating y cara.** Elevación, orientación y proyección son
+  geometría con origen de medida y quedan para las reglas; el servicio es texto libre.
+- **El tamaño debe llevar su unidad** (`"`, `DN`, `NPS`): un número suelto en la fila es
+  tan probable que sea la cantidad.
+- **Páginas en paralelo**, dos a la vez. Con ocho y con tres el servidor devolvió 429.
+- **Una página sin respuesta no detiene el pipeline:** se avisa y esa página queda solo con
+  las reglas.
+
+Medido en los 10 recipientes contra solo reglas (`eval.compare`):
+
+- Ningún campo de las respuestas de BF-C-0003 cambia y ningún valor leído por las reglas
+  cambia en ningún equipo.
+- La cobertura sube en todos: de 0,69 a 0,83 en el grupo `dev`, de 0,80 a 0,84 en `holdout`
+  y de 0,74 a 0,79 en `other`.
+- Rellena datos de diseño y pesos en nueve equipos (unos 60 campos entre todas las
+  revisiones). **No están verificados**: no hay respuestas de esos equipos, y todos quedan
+  bajo el umbral de revisión.
+- **Riesgo para el delta:** en varios equipos el valor rellenado difiere entre rev1 y rev2
+  (presión de BF-C-0001: 8,26 y 8,1; la proporción entre ambos es la de kg/cm² a bar). Puede
+  ser un cambio real o la misma cifra leída en otra unidad. Hay que revisarlo antes de dar
+  por buenos esos cambios en el delta.
+- En BP-T-710 y BU-V-110 sustituye un espesor de envolvente por defecto (12 mm) por 7 y
+  6 mm. Sin verificar.
+- **Error de unidades visto:** en BP-T-710 rev2 el modelo señala bien `1.471 kPa`, pero el
+  parser de presión lo convierte en 14,71 barg (son 0,0147). Sale como conflicto con el
+  valor del GA. El fallo está en el parser, que comparten las reglas.
+- **El modelo no decide qué boquillas existen.** `reconcile.assemble` toma como inventario
+  las boquillas con estado, tipo, tamaño o servicio leídos, y descarta las demás. Una sola
+  lectura de tamaño del modelo en BP-T-710 rev2 dejaba 1 boquilla de 14. Ahora solo
+  completa boquillas cuyo inventario ya leyeron las reglas.
+
 ## Cómo se ejecuta
 
 ```bash

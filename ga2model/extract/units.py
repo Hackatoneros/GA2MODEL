@@ -129,13 +129,16 @@ def parse_pressure(text: str) -> float | None:
     if not values:
         return None
     value = max(values)
-    if re.search(r"KG\s*/\s*CM\s*2|KG/CM2|KGF", norm):
+    if re.search(r"KG\s*/\s*CM\s*[2?]|KGF", norm):  # OCR reads the small 2 as `?`
         return round(value * 0.980665, 3)
     if re.search(r"\bPSI", norm):
         return round(value * 0.0689476, 3)
     if re.search(r"\bMPA\b", norm):
         return value * 10
     if re.search(r"\bKPA\b", norm):
+        # Tank pressures are a few kPa: `1.471 kPa` is 1.471, not a thousands group.
+        if dotted := re.search(r"(?<![\d.,])(\d{1,3}\.\d{3})(?![\d.,])\s*KPA", norm):
+            value = float(dotted.group(1))
         return value / 100
     return value
 

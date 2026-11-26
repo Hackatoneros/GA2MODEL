@@ -12,7 +12,7 @@ import numpy as np
 import pymupdf
 
 from ga2model.config import RENDER_DPI
-from ga2model.ingest.glyphs import Decoded, decode_glyph_ids
+from ga2model.ingest.glyphs import read_unmapped
 from ga2model.ingest.ocr import WordBounds, keep_digital, preferred_words, recover
 from ga2model.schema import BBox
 
@@ -134,23 +134,6 @@ def _tokens(page: pymupdf.Page) -> list[Token]:
             )
         )
     return tokens
-
-
-def _with_decoded(tokens: list[Token], decoded: Decoded) -> list[Token]:
-    """Replace the glyph-id gibberish of fonts without a character map by the decoded words."""
-    regions = [pymupdf.Rect(r) for r in decoded.regions]
-    kept = [t for t in tokens if not any(r.contains(pymupdf.Point(t.cx, t.cy)) for r in regions)]
-    next_id = max((t.id for t in tokens), default=-1) + 1
-    return kept + [
-        Token(
-            id=next_id + i,
-            text=word.text,
-            bbox=word.bbox,
-            vertical=abs(word.direction[1]) > AXIS_TOL,
-            direction=word.direction,
-        )
-        for i, word in enumerate(decoded.words)
-    ]
 
 
 CIRCLE_ASPECT_TOL = 0.03  # curve extents this close to square are read as a circle
@@ -357,18 +340,33 @@ def load_pages(path: Path) -> list[Page]:
             drawings = page.get_drawings() if is_pdf else []
             segments, polyline_circles = _rebuild_polylines(_segments(drawings))
             tokens = _tokens(page) if is_pdf else []
-            words = page.get_text("words") if is_pdf else []
-            decoded = decode_glyph_ids(doc, page) if is_pdf else None
-            if decoded and decoded.words:
-                tokens = _with_decoded(tokens, decoded)
-                words = [(*t.bbox, t.text) for t in tokens]
-            recovery = recover(page, path, words, len(drawings))
+            recovery = recover(page, path, page.get_text("words") if is_pdf else [], len(drawings))
+            # Text in fonts without a character map: decoded from known glyph orders even when
+            # OCR did not run, and from OCR votes where it did.
+            decoded, replaced = read_unmapped(page, recovery.words) if is_pdf else ([], [])
+            if replaced:
+                bare = WordBounds(replaced)
+                tokens = [t for t in tokens if not bare.overlaps(t.bbox)]
             if recovery.words:
                 tokens = [
                     t
                     for t in tokens
                     if keep_digital(t.text, t.bbox, recovery.regions, recovery.garbled)
                 ]
+            if decoded:  # exact text: added after the garbled-region filter, never through it
+                next_id = max((t.id for t in tokens), default=-1) + 1
+                for word in decoded:
+                    tokens.append(
+                        Token(
+                            id=next_id,
+                            text=word.text,
+                            bbox=word.bbox,
+                            vertical=abs(word.direction[1]) > AXIS_TOL,
+                            direction=word.direction,
+                        )
+                    )
+                    next_id += 1
+            if recovery.words:
                 next_id = max((t.id for t in tokens), default=-1) + 1
                 bounds = WordBounds([t.bbox for t in tokens])
                 for word in preferred_words(recovery.words):
