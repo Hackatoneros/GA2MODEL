@@ -132,6 +132,9 @@ def parse_pressure(text: str) -> float | None:
     if re.search(r"\bMPA\b", norm):
         return value * 10
     if re.search(r"\bKPA\b", norm):
+        # Tank pressures are a few kPa: `1.471 kPa` is 1.471, not a thousands group.
+        if dotted := re.search(r"(?<![\d.,])(\d{1,3}\.\d{3})(?![\d.,])\s*KPA", norm):
+            value = float(dotted.group(1))
         return value / 100
     return value
 
