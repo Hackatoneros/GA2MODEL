@@ -107,7 +107,7 @@ const DRAWING_DPI = 100;
 const PT_TO_PX = DRAWING_DPI / 72;
 const DRAWING_MAX_ZOOM = 4;
 const DRAWING_FIT_PAD = 2.5; // how many times the marked area to show around it
-const DRAWING_CONTEXT_PT = 450; // never show less than this much drawing across (about 16 cm of sheet)
+const DRAWING_CONTEXT_PT = 320; // never show less than this much drawing across (about 11 cm of sheet)
 const DRAWING_FLIGHT_MS = 650;
 const DRAWING_PULL_BACK = 1.8; // how far the flight pulls back halfway, when the value is elsewhere
 const drawing = { pages: [], index: 0, zoom: 1, title: "" };
@@ -129,8 +129,34 @@ function drawingPages(paths) {
   return [...pages.values()].sort((a, b) => b.marks.length - a.marks.length);
 }
 
-// "kind = skirt": the field and what was read for it, so each box says what it proves.
-const markLabel = (path) => `${path.split(".").pop()} = ${fmt(valueAt(path))}`;
+// Plain names for the drawing, which non-experts read: the JSON key stays in the tooltip.
+const FIELD_NAMES = {
+  size_dn: "size",
+  orientation: "angle",
+  projection: "standout",
+  elevation: "elevation",
+  location: "on",
+  depth: "head depth",
+  inner_diameter: "inside diameter",
+  thickness: "wall thickness",
+  tangent_length: "length between tangents",
+  height: "height",
+  spacing: "spacing",
+};
+function fieldName(path) {
+  const field = path.split(".").pop();
+  if (field === "kind") return path.startsWith("heads.") ? "head type" : path.startsWith("support") ? "support type" : "type";
+  return FIELD_NAMES[field] ?? field.replaceAll("_", " ");
+}
+// "ellipsoidal_2_1" -> "ellipsoidal 2:1", "340 deg" -> "340°".
+function plainValue(v) {
+  if (typeof v.value === "string") return v.value.replace(/_(\d+)_(\d+)$/, " $1:$2").replaceAll("_", " ");
+  return v.unit === "deg" ? `${v.value}°` : fmt(v);
+}
+// "support type = skirt": the value and what was read for it, so each box says what it proves.
+const markLabel = (path) => `${fieldName(path)} = ${plainValue(valueAt(path))}`;
+const DOC_KINDS = { GAD: "GA drawing", HDM: "Data sheet", VESOR: "Vendor drawing", ESTRUCTURA: "Structure" };
+const docKind = (name) => DOC_KINDS[name.split("_")[0]] ?? name;
 
 function drawingBox() {
   let box = $("drawing");
@@ -161,18 +187,18 @@ function renderDrawing() {
   const box = drawingBox();
   const current = drawing.pages[drawing.index];
   const tabs = drawing.pages
-    .map((pg, i) => `<button class="secondary${i === drawing.index ? " active" : ""}" data-page="${i}">${escapeHtml(pg.doc)} p${pg.page} · ${pg.marks.length}</button>`)
+    .map((pg, i) => `<button class="secondary${i === drawing.index ? " active" : ""}" data-page="${i}" title="${escapeHtml(pg.doc)}, page ${pg.page}">${escapeHtml(docKind(pg.doc))} · page ${pg.page} · ${pg.marks.length} box${pg.marks.length > 1 ? "es" : ""}</button>`)
     .join("");
   const head = `<div class="drawing-head"><b>${escapeHtml(drawing.title)}</b>
     <span class="drawing-pages">${tabs}</span>
-    <span class="drawing-marks">${[...new Set((current?.marks ?? []).map((m) => m.path))]
+    <span class="drawing-zoom"><button class="secondary" data-zoom="out" title="Zoom out">−</button><button class="secondary" data-zoom="fit" title="Show every box of this page">All boxes</button><button class="secondary" data-zoom="in" title="Zoom in">+</button></span>
+    <button class="close" title="Close">✕</button></div>
+    <div class="drawing-marks"><span class="muted">Where each value was read:</span>${[...new Set((current?.marks ?? []).map((m) => m.path))]
       .map((path) => {
         const n = current.marks.filter((m) => m.path === path).length;
-        return `<button class="secondary" data-mark="${escapeHtml(path)}" title="${n > 1 ? `Read in ${n} places: each click goes to the next` : "Zoom to it"}">${escapeHtml(markLabel(path))}${n > 1 ? ` <span class="mark-count">${n}</span>` : ""}</button>`;
+        return `<button class="secondary" data-mark="${escapeHtml(path)}" title="${escapeHtml(path)}${n > 1 ? ` · read in ${n} places: each click goes to the next` : ""}">${escapeHtml(markLabel(path))}${n > 1 ? ` <span class="mark-count">· ${n} places</span>` : ""}</button>`;
       })
-      .join("")}</span>
-    <span class="drawing-zoom"><button class="secondary" data-zoom="out" title="Zoom out">−</button><button class="secondary" data-zoom="fit" title="Back to the marked values">Fit</button><button class="secondary" data-zoom="in" title="Zoom in">+</button></span>
-    <button class="close" title="Close">✕</button></div>`;
+      .join("")}</div>`;
   if (!current) {
     box.innerHTML = `${head}<p class="muted">None of the values of ${escapeHtml(drawing.title)} was read at a place on a drawing (they come from a table, an Excel cell or a default).</p>`;
   } else {
@@ -185,7 +211,7 @@ function renderDrawing() {
       })
       .join("");
     box.innerHTML = `${head}<div class="drawing-scroll"><div class="drawing-stage"><img alt="drawing" src="/api/drawing?${q}">${marks}</div></div>
-      <div class="muted drawing-hint">Click a box to see the value · wheel to zoom · drag to move</div>`;
+      <div class="muted drawing-hint">Press a red button above to jump to where that value was read · click a box for its card · wheel to zoom · drag to move</div>`;
   }
   box.classList.remove("hidden");
   box.querySelector(".close").addEventListener("click", closeDrawing);
@@ -228,9 +254,12 @@ function renderDrawing() {
       visits.set(b.dataset.mark, visit);
       const i = places[visit];
       const count = b.querySelector(".mark-count");
-      if (count) count.textContent = `${visit + 1}/${places.length}`;
+      if (count) count.textContent = `· ${visit + 1} of ${places.length}`;
       fitDrawing(scroll, stage, img, { marks: [current.marks[i]] }, true);
       const el = stage.querySelector(`.mark[data-i="${i}"]`);
+      stage.querySelectorAll(".mark.active").forEach((m) => m.classList.remove("active"));
+      el.classList.add("active");
+      if (!el.querySelector("span")) el.insertAdjacentHTML("beforeend", `<span>${escapeHtml(markLabel(current.marks[i].path))}</span>`);
       el.classList.remove("flash");
       void el.offsetWidth; // restart the animation
       el.classList.add("flash");
