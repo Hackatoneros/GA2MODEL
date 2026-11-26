@@ -36,6 +36,7 @@ TABLE_MARGIN = 2.0  # header spacings the table may extend beyond its outer name
 ROW_GAP_LIMIT = 4.0  # stop when the next mark row is further than this many row heights
 MIN_RULING_PT = 8.0  # shorter vertical lines are hatching or text, not column rulings
 SAME_RULING_PT = 2.0  # double-drawn rulings closer than this are one
+SUB_HEADING_WORDS = 5
 SECTION_HEADING = re.compile(r"SKIRT (?:VENTS?|OPENINGS?)|ACCESSORIES|NOTES?")
 
 
@@ -339,6 +340,16 @@ def _row_candidates(
     return found
 
 
+def _sub_heading(row: list[Token]) -> bool:
+    """A short line of words that splits a schedule into groups (`Shell`, `Internal Floating
+    Roof (Note 30)`): the table goes on after it. Notes and the next table's rows carry
+    numbers or many words; another table's title ends this one."""
+    text = re.sub(r"\(NOTES?[^)]*\)", "", normalize(text_of(row))).strip()
+    if any(re.search(pattern, text) for pattern in TABLE_TITLES.values()):
+        return False
+    return bool(re.fullmatch(r"[A-Z][A-Z /&-]*", text)) and len(text.split()) <= SUB_HEADING_WORDS
+
+
 def _table_body(
     page: Page, body: list[list[Token]], columns: list[Column], span, ruled: bool
 ) -> list[Candidate]:
@@ -355,20 +366,23 @@ def _table_body(
                     _row_candidates(page, mark, _cells(row, columns, token, ruled), row, columns)
                 )
 
+    table_y = None  # the last line of the table: a sub-heading keeps it going
     for page_row in body:
         row = _inside(page_row, span)
         if not row:
             continue
-        if last_y is not None and row[0].cy - last_y > ROW_GAP_LIMIT * row_height:
+        if table_y is not None and row[0].cy - table_y > ROW_GAP_LIMIT * row_height:
             break
         first = _first_mark(row[:2])  # the mark leads its row; later marks are descriptions
         if first is None:
             if pending and last_y is not None and row[0].cy - last_y < HEADER_ROW_GAP * row_height:
                 pending[2].extend(row)
+            if table_y is not None and _sub_heading(row):
+                table_y = row[0].cy
             continue  # wrapped description or a sub-header line
         flush()
         marks, token = first
-        last_y = row[0].cy
+        last_y = table_y = row[0].cy
         pending = (marks, token, list(row))
     flush()
     return found
