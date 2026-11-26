@@ -834,3 +834,16 @@ header .seg button { min-height: 26px; padding: 3px 12px; border-radius: 9px; fo
   header .seg button { padding: 3px 8px; }
   header h1 { margin-right: var(--space-1); }
 }
+/* One block per object inside a section (each nozzle in Nozzles, each head in Heads): a lighter
+   row than the one of the section, indented under it. */
+details.sub { margin: 4px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); }
+details.sub > summary { display: flex; align-items: center; gap: 8px; padding: 6px 10px; cursor: pointer; list-style: none; font-size: var(--fs-base); color: var(--text-strong); }
+details.sub > summary::-webkit-details-marker { display: none; }
+details.sub > summary::before { content: ""; width: 5px; height: 5px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(-45deg); transition: transform var(--ease); flex: none; }
+details.sub[open] > summary::before { transform: rotate(45deg); }
+details.sub > summary:hover { background: var(--surface-2); }
+details.sub > summary .obj-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+details.sub[open] > summary { border-bottom: 1px solid var(--border); background: var(--surface-2); }
+details.sub > .card { margin: 8px; }
+details.sub > table { margin: 6px 10px 8px; width: calc(100% - 20px); }
+details.sub.flash { animation: flash 1.2s ease-out; }

@@ -581,6 +581,56 @@ function showFilterCount(tab, shown, total) {
   if (activeTab() === tab) $("filterCount").textContent = filterActive(tab) ? `${shown} of ${total}` : "";
 }
 
+// ---------- one block per object inside a section ----------
+// "Nozzles" holds every nozzle and "Heads" both heads: inside, each object gets its own block to open,
+// named by what it is (N1 · FEED · DN 200), so thirty nozzles are thirty lines and not one long list.
+// The blocks left open are remembered: the tabs are drawn again after every decision.
+const openSubs = new Set();
+function subLabel(key) {
+  if (!key.startsWith("nozzles.")) return objectLabel(key);
+  const service = valueAt(`${key}.service`)?.value;
+  const size = valueAt(`${key}.size_dn`)?.value;
+  return [key.split(".")[1], service, size ? `DN ${size}` : null].filter(Boolean).join(" · ");
+}
+// items -> blocks by object. One object only: no block, the section is already that object.
+// autoOpen: with none open, the first one is (Review: the next thing to check is in sight).
+function subgroups(scope, items, pathOf, body, count, { openAll = false, autoOpen = false } = {}) {
+  const by = new Map();
+  for (const item of items) {
+    const key = objectKey(pathOf(item));
+    if (!by.has(key)) by.set(key, []);
+    by.get(key).push(item);
+  }
+  if (by.size <= 1) return body(items);
+  const keys = [...by.keys()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const first = autoOpen && !keys.some((key) => openSubs.has(`${scope}:${key}`)) ? keys[0] : null;
+  return keys
+    .map((key) => {
+      const mine = by.get(key);
+      const open = openAll || key === first || openSubs.has(`${scope}:${key}`);
+      return `<details class="sub" data-sub="${escapeHtml(`${scope}:${key}`)}" data-path="${escapeHtml(pathOf(mine[0]))}"${open ? " open" : ""}>
+        <summary><span class="obj-name">${escapeHtml(subLabel(key))}</span><span class="obj-count muted">${count(mine)}</span></summary>${body(mine)}</details>`;
+    })
+    .join("");
+}
+function wireSubgroups(root) {
+  root.querySelectorAll("details.sub").forEach((block) => {
+    block.addEventListener("toggle", () => (block.open ? openSubs.add(block.dataset.sub) : openSubs.delete(block.dataset.sub)));
+    // Opening a block turns the 3D to its object, as opening a section does.
+    block.querySelector("summary").addEventListener("click", () => {
+      if (!block.open) showObject(block.dataset.path);
+    });
+  });
+}
+// A block the 3D or a link asks for: open, with its section, and in sight.
+function openSubgroup(root, scope, key) {
+  const block = root.querySelector(`details.sub[data-sub="${CSS.escape(`${scope}:${key}`)}"]`);
+  if (!block) return null;
+  openSubs.add(block.dataset.sub);
+  block.open = true;
+  return block;
+}
+
 // ---------- tabs ----------
 function renderData() {
   // One collapsible group per object (like the Review tab), instead of one endless table.
@@ -602,11 +652,13 @@ function renderData() {
       <td>${escapeHtml(plainValue(v))} ${originChip(v)}${otherReading(path) ? `<span class="warn-mark" title="Another reading says ${escapeHtml(otherReading(path).value)}: see Findings">⚠</span>` : ""}${noteMark(path)}</td>
       <td>${confChip(v)}</td></tr>`;
   };
+  const dataTable = (mine) => `<table><tr><th>Value</th><th>What was read</th><th>Confidence</th></tr>${mine.map(renderRow).join("")}</table>`;
   $("tab-data").innerHTML = ordered.map(([group, groupRows]) =>
     `<details class="obj" data-group="${escapeHtml(group)}" data-path="${escapeHtml(groupRows[0].path)}"${filtering || openDataGroups.has(group) ? " open" : ""}>
       <summary><span class="obj-name">${escapeHtml(sectionLabel(group))}</span><span class="obj-count muted">${groupRows.length} value${groupRows.length > 1 ? "s" : ""}</span></summary>
-      <table><tr><th>Value</th><th>What was read</th><th>Confidence</th></tr>${groupRows.map(renderRow).join("")}</table></details>`,
+      ${subgroups("data", groupRows, (row) => row.path, dataTable, (mine) => `${mine.length} value${mine.length > 1 ? "s" : ""}`, { openAll: filtering })}</details>`,
   ).join("");
+  wireSubgroups($("tab-data"));
   // Centred, one line, and only the ranges: the words "high / medium / low" were three ways of
   // saying what the colour already says.
   const key = (c, label, why) => `<span class="conf-key" title="${why}"><i style="background:${c}"></i>${label}</span>`;
@@ -915,8 +967,9 @@ function revealGroup(objectKeyOrSection) {
   const key = sectionOfKey(objectKeyOrSection);
   state.openGroups.clear();
   state.openGroups.add(key);
+  if (objectKeyOrSection !== key) openSubs.add(`review:${objectKeyOrSection}`);
   renderReview();
-  const group = reviewGroup(key);
+  const group = (objectKeyOrSection !== key && openSubgroup($("tab-review"), "review", objectKeyOrSection)) || reviewGroup(key);
   if (!group) return;
   group.scrollIntoView({ block: "nearest", behavior: "smooth" });
   group.classList.add("flash");
@@ -976,7 +1029,7 @@ function revealInList(key) {
     if (!mine) return;
     // One object open at a time, like Review, so the one just clicked is the one in sight.
     groups.forEach((g) => (g.open = g === mine));
-    flash(mine);
+    flash(openSubgroup(mine, "data", key) ?? mine);
   } else if (tab === "delta") {
     const groups = [...$("tab-delta").querySelectorAll("details.obj")];
     const mine = groups.find((g) => g.dataset.key === key);
@@ -986,7 +1039,7 @@ function revealInList(key) {
   } else if (tab === "findings") {
     const card = [...$("tab-findings").querySelectorAll(".card.finding")].find((c) => objectKey(state.eq.findings[c.dataset.i].path) === key);
     if (!card) return;
-    card.closest("details").open = true;
+    for (let box = card.closest("details"); box; box = box.parentElement.closest("details")) box.open = true;
     flash(card);
   }
 }
@@ -1007,6 +1060,10 @@ function validateBar(key, pending, missing) {
 
 const dateTime = (at) => new Date(at).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
 // What the engineer has decided in this revision, counted: for the sign-off and the saved points.
+const toCheck = (pending) => {
+  const missing = pending.filter((p) => isGuess(valueAt(p))).length;
+  return `${pending.length} to check${missing ? ` · ${missing} to fill in` : ""}`;
+};
 function reviewCounts(since = "") {
   const mine = Object.values(state.decisions).filter((d) => !d.signing && d.at > since);
   const count = (action) => mine.filter((d) => d.action === action).length;
@@ -1137,16 +1194,17 @@ function renderReview() {
         ? `<span class="dot draft" title="values still to review"></span>`
         : `<span class="obj-state done">${checked ? "✓ checked" : "nothing to check"}</span>`;
     const missing = pending.filter((p) => isGuess(valueAt(p))).length;
-    const count = pending.length ? `${pending.length} to check${missing ? ` · ${missing} to fill in` : ""}` : "";
+    const count = pending.length ? toCheck(pending) : "";
     const noPart = state.meshKeys && !sectionIn3D(key) ? `<span class="obj-flag">${noPartReason(key)}</span>` : "";
     return `<details class="obj" data-key="${escapeHtml(key)}"${filtering || state.openGroups.has(key) ? " open" : ""}>
       <summary><span class="obj-name">${escapeHtml(sectionLabel(key))}</span>${noPart}<span class="obj-count muted">${count}</span>${status}</summary>
-      ${validateBar(key, pending, missing)}${pending.map(reviewCard).join("")}
+      ${validateBar(key, pending, missing)}${subgroups("review", pending, (path) => path, (mine) => mine.map(reviewCard).join(""), toCheck, { openAll: filtering, autoOpen: true })}
       ${keySectionNote(key)}</details>`;
   });
   showFilterCount("review", shownCount, state.queue.length);
   const summary = reviewSummary(objects) + (filtering && !shownCount ? `<p class="muted">Nothing matches the search.</p>` : "");
   $("tab-review").innerHTML = summary + groups.join("");
+  wireSubgroups($("tab-review"));
   $("tab-review").querySelectorAll("details.obj").forEach((group) => {
     group.addEventListener("toggle", () => {
       oneOpenAtATime(group, state.openGroups, group.dataset.key, "#tab-review");
@@ -1330,7 +1388,7 @@ function renderFindings() {
     `<div class="card finding sev-${f.severity}" data-i="${i}"><b>${escapeHtml(findingName(f.path))}</b><div>${escapeHtml(f.message.replace(/^geometry: /, ""))}</div></div>`;
   const group = (title, hint, items, card, open) =>
     items.length
-      ? `<details class="findings-group"${open ? " open" : ""}><summary><b>${title}</b> · ${items.length}</summary><p class="muted">${hint}</p>${items.map(card).join("")}</details>`
+      ? `<details class="findings-group"${open ? " open" : ""}><summary><b>${title}</b> · ${items.length}</summary><p class="muted">${hint}</p>${subgroups(`findings ${title}`, items, (x) => x.f.path, (mine) => mine.map(card).join(""), (mine) => mine.length)}</details>`
       : "";
   $("tab-findings").innerHTML = all.length
     ? group("GA drawing and data sheet disagree", "The same value says one thing in one document and another in the other. Press See both to compare them, and Use this on the one that is right.", between, conflictCard, true) +
@@ -1338,6 +1396,7 @@ function renderFindings() {
       group("How the 3D was drawn", "What was missing and how the 3D model filled it in.", others, otherCard, false) +
       group("Settled by you", "You chose which value to use. Press Use this on the other one to change your mind.", resolved, conflictCard, false)
     : `<p class="muted">No conflicts or failed checks.</p>`;
+  wireSubgroups($("tab-findings"));
   $("tab-findings").querySelectorAll(".card").forEach((card) =>
     card.addEventListener("click", (e) => {
       const x = all[card.dataset.i];
