@@ -40,6 +40,7 @@ BUBBLE_ROW_TOL = 0.75
 # Other drawings put the bubbles on top of the callout (`L3 L7 L5` above `EL.+ 1100`): marks in
 # this band above the callout's line, over its width, all share that elevation.
 ABOVE_BAND = (0.75, 1.5)  # text heights above the callout
+STACK_GAP = 2.0  # bubbles of one row this close (text heights) belong to the same stack
 
 PLAIN_NUMBER = re.compile(r"[+-]?\d[\d.,]*")
 # `EL.±0.00`, `EL 0.00`, `+0,00`, `0.00` written next to a T.L. mark: elevations are from it.
@@ -247,11 +248,17 @@ def _adjacent_callout_marks(phrase: list[Token], marks: list[tuple[str, Token]])
     if beside:
         return [min(beside)[1]]
     low, high = ABOVE_BAND
-    above = [
-        (m.cx, mark)
-        for mark, m in marks
-        if low * height <= cy - m.cy <= high * height and x0 - height <= m.cx <= x1 + height
-    ]
+    row = [(m.cx, mark) for mark, m in marks if low * height <= cy - m.cy <= high * height]
+    above = [(x, mark) for x, mark in row if x0 - height <= x <= x1 + height]
+    # A row of bubbles can run past a short callout (`L2 L4 L6 L8` over `EL.+ 300`): the
+    # bubbles next to one over it are part of the same stack.
+    grown = bool(above)
+    while grown:
+        grown = False
+        for item in row:
+            if item not in above and any(abs(item[0] - x) <= STACK_GAP * height for x, _ in above):
+                above.append(item)
+                grown = True
     return [mark for _, mark in sorted(above)]
 
 
