@@ -321,6 +321,55 @@ def _ask(page: Page, tile: BBox, prompt: str, schema: dict, model: str) -> dict:
     return answer
 
 
+def ask_images(images: list[bytes], prompt: str, schema: dict, model: str) -> dict:
+    """One question about several PNGs (a drawing and our model of it, say), answered as
+    JSON matching `schema`. Cached like the tile readings."""
+    request_id = PROMPT_VERSION + model + prompt + json.dumps(schema)
+    key = hashlib.sha256(b"".join(images) + request_id.encode()).hexdigest()
+    cache = CACHE_DIR / "vlm" / f"{key}.json"
+    if cache.exists():
+        return json.loads(cache.read_text(encoding="utf-8"))
+    pictures = [
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64," + b64}}
+        for b64 in (base64.b64encode(image).decode() for image in images)
+    ]
+    payload = {
+        "model": model,
+        "messages": [{"role": "user", "content": [*pictures, {"type": "text", "text": prompt}]}],
+        "temperature": 0,
+        "seed": VLM_SEED,
+        "max_tokens": MAX_ANSWER_TOKENS,
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {"name": "check", "schema": schema},
+        },
+    }
+    try:
+        choice = _post(payload)
+    except urllib.error.HTTPError as err:
+        if err.code != HTTP_BAD_REQUEST:
+            raise
+        plain = {
+            k: v for k, v in payload.items() if k not in ("temperature", "seed", "response_format")
+        }
+        text = (
+            prompt
+            + "\nReply with only a JSON object matching this JSON schema:\n"
+            + json.dumps(schema)
+        )
+        plain["messages"] = [
+            {"role": "user", "content": [*pictures, {"type": "text", "text": text}]}
+        ]
+        choice = _post(plain)
+    try:
+        answer = json.loads(_answer_text(choice))
+    except json.JSONDecodeError:
+        return {}
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps(answer, indent=2), encoding="utf-8")
+    return answer
+
+
 def _located(page: Page, chunk: list[Token]) -> Source:
     return Source(
         document=page.document,
