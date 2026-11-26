@@ -586,7 +586,13 @@ function showFilterCount(tab, shown, total) {
 // named by what it is (N1 · FEED · DN 200), so thirty nozzles are thirty lines and not one long list.
 // The blocks left open are remembered: the tabs are drawn again after every decision.
 const openSubs = new Set();
+// The block of a value: its object, or its course when the shell or the skirt is read course by course.
+function subKey(path) {
+  const parts = path.split(".");
+  return parts[1] === "courses" ? parts.slice(0, 3).join(".") : objectKey(path);
+}
 function subLabel(key) {
+  if (key.includes(".courses.")) return `Course ${key.split(".")[2]}`;
   if (!key.startsWith("nozzles.")) return objectLabel(key);
   const service = valueAt(`${key}.service`)?.value;
   const size = valueAt(`${key}.size_dn`)?.value;
@@ -597,7 +603,7 @@ function subLabel(key) {
 function subgroups(scope, items, pathOf, body, count, { openAll = false, autoOpen = false } = {}) {
   const by = new Map();
   for (const item of items) {
-    const key = objectKey(pathOf(item));
+    const key = subKey(pathOf(item));
     if (!by.has(key)) by.set(key, []);
     by.get(key).push(item);
   }
