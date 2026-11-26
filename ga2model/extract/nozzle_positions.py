@@ -178,23 +178,24 @@ def _mark_groups(marks: list[tuple[str, Token]]) -> list[list[tuple[str, Token]]
 
 def _callout_marks(
     phrase: list[Token], groups: list[list[tuple[str, Token]]]
-) -> tuple[list[tuple[str, Token]], float]:
+) -> tuple[list[tuple[str, Token]], float, float]:
+    """(group, score bonus, distance in text heights) of the nearest group of bubbles."""
     height = max(t.text_height for t in phrase)
     phrase_box = union_bbox([t.bbox for t in phrase])
     x0, y0, x1, y1 = phrase_box
     near = []
     for group in groups:
         if any(t in phrase for _, t in group):
-            return group, 0.0
+            return group, 0.0, 0.0
         box = union_bbox([t.bbox for _, t in group])
         horizontal = max(0, box[0] - x1, x0 - box[2])
         vertical = max(0, box[1] - y1, y0 - box[3])
         if horizontal <= CALLOUT_REACH * height and vertical <= CALLOUT_VERTICAL_REACH * height:
             near.append(((vertical + horizontal * 0.5) / height, group))
     if not near:
-        return [], 0.0
+        return [], 0.0, 0.0
     distance, group = min(near, key=lambda item: item[0])
-    return group, -0.2 if distance > 3 else 0.0
+    return group, -0.2 if distance > 3 else 0.0, distance
 
 
 def _tangent_zero(context: DrawingContext) -> bool:
@@ -254,49 +255,84 @@ def _adjacent_callout_marks(phrase: list[Token], marks: list[tuple[str, Token]])
     return [mark for _, mark in sorted(above)]
 
 
-def _callout_candidates(page: Page, marks: list[tuple[str, Token]]) -> list[Candidate]:
-    found = []
+# A callout read on the page: (phrase, value, marks it names, score bonus).
+Callout = tuple[list[Token], float, list[tuple[str, Token]], float]
+
+
+def _read_callouts(
+    context: DrawingContext, marks: list[tuple[str, Token]]
+) -> tuple[list[Callout], list[tuple[Callout, float]]]:
+    """Callouts that name their marks (written in the callout, beside it or just below its
+    bubbles), and backup callouts given to the nearest group of bubbles, with that distance."""
     groups = _mark_groups(marks)
-    context = DrawingContext(page)
-    tangent_zero = _tangent_zero(context) or _tl_at_zero(page)
     primary = [
         (value, _adjacent_callout_marks(run, marks))
         for run in context.runs
         if (value := _callout_value(normalize(text_of(run)))) is not None
     ]
+    named, backup = [], []
     for row in context.rows:
         for phrase in phrases(row):
-            raw = text_of(phrase)
-            value = _callout_value(normalize(raw))
+            value = _callout_value(normalize(text_of(phrase)))
             if value is None:
                 continue
             adjacent = _adjacent_callout_marks(phrase, marks)
             eligible = [g for g in groups if any(mark in adjacent for mark, _ in g)]
-            group, bonus = _callout_marks(phrase, eligible)
+            group, bonus, _ = _callout_marks(phrase, eligible)
             levels = {v for v, ids in primary if any(mark in ids for mark, _ in group)}
             if len(levels) > 1:
                 group = [(mark, token) for mark, token in group if mark in adjacent]
             if len(group) > 1:
                 bonus -= 0.15
-            if not group:
-                group, bonus = _callout_marks(phrase, groups)
-            if not group:
+            if group:
+                named.append((phrase, value, group, bonus))
                 continue
-            reference = (
-                "tangent" if tangent_zero or re.search(r"TO|FROM|A LA", normalize(raw)) else None
+            group, bonus, distance = _callout_marks(phrase, groups)
+            if group:
+                backup.append(((phrase, value, group, bonus), distance))
+    return named, backup
+
+
+def _fill_unlabelled(named: list[Callout], backup: list[tuple[Callout, float]]) -> list[Callout]:
+    """Backup callouts only fill marks no callout names, each with its closest backup callout:
+    a mark's own label is right, and the extra labels near it belong to other parts (a
+    stiffening ring, the nameplate, a section cut) that would only stand as rivals to it."""
+    labelled = {mark for _, _, group, _ in named for mark, _ in group}
+    closest: dict[str, tuple[float, int]] = {}
+    for i, ((_, _, group, _), distance) in enumerate(backup):
+        for mark, _ in group:
+            if mark not in labelled and distance < closest.get(mark, (float("inf"), -1))[0]:
+                closest[mark] = (distance, i)
+    filled = []
+    for i, ((phrase, value, group, bonus), _) in enumerate(backup):
+        kept = [(mark, token) for mark, token in group if closest.get(mark, (0, -1))[1] == i]
+        if kept:
+            filled.append((phrase, value, kept, bonus))
+    return filled
+
+
+def _callout_candidates(page: Page, marks: list[tuple[str, Token]]) -> list[Candidate]:
+    context = DrawingContext(page)
+    tangent_zero = _tangent_zero(context) or _tl_at_zero(page)
+    named, backup = _read_callouts(context, marks)
+    found = []
+    for phrase, value, group, bonus in named + _fill_unlabelled(named, backup):
+        raw = text_of(phrase)
+        reference = (
+            "tangent" if tangent_zero or re.search(r"TO|FROM|A LA", normalize(raw)) else None
+        )
+        evidence = [*phrase, *(token for _, token in group)]
+        source = context.source(
+            evidence,
+            component="nozzle",
+            reference=reference,
+            raw_text=f"{' / '.join(mark for mark, _ in group)}: {raw}",
+        )
+        source.datum = "bottom_tl" if reference == "tangent" else None
+        for mark, _ in group:
+            found.append(
+                Candidate(f"nozzles.{mark}.elevation", value, "mm", source, "label", bonus)
             )
-            evidence = [*phrase, *(token for _, token in group)]
-            source = context.source(
-                evidence,
-                component="nozzle",
-                reference=reference,
-                raw_text=f"{' / '.join(mark for mark, _ in group)}: {raw}",
-            )
-            source.datum = "bottom_tl" if reference == "tangent" else None
-            for mark, _ in group:
-                found.append(
-                    Candidate(f"nozzles.{mark}.elevation", value, "mm", source, "label", bonus)
-                )
     return found
 
 

@@ -61,6 +61,7 @@ DEFAULT_SADDLE_SPACING_RATIO = 0.6  # of TL-TL: saddles about 0.2 L in from each
 DEFAULT_PROJECTION_OUTSIDE_MM = 200.0  # flange face beyond the shell outer surface
 HEAD_NOZZLE_OFFSET_RATIO = 0.5  # of the outer radius
 MIN_STANDOUTS = 3  # read standouts needed to tell what a schedule measures them from
+FRAME_MATCHES = 3  # nozzles a page must match another document on to take its elevation frame
 MIN_SIDE_GAP_PT = 100.0  # label columns this far apart sit on the two sides of the vessel
 EAST_DEG, WEST_DEG = 90.0, 270.0
 MIN_SIDE_LABELS = 2
@@ -75,9 +76,10 @@ DEFAULT_PACKAGE_MM = {
 PACKAGE_WIDTH_RATIO = 0.4  # of the length, when only the length is read
 
 
-def _agree(a: float | str, b: float | str) -> bool:
+def _agree(a: float | str, b: float | str, relative: bool = True) -> bool:
     if isinstance(a, int | float) and isinstance(b, int | float):
-        return abs(a - b) <= max(AGREE_ABS_MM, AGREE_REL * max(abs(a), abs(b)))
+        share = AGREE_REL * max(abs(a), abs(b)) if relative else 0.0
+        return abs(a - b) <= max(AGREE_ABS_MM, share)
     return normalize(str(a)) == normalize(str(b))
 
 
@@ -106,13 +108,16 @@ def _same_service(a: str, b: str) -> bool:
 
 def _clusters(path: str, cands: list[Candidate]) -> list[list[Candidate]]:
     service = path.endswith(".service")
+    # A share of an elevation depends on where it is measured from: 0.5% of 40 m is 200 mm,
+    # more than a nozzle moves between revisions. Positions agree to the millimetre.
+    relative = not path.endswith(".elevation")
     clusters: list[list[Candidate]] = []
     for cand in sorted(cands, key=lambda c: -c.score):
         home = next(
             (
                 cl
                 for cl in clusters
-                if _agree(cl[0].value, cand.value)
+                if _agree(cl[0].value, cand.value, relative)
                 or (service and _same_service(str(cl[0].value), str(cand.value)))
             ),
             None,
@@ -368,10 +373,31 @@ def _projections_to_axis(eq: Equipment) -> None:
         source = value.sources[0] if value.sources else None
         if value.number is None or source is None or source.reference != "shell_face":
             continue
+        # A copy: the reading's source is shared with its candidate, which may be reconciled again.
+        value.sources[0] = source = source.model_copy()
         source.original_value, source.original_unit = value.number, value.unit
         source.reference = "axis"
         value.value = round(value.number + outer, 1)
         value.checks.append(f"from the shell face: + outer radius {outer:g} mm")
+
+
+def _plan_offsets_to_mm(eq: Equipment) -> None:
+    """Head nozzle offsets measured in a plan view are shares of the vessel radius there: the
+    plan circle is the shell, so the shell outer radius sets their scale."""
+    diameter, thickness = eq.shell.inner_diameter.number, eq.shell.thickness.number
+    if diameter is None or thickness is None:
+        return
+    outer = diameter / 2 + thickness
+    for nozzle in eq.nozzles:
+        value = nozzle.offset
+        source = value.sources[0] if value.sources else None
+        if value.number is None or source is None or source.reference != "plan_radius":
+            continue
+        value.sources[0] = source = source.model_copy()
+        source.original_value, source.original_unit = value.number, "vessel radius"
+        source.reference = "axis"
+        value.value, value.unit = round(value.number * outer), "mm"
+        value.checks.append(f"plan share x shell outer radius {outer:g} mm")
 
 
 def _derive(eq: Equipment) -> None:
@@ -398,6 +424,7 @@ def _derive(eq: Equipment) -> None:
     eq.heads.sort(key=lambda h: h.position != "top")
     _nozzles_to_base(eq)
     _projections_to_axis(eq)
+    _plan_offsets_to_mm(eq)
     _derive_nozzles(eq)
 
 
@@ -718,6 +745,57 @@ def _derive_package(eq: Equipment) -> None:
         _fill(eq, f"package.{field}", _default(value, "mm", f"typical {eq.equipment_type.value}"))
 
 
+def _to_base(eq: Equipment, cand: Candidate) -> Candidate:
+    """An elevation reading moved to the schema origin, from where its source says it was
+    measured."""
+    value = Value(value=cand.value, unit=cand.unit, sources=[cand.source.model_copy(deep=True)])
+    _normalize_elevation(eq, value)
+    return replace(cand, value=value.value, source=value.sources[0])
+
+
+def _unframed(cand: Candidate) -> bool:
+    return cand.source.reference is None and cand.source.datum is None
+
+
+def _infer_frames(
+    eq: Equipment, elevations: dict[str, list[Candidate]]
+) -> dict[tuple[str, int | None], str]:
+    """Move the elevations of a page that does not say what they are measured from (a data
+    sheet sketch with `EL.+0.00` on the tangent line but no `T.L.` word) to the bottom tangent
+    line when, moved there, they match another document on FRAME_MATCHES nozzles and on more
+    nozzles than as read. Returns the check to add to the fields of each moved page."""
+    offset = None if eq.horizontal else eq.support.height.number
+    if not offset:
+        return {}
+    pages = {(c.source.document, c.source.page) for cs in elevations.values() for c in cs}
+    inferred = {}
+    for page in sorted(p for p in pages if p[1] is not None):
+        as_read = moved = 0
+        for cands in elevations.values():
+            own = [
+                c.value
+                for c in cands
+                if _unframed(c) and (c.source.document, c.source.page) == page
+            ]
+            others = [c.value for c in cands if not _unframed(c) and c.source.document != page[0]]
+            as_read += any(_agree(v, o) for v in own for o in others)
+            moved += any(_agree(v + offset, o) for v in own for o in others)
+        if moved < FRAME_MATCHES or moved <= as_read:
+            continue
+        for path, cands in elevations.items():
+            elevations[path] = [
+                _to_base(eq, replace(c, source=c.source.model_copy(update={"datum": "bottom_tl"})))
+                if _unframed(c) and (c.source.document, c.source.page) == page
+                else c
+                for c in cands
+            ]
+        inferred[page] = (
+            f"frame inferred: {page[0]} p{page[1]} read from the bottom tangent line, where it "
+            f"matches the other documents on {moved} nozzles ({as_read} as written)"
+        )
+    return inferred
+
+
 def _assemble_mechanical(eq: Equipment, by_path: dict[str, list[Candidate]], tag: str) -> Equipment:
     """A machine package: its connections are read like nozzles, without the vessel frame."""
     for path in sorted(p for p in by_path if p.startswith("nozzles.")):
@@ -763,20 +841,19 @@ def assemble(
         return _assemble_mechanical(eq, by_path, tag)
     _derive_type(eq)
     _derive_support(eq)
+    elevations = {
+        p: [_to_base(eq, c) for c in cands]
+        for p, cands in by_path.items()
+        if p.startswith("nozzles.") and p.endswith(".elevation")
+    }
+    inferred = _infer_frames(eq, elevations)
     for path in sorted(p for p in by_path if p.startswith("nozzles.")):
-        readings = by_path[path]
-        if path.endswith(".elevation"):
-            converted = []
-            for candidate in readings:
-                value = Value(
-                    value=candidate.value,
-                    unit=candidate.unit,
-                    sources=[candidate.source.model_copy(deep=True)],
-                )
-                _normalize_elevation(eq, value)
-                converted.append(replace(candidate, value=value.value, source=value.sources[0]))
-            readings = converted
-        value, finding = resolve(path, readings)
+        value, finding = resolve(path, elevations.get(path, by_path[path]))
+        value.checks += dict.fromkeys(
+            inferred[(s.document, s.page)]
+            for s in value.sources
+            if (s.document, s.page) in inferred
+        )
         set_value(eq, path, value)
         if finding:
             eq.findings.append(finding)
