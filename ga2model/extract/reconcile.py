@@ -349,6 +349,12 @@ def _derive(eq: Equipment) -> None:
     _fill(eq, "shell.inner_diameter", _default(PLACEHOLDER_INNER_DIAMETER_MM, "mm", "placeholder"))
     _fill(eq, "shell.tangent_length", _default(PLACEHOLDER_TANGENT_LENGTH_MM, "mm", "placeholder"))
     _derive_support(eq)
+    if eq.design.material.known:  # a course without its own grade is of the shell material
+        for number, course in enumerate(eq.shell.courses, start=1):
+            if not course.material.known:
+                note = "course material not stated: shell material"
+                derived = _derived(eq.design.material.value, None, [eq.design.material], note)
+                _fill(eq, f"shell.courses.{number}.material", derived)
     diameter = eq.shell.inner_diameter
     for position in ("top", "bottom"):
         _fill(eq, f"heads.{position}.kind", _default(DEFAULT_HEAD_KIND, None, "not found"))
@@ -521,7 +527,40 @@ def _check(eq: Equipment, value: Value, path: str, ok: bool, name: str, message:
     )
 
 
+def _check_courses(eq: Equipment) -> None:
+    """Courses stack along their whole part: their lengths add up to the TL-TL (shell) or to
+    the support height (skirt). If not, a course was missed or misread: every course length
+    loses confidence and one warning says by how much."""
+    for group, total, name in (
+        ("shell", eq.shell.tangent_length, "TL-TL"),
+        ("support", eq.support.height, "skirt height"),
+    ):
+        lengths = [course.length for course in getattr(eq, group).courses]
+        if not lengths or total.number is None or any(v.number is None for v in lengths):
+            continue
+        summed = sum(v.number for v in lengths)
+        check = f"courses add up to the {name}"
+        ok = _agree(summed, total.number)
+        for value in lengths:
+            was_failed = f"fail: {check}" in value.checks
+            value.checks = [c for c in value.checks if not c.endswith(check)]
+            value.checks.append(f"{'ok' if ok else 'fail'}: {check}")
+            if not ok and not was_failed:
+                value.confidence = round(value.confidence * CHECK_FAIL_FACTOR, 3)
+        if not ok:
+            message = f"{group} courses add up to {summed:g} mm, the {name} is {total.number:g} mm"
+            eq.findings.append(
+                Finding(
+                    path=f"{group}.courses.1.length",
+                    severity="warning",
+                    message=message,
+                    sources=[s for v in lengths for s in v.sources],
+                )
+            )
+
+
 def _run_checks(eq: Equipment) -> None:
+    _check_courses(eq)
     tls = _tangent_lines(eq)
     for nozzle in eq.nozzles:
         path = f"nozzles.{nozzle.mark}"
@@ -557,6 +596,7 @@ def refresh_derived(eq: Equipment) -> Equipment:
     """Recompute automatic dependants after an engineer changes their inputs."""
     paths = ["support.height", "support.spacing"]
     paths += [f"heads.{h.position}.depth" for h in eq.heads]
+    paths += [f"shell.courses.{n}.material" for n in range(1, len(eq.shell.courses) + 1)]
     paths += [
         f"nozzles.{n.mark}.{field}"
         for n in eq.nozzles
@@ -575,6 +615,8 @@ def refresh_derived(eq: Equipment) -> Equipment:
         *(f"nozzles.{n.mark}.{field}" for n in eq.nozzles for field in ("size_dn", "elevation")),
         "weights.operating",
         "weights.test",
+        "shell.courses.1.length",
+        "support.courses.1.length",
     }
     eq.findings = [f for f in eq.findings if f.severity != "warning" or f.path not in checked]
     _derive(eq)

@@ -9,6 +9,7 @@ from ga2model.config import TAG_TYPE_CODES
 from ga2model.extract.bubbles import nozzle_bubbles
 from ga2model.extract.candidates import Candidate
 from ga2model.extract.context import DrawingContext
+from ga2model.extract.courses import course_candidates
 from ga2model.extract.dims import dimension_candidates
 from ga2model.extract.frames import frame_candidates
 from ga2model.extract.layout import labelled_values, text_of
@@ -162,6 +163,7 @@ def read_page(page: Page) -> list[Candidate]:
     return (
         labelled_values(page)
         + shell_material(page)
+        + course_candidates(page)
         + main_dimensions(page)
         + schedule
         + positions
