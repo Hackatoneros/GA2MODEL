@@ -3,6 +3,7 @@
 uv run python -m ga2model.memory episodes            # directives and rule tasks
 uv run python -m ga2model.memory sessions            # chat sessions and what they confirmed
 uv run python -m ga2model.memory wiki [--all]        # drawing wiki (default: not retired)
+uv run python -m ga2model.memory stats [--retire]    # how often each note is shown / used
 uv run python -m ga2model.memory retire <id>         # stop applying an episode / wiki entry
 uv run python -m eval.wiki_gate <id>                 # evaluation gate of a wiki entry
 """
@@ -10,11 +11,13 @@ uv run python -m eval.wiki_gate <id>                 # evaluation gate of a wiki
 from __future__ import annotations
 
 import argparse
+import json
 import sys
+from collections import Counter
 
 from ga2model.memory.episodes import MemoryStore
 from ga2model.memory.session import Sessions
-from ga2model.memory.wiki import Wiki, render
+from ga2model.memory.wiki import USAGE_FILE, Wiki, render
 
 
 def _episodes() -> None:
@@ -37,6 +40,24 @@ def _wiki(show_all: bool) -> None:
             print(f"{e.id} {e.status:9} {len(e.evidence)} evidence | {render(e)[2:]} | {e.gate}")
 
 
+# A note shown this often and never used only takes room in the readers' prompts.
+RETIRE_AFTER_SHOWN = 20
+
+
+def _stats(retire: bool) -> None:
+    wiki, counts = Wiki(), {"shown": Counter(), "used": Counter()}
+    usage = wiki.root / USAGE_FILE
+    for line in usage.read_text(encoding="utf-8").splitlines() if usage.exists() else []:
+        record = json.loads(line)
+        counts[record["event"]].update(record["ids"])
+    for entry in wiki.entries().values():
+        shown, used = counts["shown"][entry.id], counts["used"][entry.id]
+        print(f"{entry.id} {entry.status:9} shown {shown:4} used {used:4} | {render(entry)[2:]}")
+        if retire and entry.status == "validated" and shown >= RETIRE_AFTER_SHOWN and not used:
+            wiki.set_status(entry.id, "retired", f"shown {shown} times, never used")
+            print("  -> retired")
+
+
 def _retire(item: str) -> None:
     wiki, store = Wiki(), MemoryStore()
     if item in wiki.entries():
@@ -57,6 +78,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("sessions")
     wiki = sub.add_parser("wiki")
     wiki.add_argument("--all", action="store_true")
+    stats = sub.add_parser("stats")
+    stats.add_argument("--retire", action="store_true")
     retire = sub.add_parser("retire")
     retire.add_argument("item")
     args = parser.parse_args(argv)
@@ -66,6 +89,8 @@ def main(argv: list[str] | None = None) -> int:
         _sessions()
     elif args.command == "wiki":
         _wiki(args.all)
+    elif args.command == "stats":
+        _stats(args.retire)
     else:
         _retire(args.item)
     return 0
