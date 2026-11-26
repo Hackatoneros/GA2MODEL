@@ -309,6 +309,25 @@ def _derive_support(eq: Equipment) -> None:
         _fill(eq, "support.spacing", _default(spacing, "mm", note))
 
 
+def _projections_to_axis(eq: Equipment) -> None:
+    """Projections the table measures from the shell face (a nozzle `LENGTH`) become the schema's
+    distance from the vessel axis, adding the shell outer radius; the read value stays in the
+    source."""
+    diameter, thickness = eq.shell.inner_diameter.number, eq.shell.thickness.number
+    if diameter is None or thickness is None:
+        return
+    outer = diameter / 2 + thickness
+    for nozzle in eq.nozzles:
+        value = nozzle.projection
+        source = value.sources[0] if value.sources else None
+        if value.number is None or source is None or source.reference != "shell_face":
+            continue
+        source.original_value, source.original_unit = value.number, value.unit
+        source.reference = "axis"
+        value.value = round(value.number + outer, 1)
+        value.checks.append(f"from the shell face: + outer radius {outer:g} mm")
+
+
 def _derive(eq: Equipment) -> None:
     _derive_type(eq)
     _fill(eq, "shell.thickness", _default(DEFAULT_SHELL_THICKNESS_MM, "mm", "not found"))
@@ -326,6 +345,7 @@ def _derive(eq: Equipment) -> None:
             _fill(eq, f"heads.{position}.depth", _derived(depth, "mm", [head.kind, diameter], note))
     eq.heads.sort(key=lambda h: h.position != "top")
     _nozzles_to_base(eq)
+    _projections_to_axis(eq)
     _derive_nozzles(eq)
 
 

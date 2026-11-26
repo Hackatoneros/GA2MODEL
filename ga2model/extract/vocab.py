@@ -91,7 +91,7 @@ NOZZLE_COLUMNS: dict[str, tuple[str, ...]] = {
     "facing": ("FACING", "FACE", "CARA"),
     "flange_type": ("TYPE", "TIPO"),
     "schedule": ("SCHEDULE", "SCHED", "SCH", "THICKNESS", "ESPESOR", "WALL"),
-    "standard": ("STANDARD", "NORMA"),
+    "standard": ("STANDARD", "NORMA", "FLANGE", "BRIDA"),
     "remarks": ("REMARKS", "OBSERVACIONES", "NOTES", "NOTAS", "COMMENTS", "COMENTARIOS"),
     "service": ("SERVICE", "SERVICIO", "DESCRIPTION", "DESCRIPCION", "DENOMINACION", "DESIGNATION"),
     "elevation": (
@@ -108,7 +108,16 @@ NOZZLE_COLUMNS: dict[str, tuple[str, ...]] = {
     ),  # horizontal: X from TL
     "elevation_local": ("LOCAL",),
     "orientation": ("ORIENTATION", "ORIENT", "ORIENTACION", "ANGLE", "ANGULO", "ANG"),
-    "projection": ("PROJECTION", "PROYECTION", "PROJ", "PROYECCION", "SALIDA", "STANDOUT"),
+    "projection": (
+        "PROJECTION",
+        "PROYECTION",
+        "PROJ",
+        "PROYECCION",
+        "SALIDA",
+        "STANDOUT",
+        "LENGTH",
+        "LONGITUD",  # a nozzle's length: from the shell face to the flange face
+    ),  # fmt: skip
 }
 MIN_HEADER_COLUMNS = 3
 
@@ -160,9 +169,7 @@ def column_for(header_word: str, *, ocr: bool = False) -> str | None:
             return column
     if word in {
         "WEIGHT",
-        "LENGTH",
         "QUANTITY",
-        "FLANGE",
         "PIECE",
     }:
         return None

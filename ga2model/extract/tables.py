@@ -66,7 +66,8 @@ class Column:
 
 # A cell whose value does not fit its column's header is read by its shape: `RF` under `TYPE` is
 # a facing, `16,6` under `SCHEDULE / THICKNESS` a wall thickness.
-SHAPE_FALLBACK = {"flange_type": "facing", "schedule": "wall_thickness"}
+QUALIFYING_COLUMNS = {"standard", "remarks"}
+SHAPE_FALLBACK = {"flange_type": "facing", "schedule": "wall_thickness", "standard": "flange_type"}
 CELL_PARSERS = {
     "size": (parse_nominal_size, "DN", "size_dn"),
     "rating": (parse_rating, None, "rating"),
@@ -243,7 +244,10 @@ def _column_name(tokens: list[Token]) -> str:
     values = [n for n in names if n != "mark"]
     if "LOCAL" in normalize(text_of(ordered)):
         return "elevation_local"
-    return values[0] if values else (names[0] if names else OTHER)
+    # `FLANGE RATING` is a rating column: words that only qualify (flange, remarks) give way to
+    # a column that names a value.
+    specific = [n for n in values if n not in QUALIFYING_COLUMNS]
+    return (specific or values or names or [OTHER])[0]
 
 
 def _rulings(page: Page, span: tuple[float, float], y: float) -> list[float]:
@@ -409,7 +413,7 @@ def _row_candidates(
         if field_name == "projection":
             source.reference = (
                 "shell_face"
-                if "SHELL" in header
+                if "SHELL" in header or "LENGTH" in header or "LONGITUD" in header
                 else "axis"
                 if re.search(r"CENTER|CENTRE|AXIS|EJE", header)
                 else None
@@ -424,9 +428,12 @@ def _row_candidates(
                 -0.25 if state == "hold" else 0.0,
             )
         )
-        # A combined `WN RF` type cell also gives the facing when the row has no facing column.
-        if column == "flange_type" and "facing" not in cells and (facing := facing_in_type(raw)):
-            found.append(Candidate(f"nozzles.{mark}.facing", facing, None, source, "table"))
+        # A combined cell (`WN RF`, `ANSI B16.5 RF`) also gives the facing when the row has no
+        # facing column.
+        if column in ("flange_type", "standard") and "facing" not in cells:
+            facing = facing_in_type(raw) or parse_facing(raw)
+            if facing:
+                found.append(Candidate(f"nozzles.{mark}.facing", facing, None, source, "table"))
     return found
 
 

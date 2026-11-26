@@ -217,9 +217,9 @@ def _written_angle(
 
 
 def _label_crosses(page: Page) -> list[tuple[float, float, float]]:
-    """(centre x, centre y, label distance) of views whose four axis labels form a cross: `0°`
-    facing `180°`, and `90°` / `270°` on either side, square to that axis. Labels of different
-    views on one sheet do not line up that way."""
+    """(centre x, centre y, label distance) of views whose axis labels form a cross: `0°` facing
+    `180°`, and a `90°` or `270°` label square to that axis at the same distance. Labels of
+    different views on one sheet do not line up that way."""
     labels: dict[str, list[Token]] = {}
     for token in page.tokens:
         text = normalize(token.text)
@@ -240,9 +240,7 @@ def _label_crosses(page: Page) -> list[tuple[float, float, float]]:
             a = (cx + nx * span / 2, cy + ny * span / 2)
             b = (cx - nx * span / 2, cy - ny * span / 2)
             tol = CROSS_TOL * span
-            if (near("90°", *a, tol) and near("270°", *b, tol)) or (
-                near("90°", *b, tol) and near("270°", *a, tol)
-            ):
+            if any(near(key, *side, tol) for key in ("90°", "270°") for side in (a, b)):
                 crosses.append((cx, cy, span / 2))
     return crosses
 
