@@ -66,6 +66,11 @@ SAME_DIRECTION_DEG = 1.0  # a head nozzle stands on a side outlet drawn in its d
 MID_RUN_CONFIDENCE = 0.4  # standing on a run is read; mid-run is only where to put it
 MIN_STANDOUTS = 3  # read standouts needed to tell what a schedule measures them from
 FRAME_MATCHES = 3  # nozzles a page must match another document on to take its elevation frame
+# A page alone takes the tangent line frame when as written at most half its nozzles are on
+# the vessel and moved there at least 80 %; a head nozzle may stand this far above its head.
+OFF_VESSEL_SHARE = 0.5
+ON_VESSEL_SHARE = 0.8
+HEAD_STANDOUT_ALLOWANCE_MM = 1500.0
 MIN_SIDE_GAP_PT = 100.0  # label columns this far apart sit on the two sides of the vessel
 EAST_DEG, WEST_DEG = 90.0, 270.0
 MIN_SIDE_LABELS = 2
@@ -933,9 +938,12 @@ def _infer_frames(
     eq: Equipment, elevations: dict[str, list[Candidate]]
 ) -> dict[tuple[str, int | None], str]:
     """Move the elevations of a page that does not say what they are measured from (a data
-    sheet sketch with `EL.+0.00` on the tangent line but no `T.L.` word) to the bottom tangent
-    line when, moved there, they match another document on FRAME_MATCHES nozzles and on more
-    nozzles than as read. Returns the check to add to the fields of each moved page."""
+    sheet sketch with `EL.+0.00` on the tangent line but no `T.L.` word, a GA whose `B.T.L.`
+    is drawn as lines) to the bottom tangent line when, moved there, they match another
+    document on FRAME_MATCHES nozzles and on more nozzles than as read; or, with no other
+    document to match, when as read most of them would leave the vessel (below its bottom head,
+    under grade) and moved nearly all land on it. Returns the check to add to the fields of
+    each moved page."""
     offset = None if eq.horizontal else eq.support.height.number
     if not offset:
         return {}
@@ -943,16 +951,19 @@ def _infer_frames(
     inferred = {}
     for page in sorted(p for p in pages if p[1] is not None):
         as_read = moved = 0
+        own_values = []
         for cands in elevations.values():
             own = [
                 c.value
                 for c in cands
                 if _unframed(c) and (c.source.document, c.source.page) == page
             ]
+            own_values += own[:1]
             others = [c.value for c in cands if not _unframed(c) and c.source.document != page[0]]
             as_read += any(_agree(v, o) for v in own for o in others)
             moved += any(_agree(v + offset, o) for v in own for o in others)
-        if moved < FRAME_MATCHES or moved <= as_read:
+        matched = moved >= FRAME_MATCHES and moved > as_read
+        if not matched and not _lands_when_moved(eq, own_values, offset):
             continue
         for path, cands in elevations.items():
             elevations[path] = [
@@ -964,8 +975,28 @@ def _infer_frames(
         inferred[page] = (
             f"frame inferred: {page[0]} p{page[1]} read from the bottom tangent line, where it "
             f"matches the other documents on {moved} nozzles ({as_read} as written)"
+            if matched
+            else f"frame inferred: {page[0]} p{page[1]} read from the bottom tangent line, "
+            "where its nozzles land on the vessel (as written most would be off it)"
         )
     return inferred
+
+
+def _lands_when_moved(eq: Equipment, values: list[float], offset: float) -> bool:
+    """Elevations as written put most nozzles off the vessel (under its bottom head, below
+    grade) and moved up by the support height nearly all on it: they were measured from the
+    bottom tangent line."""
+    tls = _tangent_lines(eq)
+    diameter = eq.shell.inner_diameter.number
+    if tls is None or diameter is None or len(values) < FRAME_MATCHES:
+        return False
+    head = HEAD_DEPTH_RATIO[DEFAULT_HEAD_KIND] * diameter
+    low, high = tls[0] - head, tls[1] + head + HEAD_STANDOUT_ALLOWANCE_MM
+    on_as_read = sum(low <= v <= high for v in values)
+    on_moved = sum(low <= v + offset <= high for v in values)
+    return on_as_read <= OFF_VESSEL_SHARE * len(values) and on_moved >= ON_VESSEL_SHARE * len(
+        values
+    )
 
 
 def _assemble_mechanical(eq: Equipment, by_path: dict[str, list[Candidate]], tag: str) -> Equipment:
