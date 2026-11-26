@@ -83,6 +83,7 @@ CELL_PARSERS = {
     "elevation_local": (parse_length, "mm", "elevation"),
     "orientation": (parse_angle, "deg", "orientation"),
     "projection": (parse_length, "mm", "projection"),
+    "radius": (parse_length, "mm", "offset"),
 }
 
 
@@ -168,17 +169,28 @@ def _inside(row: list[Token], span: tuple[float, float]) -> list[Token]:
     return [t for t in row if span[0] <= t.cx <= span[1]]
 
 
+def _mark_text(token: Token) -> str:
+    text = normalize(token.text).strip("|[]()'")
+    text = re.sub(r"\((?:DELETED|HOLD)\)$", "", text)
+    if token.method == "ocr" and re.fullmatch(r"[A-Z]{1,2}[IL]", text):
+        text = text[:-1] + "1"
+    return text
+
+
 def _first_mark(row: list[Token]) -> tuple[list[str], Token] | None:
-    for token in row:
-        text = normalize(token.text).strip("|[]()'")
-        text = re.sub(r"\((?:DELETED|HOLD)\)$", "", text)
-        if token.method == "ocr" and re.fullmatch(r"[A-Z]{1,2}[IL]", text):
-            text = text[:-1] + "1"
+    for i, token in enumerate(row):
+        text = _mark_text(token)
         if MATERIAL_SPEC.fullmatch(text):
             continue  # `SA-516` of a materials list under the schedule is not a nozzle mark
         marks = marks_of(text)
-        if marks:
-            return marks, token
+        if not marks:
+            continue
+        # `M1-3; M5-6` in one cell: a list goes on past the `;` or `,` closing a token.
+        for after in row[i + 1 :]:
+            if not text.endswith((";", ",")) or not (more := marks_of(_mark_text(after))):
+                break
+            marks, text = marks + more, _mark_text(after)
+        return marks, token
     return None
 
 
@@ -371,7 +383,10 @@ def _row_candidates(
             break
     raw_row = normalize(text_of(row))
     state = "deleted" if "DELETED" in raw_row else "hold" if "HOLD" in raw_row else "active"
-    kind = "surface_sensor" if "SKIN TEMPERATURE" in raw_row else "nozzle"
+    # A skin thermocouple has no flange (`SKIN TEMPERATURE`, or over two lines `Skin`
+    # `Transmitter` `Temperature`).
+    skin = re.search(r"\bSKIN\b", raw_row) and re.search(r"\bTEMPERATURE\b", raw_row)
+    kind = "surface_sensor" if skin else "nozzle"
     row_source = Source(
         document=page.document,
         page=page.number,

@@ -20,6 +20,9 @@ const ROLE_COLOURS = {
   COUPLING: 0xb08a4f,
 };
 const ROLE_NAMES = { SHELL: "shell", HEAD: "heads", SUPPORT: "support", NOZZLE: "nozzles", MACHINE: "machine", DRIVER: "driver", GEARBOX: "gearbox", COUPLING: "coupling" };
+// A pump or compressor package: base frame, driver, coupling, gearbox and casing are all drawn from
+// its `package` values, so they are one object for the lists, like the shell or the support.
+const PACKAGE_ROLES = new Set(["MACHINE", "DRIVER", "GEARBOX", "COUPLING"]);
 // Faces meeting at more than this keep a sharp edge (a box, the end cap of a cylinder); below it
 // they are shaded as one curved surface (the facets of a shell or a head).
 const CREASE_ANGLE = Math.PI / 6;
@@ -32,8 +35,12 @@ const FADED_OPACITY = 0.22;
 const GHOST_OPACITY = 0.3;
 const MOVE_TOL_MM = 1;
 const LOOSE_SHOWN = 5; // changes with no 3D part named in the legend; the rest are counted
-// Main dimensions without which no 3D model is built (see REQUIRED in ga2model/review.py).
+// Main dimensions without which no 3D model is built (see REQUIRED in ga2model/review.py): a
+// pump or compressor package is built from its base and shaft line instead of a shell.
 const REQUIRED = ["shell.inner_diameter", "shell.tangent_length"];
+const PACKAGE_REQUIRED = ["length", "width", "height", "base_height", "shaft_height"].map((f) => `package.${f}`);
+const MECHANICAL_TYPES = ["pump", "compressor"];
+const requiredPaths = () => (MECHANICAL_TYPES.includes(state.eq?.equipment_type?.value) ? PACKAGE_REQUIRED : REQUIRED);
 
 // `other`: meshes of the revision the active delta compares against, drawn as ghosts.
 // `openGroups`: objects unfolded on the Review tab, kept open across the redraw after a decision.
@@ -93,10 +100,38 @@ function valuesOf(eq) {
 }
 const valueAt = (path) => valuesOf(state.eq).find((x) => x.path === path)?.v;
 
-function confColour(c) {
-  if (c >= REVIEW_THRESHOLD) return getComputedStyle(document.body).getPropertyValue("--ok");
-  if (c >= 0.5) return getComputedStyle(document.body).getPropertyValue("--warn");
-  return getComputedStyle(document.body).getPropertyValue("--bad");
+// Confidence colours: red when nobody read the value (the model assumed it), orange when the reading
+// is very weak, and from orange to green as the confidence rises from VERY_LOW_CONFIDENCE to 100%.
+// The blend goes round the hue, so the middle passes through yellow tones instead of brown.
+const VERY_LOW_CONFIDENCE = 0.5;
+// Yellow is bright: the middle of the scale moves this much lightness away from the chip's text so
+// it stays readable (WCAG AA, like the other status colours).
+const MID_SCALE_SHIFT = 0.04;
+// Below 1 the scale turns green sooner: a fair reading already looks mostly green, only the weak end
+// stays orange.
+const GREEN_BIAS = 0.5;
+function confColour(c, assumed = false) {
+  if (assumed) return css("--bad");
+  const t = Math.min(1, Math.max(0, (c - VERY_LOW_CONFIDENCE) / (1 - VERY_LOW_CONFIDENCE))) ** GREEN_BIAS;
+  const colour = new THREE.Color(css("--warn")).lerpHSL(new THREE.Color(css("--ok")), t);
+  const away = new THREE.Color(css("--on-status")).getHSL({}).l > 0.5 ? -1 : 1;
+  colour.offsetHSL(0, 0, away * MID_SCALE_SHIFT * Math.sin(Math.PI * t));
+  return `#${colour.getHexString()}`;
+}
+const isAssumed = (v) => origin(v).key === "assumed";
+const valueColour = (v) => confColour(v.confidence, isAssumed(v));
+// The orange-to-green scale as a CSS gradient, in steps so it shows the same tones as the parts.
+const confScale = () =>
+  `linear-gradient(90deg, ${[0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1].map((t) => confColour(VERY_LOW_CONFIDENCE + t * (1 - VERY_LOW_CONFIDENCE))).join(", ")})`;
+// The colour key, shown over the Data table (`span` items) and over the 3D view (`div` items).
+function confKey(wrap) {
+  const item = (bg, text, cls = "swatch") => `<${wrap}><span class="${cls}" style="background:${bg}"></span>${text}</${wrap}>`;
+  const pct = (c) => `${Math.round(c * 100)}%`;
+  return (
+    item(confScale(), `${pct(VERY_LOW_CONFIDENCE)} → 100%, under ${pct(REVIEW_THRESHOLD)} goes to Review`, "swatch scale") +
+    item(confColour(0), `very low: under ${pct(VERY_LOW_CONFIDENCE)}`) +
+    item(confColour(0, true), "assumed, not read")
+  );
 }
 const fmt = (v) => (v.value === null || v.value === undefined ? "–" : `${v.value}${v.unit ? " " + v.unit : ""}`);
 // Where a value comes from, in plain words: the document kind, the page and how it was read.
@@ -129,7 +164,7 @@ function sourceShort(s) {
   return [doc, where, METHOD_GLYPH[s.method]].filter(Boolean).join(" ");
 }
 const confChip = (v) =>
-  `<span class="conf" style="background:${confColour(v.confidence)}" title="How sure the reading is: ${v.confidence.toFixed(2)} out of 1. Below ${REVIEW_THRESHOLD} it goes to Review.">${Math.round(v.confidence * 100)} %</span>`;
+  `<span class="conf" style="background:${valueColour(v)}" title="How sure the reading is: ${v.confidence.toFixed(2)} out of 1. Below ${REVIEW_THRESHOLD} it goes to Review.">${Math.round(v.confidence * 100)} %</span>`;
 // Read on a document, calculated from other values, assumed by the model, or typed by the engineer.
 function origin(v) {
   const s = v?.sources?.[0];
@@ -658,7 +693,7 @@ const isGuess = (v) => !v || v.value === null || v.value === undefined || v.sour
 // Fields that only take a number: decided by the field, not by what it holds now (an empty
 // elevation is still a number). Mirrors NUMBER_FIELDS in viewer/app.py, which checks again.
 const NUMBER_FIELDS = new Set(
-  "size_dn elevation orientation projection offset wall_thickness inner_diameter thickness tangent_length depth height spacing length width base_height pressure temperature corrosion_allowance empty operating test full".split(" "),
+  "size_dn elevation orientation projection offset wall_thickness inner_diameter thickness tangent_length depth height spacing length width base_height pressure temperature corrosion_allowance empty operating test full machine_axis machine_length dbse driver_length".split(" "),
 );
 const SIGNED_FIELDS = new Set(["elevation", "temperature", "pressure"]); // may be below zero
 const ANGLE_FIELDS = new Set(["orientation"]);
@@ -697,7 +732,7 @@ function typedNote(card, problem) {
 function whyQueued(path, v) {
   if (isFlagged(path)) return "it was marked as wrong";
   if ((v?.checks ?? []).some((c) => c.startsWith("changed since reviewed"))) return "it changed since it was reviewed in an earlier revision";
-  if (!v || v.value === null || v.value === undefined) return REQUIRED.includes(path) ? "nobody read it, and the 3D cannot be built without it" : "nobody read it";
+  if (!v || v.value === null || v.value === undefined) return requiredPaths().includes(path) ? "nobody read it, and the 3D cannot be built without it" : "nobody read it";
   if (v.sources[0]?.method === "default") return "nobody read it: the 3D uses an assumed value";
   if (otherReading(path)) return "two readings disagree";
   if (state.eq.findings.some((f) => f.path === path && f.message.startsWith("geometry: "))) return "the 3D had to adapt it";
@@ -708,7 +743,7 @@ const queuedLine = (path, v) => `<div class="queue-why">In the queue because ${e
 function guessCard(path, v, off) {
   const assumed = v?.value !== null && v?.value !== undefined;
   const why = v?.sources[0]?.raw_text;
-  const required = REQUIRED.includes(path) ? `<span class="chip needed">needed for the 3D model</span>` : "";
+  const required = requiredPaths().includes(path) ? `<span class="chip needed">needed for the 3D model</span>` : "";
   const text = assumed
     ? `Not read from the drawing: the model assumes <b>${escapeHtml(fmt(v))}</b>${why ? ` (${escapeHtml(why)})` : ""}.`
     : "Not read from the drawing.";
@@ -1565,16 +1600,21 @@ renderer.setAnimationLoop(() => {
   placeScale();
 });
 
-function partConfidence(paths) {
-  const confs = paths.map((p) => valueAt(p)).filter((v) => v && v.value !== null).map((v) => v.confidence);
-  return confs.length ? Math.min(...confs) : 0;
+// A part is as weak as its weakest value, and red when a value behind it was assumed or none was read.
+function partColour(paths) {
+  const values = paths.map((p) => valueAt(p)).filter((v) => v && v.value !== null);
+  if (!values.length || values.some(isAssumed)) return confColour(0, true);
+  return confColour(Math.min(...values.map((v) => v.confidence)));
 }
 // The value group a part stands for: a change there highlights the part on the Delta tab.
 function partKey(m) {
   if (m.object_type === "NOZZLE") return `nozzles.${m.name}`;
   if (m.object_type === "HEAD") return `heads.${m.name.split(" ")[1]}`;
+  if (PACKAGE_ROLES.has(m.object_type) || m.paths?.[0]?.startsWith("package.")) return "package";
   return m.object_type.toLowerCase();
 }
+// What the selection panel calls a part: its object, and which piece of a package it is.
+const partTitle = (m) => (partKey(m) === "package" ? `Package · ${m.name}` : objectLabel(partKey(m)));
 const covers = (key, path) => path === key || path.startsWith(`${key}.`);
 
 // The delta shown in 3D: the one that ends at this revision, else the one that starts from it.
@@ -1687,7 +1727,7 @@ function recolour() {
     const part = mesh.userData;
     let colour = new THREE.Color(ROLE_COLOURS[part.object_type] ?? 0x999999);
     let opacity = 1;
-    if (byConf) colour = new THREE.Color(confColour(partConfidence(part.paths || [])).trim());
+    if (byConf) colour = new THREE.Color(partColour(part.paths || []));
     else if (review) {
       if (partFlagged(part)) colour = new THREE.Color(css("--bad"));
       else if (hasPending(part)) {
@@ -1728,6 +1768,7 @@ function recolour() {
 // the text stays sharp and the same size at any zoom.
 const LABEL_GAP = 1.15; // label this far past the nozzle's outer end, in half nozzle lengths
 const GUIDE_REACH = 1.5; // length of the 0° arrow, in vessel radii
+const PACKAGE_LABEL_MM = 60; // a package nozzle's label this much past its flange
 const labelLayer = $("labels");
 const guides = new THREE.Group();
 scene.add(guides);
@@ -1744,7 +1785,7 @@ function buildLabels() {
   labels = [];
   guides.clear();
   const shell = model.children.find((m) => m.userData.object_type === "SHELL");
-  if (!shell) return; // a package box has no nozzle angles to show
+  if (!shell) return labelPackageNozzles();
   const body = new THREE.Box3().setFromObject(shell);
   const size = body.getSize(new THREE.Vector3());
   const centre = body.getCenter(new THREE.Vector3());
@@ -1776,6 +1817,27 @@ function buildLabels() {
   guides.add(new THREE.ArrowHelper(ninety, origin, reach * 0.6, colour, reach * 0.12, reach * 0.06));
   addLabel("0°", origin.clone().addScaledVector(zero, reach * 1.12), "guide");
   addLabel("90°", origin.clone().addScaledVector(ninety, reach * 0.72), "guide");
+}
+// A pump or compressor package's nozzles carry their marks too, set off the machines they stand
+// on: away from the middle of the driver, coupling and casing, on the side the nozzle points to.
+// There is no vessel axis, so no angle arrows.
+function labelPackageNozzles() {
+  const machinery = model.children.filter((m) => !["NOZZLE", "SUPPORT"].includes(m.userData.object_type));
+  if (!machinery.length) return;
+  const centre = new THREE.Box3();
+  for (const m of machinery) centre.expandByObject(m);
+  const middle = centre.getCenter(new THREE.Vector3());
+  for (const mesh of model.children) {
+    if (mesh.userData.object_type !== "NOZZLE") continue;
+    const box = new THREE.Box3().setFromObject(mesh);
+    const mid = box.getCenter(new THREE.Vector3());
+    const out = mid.clone().sub(middle);
+    if (out.length() < 1) out.set(0, 0, 1);
+    out.normalize();
+    const half = box.getSize(new THREE.Vector3()).multiplyScalar(0.5);
+    const reach = Math.abs(out.x) * half.x + Math.abs(out.y) * half.y + Math.abs(out.z) * half.z;
+    addLabel(mesh.userData.name, mid.addScaledVector(out, reach * LABEL_GAP + PACKAGE_LABEL_MM), "nozzle", mesh.userData);
+  }
 }
 // The selected nozzle's label also says where it is: "A1 · EL 23090 mm · 90°".
 function refreshLabels() {
@@ -1846,10 +1908,7 @@ function renderLegend() {
         <div class="muted">Click a part to see its values</div>`;
       return box.classList.remove("hidden");
     }
-    box.innerHTML = `<b>Confidence of the values behind each part</b>
-      ${swatch(confColour(1), `≥ ${REVIEW_THRESHOLD * 100}%: reliable`)}
-      ${swatch(confColour(0.6), `50 – ${REVIEW_THRESHOLD * 100}%: to review`)}
-      ${swatch(confColour(0), "< 50%: weak, or assumed by the model")}`;
+    box.innerHTML = `<b>Confidence of the values behind each part</b>${confKey("div")}`;
     return box.classList.remove("hidden");
   }
   const counts = { added: new Set(), modified: new Set(), removed: new Set() };
@@ -1883,7 +1942,7 @@ function renderEmpty(hasModel) {
     $("view").appendChild(box);
   }
   if (hasModel) return box.classList.add("hidden");
-  const missing = REQUIRED.filter((p) => !valueAt(p) || valueAt(p).value === null);
+  const missing = requiredPaths().filter((p) => !valueAt(p) || valueAt(p).value === null);
   const why = missing.length ? `${missing.join(" and ")} could not be read from the drawing.` : "the geometry could not be built.";
   box.innerHTML = `<b>No 3D model for ${escapeHtml(state.tag)} ${escapeHtml(state.rev)} yet</b>
     <div class="muted">${escapeHtml(why)} Fill ${missing.length ? "it" : "the missing values"} in the Review tab to build the model.</div>`;
@@ -2002,6 +2061,7 @@ function focusPart(mesh) {
   state.selected = mesh.userData;
   recolour();
   const part = new THREE.Box3().setFromObject(mesh);
+  if (!model.children.some((m) => m.userData.object_type === "SHELL")) return focusPackagePart(part);
   const vessel = new THREE.Box3().setFromObject(model);
   const size = vessel.getSize(new THREE.Vector3());
   const horizontal = size.x > size.z; // the vessel axis is its longest side: X lying, Z standing
@@ -2035,13 +2095,55 @@ function focusPart(mesh) {
   rememberView();
   flyTo(aim.clone().add(direction.multiplyScalar(distance)), aim);
 }
+// A pump or compressor package has no vessel axis to look along: its parts are seen from the
+// usual corner, near enough to pick out the part, never closer than a share of the whole view.
+const PACKAGE_FOCUS_ROOM = 2.5; // the part and some of the machines around it
+const PACKAGE_FOCUS_MIN = 0.35; // of the distance that shows the whole package
+function focusPackagePart(part) {
+  const home = homeView();
+  const direction = home.position.clone().sub(home.target).normalize();
+  const whole = home.position.distanceTo(home.target);
+  const distance = THREE.MathUtils.clamp(fitDistance(part, direction) * PACKAGE_FOCUS_ROOM, whole * PACKAGE_FOCUS_MIN, whole);
+  const aim = part.getCenter(new THREE.Vector3());
+  flight = {
+    from: camera.position.clone(),
+    to: aim.clone().addScaledVector(direction, distance),
+    fromTarget: controls.target.clone(),
+    toTarget: aim,
+    start: performance.now(),
+  };
+}
 // The whole equipment in view, from the usual corner.
-function homeView() {
+const HOME_FROM = [0.9, -1.3, 0.5];
+const FIT_MARGIN = 1.08; // a little room around the equipment
+function homeView(from = HOME_FROM) {
   const box = new THREE.Box3().setFromObject(model);
   const size = box.getSize(new THREE.Vector3());
   const centre = box.getCenter(new THREE.Vector3());
   const radius = Math.max(size.x, size.y, size.z);
-  return { radius, target: centre, position: new THREE.Vector3(centre.x + radius * 0.9, centre.y - radius * 1.3, centre.z + radius * 0.5) };
+  const direction = new THREE.Vector3(...from).normalize();
+  return { radius, target: centre, position: centre.clone().addScaledVector(direction, fitDistance(box, direction)) };
+}
+// How far back along `direction` the camera stands to see the whole box, in both directions of the
+// view: a long pump skid in a narrow 3D panel is held by its width, a column by its height.
+function fitDistance(box, direction) {
+  const centre = box.getCenter(new THREE.Vector3());
+  const forward = direction.clone().negate();
+  const right = forward.clone().cross(camera.up);
+  if (right.lengthSq() < 1e-9) right.set(1, 0, 0); // looking straight down
+  right.normalize();
+  const up = right.clone().cross(forward).normalize();
+  const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  const tanH = tanV * camera.aspect;
+  let distance = 0;
+  for (const x of [box.min.x, box.max.x])
+    for (const y of [box.min.y, box.max.y])
+      for (const z of [box.min.z, box.max.z]) {
+        const corner = new THREE.Vector3(x, y, z).sub(centre);
+        const toward = corner.dot(direction); // corners nearer the camera need more room
+        distance = Math.max(distance, toward + Math.abs(corner.dot(right)) / tanH, toward + Math.abs(corner.dot(up)) / tanV);
+      }
+  return distance * FIT_MARGIN;
 }
 function frame() {
   const { radius, target, position } = homeView();
@@ -2052,13 +2154,11 @@ function frame() {
   camera.updateProjectionMatrix();
 }
 // The views of a drawing: front (elevation), plan (from above) and side. `fit` is the usual corner.
-const VIEW_DISTANCE = 1.7; // camera distance, in equipment sizes
 const VIEW_FROM = { front: [0, -1, 0], side: [1, 0, 0], plan: [0, -0.001, 1] }; // plan: a hair off straight down, which the orbit cannot hold
 function viewFrom(name) {
   if (!model.children.length) return;
   if (name === "fit") return flyHome();
-  const { radius, target } = homeView();
-  const position = target.clone().add(new THREE.Vector3(...VIEW_FROM[name]).normalize().multiplyScalar(radius * VIEW_DISTANCE));
+  const { target, position } = homeView(VIEW_FROM[name]);
   flight = { from: camera.position.clone(), to: position, fromTarget: controls.target.clone(), toTarget: target, start: performance.now() };
 }
 document.querySelectorAll("#viewTools button").forEach((btn) => btn.addEventListener("click", () => viewFrom(btn.dataset.view)));
@@ -2135,7 +2235,7 @@ function renderSelection() {
     .join("");
   const header = status ? `<div><b>${STATUS_LABEL[status]}</b>${ghostNote}</div>${changeRows}` : "";
   panel.innerHTML = `<button class="close" onclick="this.parentElement.classList.add('hidden')">✕</button>
-    <b title="${escapeHtml(`${state.selected.ifc_class} · ${state.selected.guid}`)}">${escapeHtml(objectLabel(partKey(state.selected)))}</b>${header}<table>${rows}</table>
+    <b title="${escapeHtml(`${state.selected.ifc_class} · ${state.selected.guid}`)}">${escapeHtml(partTitle(state.selected))}</b>${header}<table>${rows}</table>
     <div class="selection-actions">
       <button class="show-drawing">Show on drawing</button>
       <button class="show-review secondary">Review</button>
@@ -2240,7 +2340,6 @@ async function applyEquipment(res) {
   $("status").className = `badge ${state.eq.status}`;
   $("status").title = state.eq.status === "APPROVED" ? "Every value was approved or corrected by the engineer" : "Draft made by the program: an engineer still has to check it in Review";
   renderProgress();
-  renderKindNote();
   $("queueCount").textContent = state.queue.length;
   $("counts").textContent = `${state.eq.nozzles.length} nozzles`; // the kind of equipment is in the picker
   $("download").href = `/api/${state.tag}/${state.rev}/model.ifc`;
@@ -2320,15 +2419,6 @@ function renderProgress() {
       ? `${checked} of ${checked + left} checked (${Math.round((checked / Math.max(checked + left, 1)) * 100)}%) · ${left} left`
       : "Nothing left to check: ready to sign in Review";
 }
-// Pumps and compressors only get a box of their overall size: say so, or it reads as a real model.
-function renderKindNote() {
-  const boxed = Object.values(state.eq.package ?? {}).some((v) => v && v.value !== null && v.value !== undefined);
-  $("kindNote").classList.toggle("hidden", !boxed);
-  $("kindNote").textContent = boxed
-    ? "Pump / compressor package: base, driver and casing sizes are typical proportions on the shaft line read from the drawing; connections stand at their drawing positions where the drawing gives them. Check the amber parts in Review."
-    : "";
-}
-
 async function loadRevision() {
   $("loading").textContent = `Loading ${state.tag} ${state.rev}…`;
   $("loading").classList.remove("hidden");
