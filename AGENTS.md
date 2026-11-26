@@ -66,6 +66,13 @@ databricks workspace export-dir /Workspace/Shared/Dataset-tecnicasreunidas ./dat
 uv run python -m ga2model.pipeline --all --data data/tr --out outputs/tr
 ```
 
+**Public validation set** (not TR data: 6 vessels from public tenders and samples, other EPCs'
+drawing styles, one in inches, one needing OCR; no answer keys yet). Same naming as TR:
+```bash
+uv run python scripts/get_public_data.py      # -> data/public/vessels/<TAG>/, ~19 MB
+uv run python -m ga2model.pipeline --all --data data/public/vessels --out outputs/public
+```
+
 **Layout** (`data/tr/LEEME.txt` has TR's own description):
 ```
 mechanical/                 6 GA PDFs of pumps and compressors: BOMBA-GA1-Rev0.pdf, COMPRESOR-GA2-Rev0.pdf...
