@@ -409,6 +409,18 @@ def _plan_offsets_to_mm(eq: Equipment) -> None:
         value.checks.append(f"plan share x shell outer radius {outer:g} mm")
 
 
+def _keep_cover_flange(eq: Equipment) -> None:
+    """A body flange diameter belongs to a flat cover and stands out of the shell; a reading
+    on any other top head is the flange of something else."""
+    head = find_head(eq, "top")
+    if head is None or head.flange_diameter.number is None:
+        return
+    diameter, thickness = eq.shell.inner_diameter.number, eq.shell.thickness.number
+    outside = (diameter or 0.0) + 2 * (thickness or 0.0)
+    if head.kind.value != "flat" or head.flange_diameter.number <= outside:
+        head.flange_diameter = Value()
+
+
 def _derive(eq: Equipment) -> None:
     _derive_type(eq)
     _fill(eq, "shell.thickness", _default(DEFAULT_SHELL_THICKNESS_MM, "mm", "not found"))
@@ -431,6 +443,7 @@ def _derive(eq: Equipment) -> None:
             depth = round(diameter.number * ratio, 1)
             _fill(eq, f"heads.{position}.depth", _derived(depth, "mm", [head.kind, diameter], note))
     eq.heads.sort(key=lambda h: h.position != "top")
+    _keep_cover_flange(eq)
     _nozzles_to_base(eq)
     _projections_to_axis(eq)
     _plan_offsets_to_mm(eq)

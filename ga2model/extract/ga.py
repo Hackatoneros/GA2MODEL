@@ -10,6 +10,7 @@ from ga2model.extract.bubbles import nozzle_bubbles
 from ga2model.extract.candidates import Candidate
 from ga2model.extract.context import DrawingContext
 from ga2model.extract.courses import course_candidates
+from ga2model.extract.covers import cover_candidates
 from ga2model.extract.dims import dimension_candidates, leg_layout_candidates
 from ga2model.extract.frames import frame_candidates
 from ga2model.extract.layout import labelled_values, text_of
@@ -175,6 +176,7 @@ def read_page(page: Page) -> list[Candidate]:
         + read_plan_views(page, marks or None, sizes)
         + dimension_candidates(page)
         + leg_layout_candidates(page)
+        + cover_candidates(page)
         + frame_candidates(page)
         + _keyword_candidates(page)
     )
