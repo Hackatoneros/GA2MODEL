@@ -282,7 +282,7 @@ const cap = (t) => (t ? t[0].toUpperCase() + t.slice(1) : t);
 // -> "Course 2 · wall thickness". The JSON path stays in the tooltip.
 function fieldLabel(path) {
   const parts = path.split(".");
-  const name = parts.at(-1) === "location" ? "position" : fieldName(path);
+  const name = parts.at(-1) === "location" ? "located on" : fieldName(path);
   return cap(parts[1] === "courses" ? `course ${parts[2]} · ${name}` : name);
 }
 // With its object in front, for places that show one value alone: "Nozzle B1 · Size".

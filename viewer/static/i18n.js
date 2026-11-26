@@ -60,6 +60,7 @@ const EXACT = {
   Rating: "Clase",
   Facing: "Cara",
   Position: "Posición",
+  "Located on": "Situada en",
   Elevation: "Elevación",
   Angle: "Ángulo",
   Standout: "Proyección",
