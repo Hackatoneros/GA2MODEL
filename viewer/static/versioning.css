@@ -32,7 +32,7 @@ table.record td.num { white-space: nowrap; font-variant-numeric: tabular-nums; c
   transition: border-color var(--ease), background-color var(--ease);
 }
 #tab-history .commit:hover { border-color: var(--accent); background: var(--surface-2); }
-#tab-history .commit.active { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--band), 0 0 0 1px var(--accent) inset; background: var(--accent-tint); }
+#tab-history .commit.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; background: var(--accent-tint); }
 #tab-history .commit code { color: var(--accent); font-size: var(--fs-sm); font-family: var(--font-mono); }
 #tab-history .commit .muted { grid-column: 1 / -1; font-size: 11px; }
 #tab-history .diffpanel { display: flex; flex-direction: column; gap: 6px; min-width: 0; }

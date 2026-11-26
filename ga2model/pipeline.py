@@ -1,11 +1,17 @@
 """Single entry point: documents -> JSON -> IFC -> delta.
 
-    uv run python -m ga2model.pipeline --tag <TAG> [--rev rev1|rev2|all] [--reader auto]
+    uv run python -m ga2model.pipeline --tag <TAG> [--rev rev1|rev2|all] [--critic auto|on|off]
     uv run python -m ga2model.pipeline --all
 
-Reader `auto` (default): rules + the vision model when it is reachable (Databricks Opus 5.5 by
-default, token from the `databricks` CLI), else rules only, saying so. `rules` forces rules only
-(fast, free, deterministic: what eval.check compares); `rules+local` requires the model.
+Architecture: the rules read the documents (deterministic), then the critic + reviewer agents
+(ga2model/critic) check that model against the documents and correct it, then publish writes the
+JSON and the final IFC. `--critic auto` (default) runs the agents when the Databricks token is
+there (`databricks auth login -p hack`), else publishes the rules' model, saying so; `on` requires
+them, `off` skips them. Their proposals and verdicts go to `<rev>/critic.json` and into the trace.
+
+Reader `rules` (default): rules only (fast, free, deterministic: what eval.check compares).
+`auto`: rules + the vision model filling gaps when it is reachable (Databricks Opus 5.5 by
+default, token from the `databricks` CLI), else rules only, saying so; `rules+local` requires it.
 `rules+words` (opt-in, docs/HYBRID_READER.md): the model reads every text page as located
 words and answers with word ids, a second reading of every field next to the rules.
 
@@ -20,11 +26,12 @@ import argparse
 import json
 import sys
 import time
-from dataclasses import replace
+from dataclasses import asdict, replace
 from functools import lru_cache
 from pathlib import Path
 
 from ga2model.config import DATA_DIR, OUTPUTS_DIR, VLM_URL
+from ga2model.critic import Proposal, critique, sheets_for, token, trace_with_decisions
 from ga2model.delta import compare, page_text_diff, to_markdown, write_report
 from ga2model.extract.candidates import Candidate
 from ga2model.extract.classify import classification_candidates, classify
@@ -55,6 +62,8 @@ PDF_SUFFIX = ".pdf"
 EQUIPMENT_FILE = "equipment.json"
 IFC_FILE = "model.ifc"
 TRACE_FILE = "trace.jsonl"
+CRITIC_FILE = "critic.json"  # the agents' proposals, verdicts and token usage
+CRITIC_MODES = ("auto", "on", "off")
 
 
 def extract_revision(
@@ -230,16 +239,44 @@ def write_delta(
     return stem.with_suffix(".md"), report, count
 
 
-def run_tag(docs: TagDocuments, revisions: list[str], reader: str, out_root: Path) -> None:
+def check_with_agents(
+    eq: Equipment, docs: TagDocuments, rev: str
+) -> tuple[Equipment, list[Proposal], dict[str, int]]:
+    """The critic + reviewer agents on the rules' model; the rules' model as it is if they fail
+    (no network, no token): the run goes on and says so."""
+    start = time.perf_counter()
+    try:
+        corrected, proposals, usage = critique(eq, sheets_for(docs, rev))
+    except (RuntimeError, OSError) as err:  # HTTP errors; URLError and timeouts are OSErrors
+        print(f"  critic: skipped ({err}); the rules' model is published as is")
+        return eq, [], {}
+    accepted = sum(p.verdict == "accept" for p in proposals)
+    print(f"  critic: {len(proposals)} proposals, {accepted} accepted by the reviewer, "
+          f"{time.perf_counter() - start:.0f}s")  # fmt: skip
+    return corrected, proposals, usage
+
+
+def run_tag(
+    docs: TagDocuments, revisions: list[str], reader: str, out_root: Path, critic: bool = False
+) -> None:
+    """Rules, then (with `critic`) the critic + reviewer agents, then publish: JSON + IFC."""
     tag_dir = out_root / docs.tag
     previous: Equipment | None = None
     for rev in revisions:
         start = time.perf_counter()
         readings: list[Candidate] = []
         eq = extract_revision(docs, rev, reader, readings)
+        proposals: list[Proposal] = []
+        if critic:
+            eq, proposals, usage = check_with_agents(eq, docs, rev)
         issues = publish(eq, tag_dir / rev, previous)
         eq = load_equipment(tag_dir / rev)
-        write_trace(trace(eq, readings), tag_dir / rev / TRACE_FILE)
+        records = trace(eq, readings)
+        if proposals:
+            records = trace_with_decisions(records, eq, proposals)
+            log = {"proposals": [asdict(p) for p in proposals], "usage": usage}
+            (tag_dir / rev / CRITIC_FILE).write_text(json.dumps(log, indent=1, ensure_ascii=False))
+        write_trace(records, tag_dir / rev / TRACE_FILE)
         elapsed = time.perf_counter() - start
         print(
             f"{docs.tag} {rev}: {len(eq.nozzles)} nozzles, {len(eq.findings)} findings, "
@@ -272,13 +309,25 @@ def resolve_reader(reader: str) -> str:
     return "rules"
 
 
+def resolve_critic(mode: str) -> bool:
+    """`auto` -> the agents when a Databricks token is there, else none, printed either way."""
+    if mode != "auto":
+        return mode == "on"
+    if token():
+        print("critic: rules, then the critic + reviewer agents")
+        return True
+    print("critic: off (no Databricks token: `databricks auth login -p hack`)")
+    return False
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="GA2MODEL pipeline")
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--tag", help="equipment TAG as in the file names")
     target.add_argument("--all", action="store_true", help="every TAG found in the data folder")
     parser.add_argument("--rev", default="all", help="rev1, rev2, ... or all (default)")
-    parser.add_argument("--reader", choices=READERS, default="auto")
+    parser.add_argument("--reader", choices=READERS, default="rules")
+    parser.add_argument("--critic", choices=CRITIC_MODES, default="auto")
     parser.add_argument("--data", type=Path, default=DATA_DIR)
     parser.add_argument("--out", type=Path, default=OUTPUTS_DIR)
     args = parser.parse_args(argv)
@@ -289,9 +338,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"TAG {args.tag!r} not found in {args.data} (found: {sorted(tags)})")
         return 1
     reader = resolve_reader(args.reader)
+    critic = resolve_critic(args.critic)
     for docs in selected:
         revisions = docs.revisions if args.rev == "all" else [args.rev]
-        run_tag(docs, revisions, reader, args.out)
+        run_tag(docs, revisions, reader, args.out, critic)
     return 0
 
 

@@ -62,12 +62,35 @@ commit message to **"Pull request title"**, and leave "Automatically delete head
 (personal branches are reused).
 
 ## Run it
-By default (`--reader auto`) the pipeline reads with rules on the PDF text layer and vector lines
-**plus** the vision model `databricks-claude-opus-5-5` on the team's Databricks workspace, for the
-key fields and what the rules miss. The token comes from the Databricks CLI (`databricks auth login
--p hack`, it lasts ~1 h); with no token or no network it says so and runs rules only. Force one with
-`--reader rules` (offline, free, deterministic) or `--reader rules+local`.
+The pipeline is **rules first, then agents**:
 
+1. **Rules** read the PDF text layer and vector lines: deterministic, offline, free. This model is the
+   baseline and stays one.
+2. **Critic + reviewer agents** (`ga2model/critic/`, Claude Opus 5.5 on the team's Databricks): two
+   critics in parallel (vessel data / nozzles) check that model against the documents and propose
+   fixes (set, clear, confirm) citing the text they read; a reviewer per critic accepts or rejects
+   each one, rejected fixes go back to the critic (at most 3 rounds).
+3. **Publish** writes the JSON and the final IFC; engineers' review decisions still apply on top.
+
+Every proposal and verdict is in `outputs/<TAG>/<rev>/critic.json` and in the viewer's *Why this
+value?*. The token comes from the Databricks CLI (`databricks auth login -p hack`, ~1 h, refreshed
+on the fly). `--critic auto` (default) runs the agents when there is a token and otherwise
+publishes the rules' model, saying so; `--critic off` forces rules only (what `eval.check`
+compares); `--critic on` requires the agents. Answers are cached in `outputs/cache/critic/`, so
+re-runs (and the demo) are instant; a fresh run takes ~2-4 min per revision. Other models:
+`GA2MODEL_CRITIC_MODEL`, `GA2MODEL_REVIEWER_MODEL`.
+
+**Deploy** (any machine with the repo and `data/`):
+
+```bash
+uv sync
+databricks auth login -p hack                                 # token for the agents
+uv run python -m ga2model.pipeline --all                      # rules -> agents -> JSON + IFC for every TAG
+uv run uvicorn viewer.app:app --host 0.0.0.0 --port 8000      # viewer + review queue
+```
+
+The vision reader that fills the rules' gaps before the agents stays available: `--reader auto`
+(rules + `databricks-claude-opus-5-5` when reachable) or `--reader rules+local` (requires it).
 Another model on the same workspace is one variable away:
 
 ```bash

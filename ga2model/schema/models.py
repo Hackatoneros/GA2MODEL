@@ -176,6 +176,13 @@ class Package(BaseModel):
     process_outlet: Value = Field(default_factory=Value)  # up | down: process flanges' side
     # Foundation block longer than the base: the driver stands off the base frame, on it.
     foundation_length: Value = Field(default_factory=Value)
+    # The train along the shaft, as pump GAs dimension it: the driven machine's centreline (the
+    # axis its suction and discharge stand on) from the free end of the base, from there to its
+    # shaft end, the distance between shaft ends (the coupling) and the driver's length.
+    machine_axis: Value = Field(default_factory=Value)
+    machine_length: Value = Field(default_factory=Value)
+    dbse: Value = Field(default_factory=Value)
+    driver_length: Value = Field(default_factory=Value)
 
 
 class DesignData(BaseModel):

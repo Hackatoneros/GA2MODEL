@@ -17,9 +17,14 @@
 
 from __future__ import annotations
 
+import math
 import re
+from collections import defaultdict
+from dataclasses import dataclass, replace
 from statistics import median
+from typing import NamedTuple
 
+from ga2model.extract.callouts import Callout, Lines, find_callouts
 from ga2model.extract.candidates import Candidate
 from ga2model.extract.dims import Dimension, find_dimensions
 from ga2model.extract.layout import oriented_rows, phrases, rows, text_of
@@ -52,6 +57,19 @@ PRELIMINARY_BONUS = -0.1  # `2280*`: a position the drawing says it will confirm
 ENVELOPE = ("package.length", "package.width")
 FOUNDATION_LABEL = re.compile(r"\((?:FOUNDATION|CIMENTACION)\)")  # `18000* (FOUNDATION)`
 OUTLET_DOWN = re.compile(r"FOUNDATION PENETRATION|NOZZLES? (?:POINTING )?DOWN(?:WARDS?)?\b")
+EXTENSION_REACH = 3.0  # text heights: an extension line this far past a dimension line's end
+EXTENSION_MIN = 2.5  # text heights: shorter lines there are the arrowhead's back
+EXTENSION_SLACK_PT = 0.5
+FRAME_TOL = 0.01  # a dimension of the base's length or width, to this share
+VIEW_MARGIN = 0.15  # of the base drawn: connections stand this far out of it
+SHAFT_LINE_MIN = 2  # dimensions ending on one level before it is taken for the shaft line
+LEVEL_PT = 0.5
+SIDE_MIN_MM = 150.0  # off the shaft line by more than a flange's radius: a side to vote on
+FLANGE_MAX_MM = 750.0  # radius: larger circles are casings and drums, not a flange
+ON_CIRCLE_PT = 1.5
+CALLOUT_BONUS = -0.15  # where a callout's arrow touches the part: within a flange's radius
+ONE_VIEW_NOTE = "drawn in one view only: taken on the shaft line across it"
+DATUM_NOTE = "connections placed from their callouts: X from the left end of the base"
 
 
 def _source(page: Page, tokens: list[Token], method: str = "pdf_text") -> Source:
@@ -284,6 +302,221 @@ def terminal_points(page: Page) -> list[Candidate]:
     return found
 
 
+@dataclass(frozen=True)
+class _Views:
+    """Where the base stands in the views of one sheet, in page points. The front and plan views
+    share the base's left and right ends (views project square to each other); the front and
+    end views share the shaft line."""
+
+    scale: float  # mm per point
+    left: float
+    right: float
+    length: Token  # the base's length dimension: its left end is the callouts' datum
+    plan: tuple[float, float, float] | None  # top, bottom and shaft line (y) of the plan view
+    shaft: float | None  # y of the shaft line in the front and end views
+    end: tuple[float, float, float] | None  # left, right and shaft line (x) of the end view
+
+    @property
+    def span(self) -> float:
+        return self.right - self.left
+
+
+class _Trued(NamedTuple):
+    dim: Dimension
+    ends: tuple[float, float]
+
+
+def _true_ends(lines: Lines, dim: Dimension) -> tuple[float, float] | None:
+    """The dimension's ends at its extension lines: arrowheads drawn apart from the line stop it
+    short of them."""
+    reach = EXTENSION_REACH * dim.token.text_height
+    longest = EXTENSION_MIN * dim.token.text_height
+    level, (lo, hi) = _offset(dim), dim.ends
+    horizontal = dim.segment.horizontal
+    before = lines.square_across(level, horizontal, (lo - reach, lo + EXTENSION_SLACK_PT), longest)
+    after = lines.square_across(level, horizontal, (hi - EXTENSION_SLACK_PT, hi + reach), longest)
+    if not before or not after:
+        return None
+    return max(before), min(after)
+
+
+def _size_of(value: float, size: float) -> bool:
+    return abs(value - size) <= FRAME_TOL * size
+
+
+def _split_point(trued: dict[int, _Trued], pairs: list[tuple]) -> float | None:
+    """Where a pair of dimensions splitting the base meet: the shaft line."""
+    for first, second in pairs:
+        if id(first) in trued and id(second) in trued:
+            return (trued[id(first)].ends[1] + trued[id(second)].ends[0]) / 2
+    return None
+
+
+def _shaft_line(trued: dict[int, _Trued], views: _Views) -> float | None:
+    """The level where most vertical dimensions of the front and end views end: heights are
+    dimensioned from the shaft line, up and down. Levels with dimensions on both sides win a tie
+    (the ground and the bottom of the base only have dimensions above them)."""
+    levels: list[tuple[float, int]] = []  # level, +1 the dimension goes down from it, -1 up
+    plan, margin = views.plan, VIEW_MARGIN * views.span
+    for dim, (top, bottom) in trued.values():
+        x = dim.segment.x0
+        if not dim.segment.vertical or not views.left - views.span <= x <= views.right + views.span:
+            continue
+        for level, way in ((top, 1), (bottom, -1)):
+            if plan is None or not plan[0] - margin <= level <= plan[1] + margin:
+                levels.append((level, way))
+    best, score = None, (0, 0)
+    for level, _ in levels:
+        ways = [w for at, w in levels if abs(at - level) <= LEVEL_PT]
+        here = (len(ways), len(set(ways)))
+        if here > score:
+            best, score = level, here
+    return best if score[0] >= SHAFT_LINE_MIN else None
+
+
+def _views(page: Page, lines: Lines, dims: list[Dimension], sizes: dict) -> _Views | None:
+    length, width = sizes.get("package.length"), sizes.get("package.width")
+    if length is None or width is None:
+        return None
+    trued = {
+        id(d): _Trued(d, ends) for d in dims if (ends := _true_ends(lines, d)) and ends[1] > ends[0]
+    }
+    if len(trued) < MIN_SCALED:
+        return None
+    scale = median(d.value_mm / (hi - lo) for d, (lo, hi) in trued.values())
+    lengths = [
+        (d, e) for d, e in trued.values() if d.segment.horizontal and _size_of(d.value_mm, length)
+    ]
+    if not lengths:
+        return None
+    length_dim, (left, right) = lengths[0]
+    span = right - left
+    widths = [
+        (d, e)
+        for d, e in trued.values()
+        if d.segment.vertical
+        and _size_of(d.value_mm, width)
+        and left - span <= d.segment.x0 <= right + span
+    ]
+    plan = None
+    if widths:
+        top, bottom = widths[0][1]
+        dims_trued = [t.dim for t in trued.values()]
+        shaft = _split_point(trued, _splits(dims_trued, width, horizontal=False))
+        plan = (top, bottom, shaft if shaft is not None else (top + bottom) / 2)
+    views = _Views(scale, left, right, length_dim.token, plan, None, None)
+    views = replace(views, shaft=_shaft_line(trued, views))
+    margin = VIEW_MARGIN * span
+    end_pairs = [
+        (first, second)
+        for first, second in _splits([t.dim for t in trued.values()], width, horizontal=True)
+        if trued[id(first)].ends[0] >= right + margin or trued[id(second)].ends[1] <= left - margin
+    ]
+    if end_pairs and views.shaft is not None:
+        first, second = end_pairs[0]
+        shaft_x = _split_point(trued, [end_pairs[0]])
+        views = replace(views, end=(trued[id(first)].ends[0], trued[id(second)].ends[1], shaft_x))
+    return views
+
+
+def _readings(views: _Views, tip: tuple[float, float]) -> dict[str, float]:
+    """A callout's tip in the package frame: X from the left end of the base, Y from the shaft
+    line (+Y up the plan view), Z from the shaft line; `y?` is an end view's Y before its side
+    is known (first and third angle projection draw it mirrored)."""
+    x, y = tip
+    margin = VIEW_MARGIN * views.span
+    beside = views.left - margin <= x <= views.right + margin
+    level = views.shaft is not None and abs(y - views.shaft) <= views.span / 2
+    if views.plan and beside and views.plan[0] - margin <= y <= views.plan[1] + margin:
+        return {"x": (x - views.left) * views.scale, "y": (views.plan[2] - y) * views.scale}
+    if level and beside:
+        return {"x": (x - views.left) * views.scale, "z": (views.shaft - y) * views.scale}
+    if level and views.end:
+        left, right, shaft_x = views.end
+        side = VIEW_MARGIN * (right - left)
+        if left - side <= x <= right + side:
+            return {"y?": (x - shaft_x) * views.scale, "z": (views.shaft - y) * views.scale}
+    return {}
+
+
+def _end_view_side(readings: dict[str, list[dict[str, float]]]) -> float | None:
+    """+1 when the end view draws +Y to the right, -1 to the left: told by the connections the
+    plan view also shows well off the shaft line."""
+    votes = []
+    for found in readings.values():
+        plan = [r["y"] for r in found if "y" in r and abs(r["y"]) >= SIDE_MIN_MM]
+        end = [r["y?"] for r in found if "y?" in r and abs(r["y?"]) >= SIDE_MIN_MM]
+        votes += [math.copysign(1, a * b) for a in plan for b in end]
+    if not votes or abs(sum(votes)) < len(votes):
+        return None
+    return votes[0]
+
+
+def _centre(page: Page, views: _Views, callout: Callout) -> tuple[float, float] | None:
+    """The flange a callout's arrow touches when the view faces it: the circle through the tip,
+    flange sized, gives the connection's axis."""
+    largest = FLANGE_MAX_MM / views.scale
+    smallest = callout.token.text_height
+    for circle in page.circles:
+        if not smallest <= circle.r <= largest:
+            continue
+        off = abs(math.hypot(callout.tip[0] - circle.cx, callout.tip[1] - circle.cy) - circle.r)
+        if off <= ON_CIRCLE_PT:
+            return circle.cx, circle.cy
+    return None
+
+
+def _callout_positions(
+    page: Page, dims: list[Dimension], sizes: dict, down: bool
+) -> list[Candidate]:
+    """Connections placed by where their callouts point in the views, measured at the sheet's
+    scale. An arrow on a flange the view faces gives its axis; one on the outline of a part seen
+    from the side is off by up to its radius, so the axes read on a flange's circle win, and the
+    rest are averaged over the views. A connection drawn in one view only lies on the shaft line
+    across that view, an assumption flagged as such; not a height when the process flanges point
+    down into the foundation, below the machine."""
+    lines = Lines(page)
+    views = _views(page, lines, dims, sizes)
+    if views is None:
+        return []
+    readings: dict[str, list[tuple[dict[str, float], bool]]] = defaultdict(list)
+    callouts: dict[str, list[Callout]] = defaultdict(list)
+    for callout in find_callouts(page, lines):
+        centre = _centre(page, views, callout)
+        reading = _readings(views, centre or callout.tip)
+        if reading:
+            readings[callout.mark].append((reading, centre is not None))
+            callouts[callout.mark].append(callout)
+    side = _end_view_side({mark: [r for r, _ in found] for mark, found in readings.items()})
+    found = []
+    for mark, found_in in readings.items():
+        source = _source(page, [c.token for c in callouts[mark]], "vector")
+        source.region_kind = "callout"
+        source.endpoints = [(float(c.tip[0]), float(c.tip[1])) for c in callouts[mark]]
+        values: dict[str, list[tuple[float, bool]]] = defaultdict(list)
+        for reading, centred in found_in:
+            for axis, value in reading.items():
+                if axis == "y?" and side is not None:
+                    values["y"].append((side * value, centred))
+                elif axis != "y?":
+                    values[axis].append((value, centred))
+        for axis, axis_values in values.items():
+            best = [v for v, centred in axis_values if centred] or [v for v, _ in axis_values]
+            path = f"nozzles.{mark}.{axis}"
+            value = round(sum(best) / len(best))
+            found.append(Candidate(path, value, "mm", source, "plan_offset", CALLOUT_BONUS))
+        missing = [axis for axis in ("x", "y", "z") if axis not in values]
+        if missing in (["x"], ["y"]) or (missing == ["z"] and not down):
+            note = Source(document="(default)", raw_text=ONE_VIEW_NOTE, method="default")
+            found.append(Candidate(f"nozzles.{mark}.{missing[0]}", 0.0, "mm", note, "default"))
+    if found:
+        # Callouts measure X from the left end of the base: that is their datum.
+        datum = _source(page, [views.length], "vector")
+        datum.raw_text, datum.region_kind = f"{DATUM_NOTE} ({views.length.text})", "callout"
+        found.append(Candidate("package.datum_x", 0.0, "mm", datum, "dimension"))
+    return found
+
+
 def package_candidates(page: Page) -> list[Candidate]:
     if not page.has_text:
         return []
@@ -291,11 +524,8 @@ def package_candidates(page: Page) -> list[Candidate]:
     found: list[Candidate] = []
     for path, (value, source) in zip(("package.length", "package.width"), labelled, strict=False):
         found.append(Candidate(path, value, "mm", source, "label"))
-    scaled = [
-        d
-        for d in _to_scale(find_dimensions(page, all_axes=True, loose=True))
-        if d.value_mm >= MIN_PACKAGE_MM
-    ]
+    dims = _to_scale(find_dimensions(page, all_axes=True, loose=True))
+    scaled = [d for d in dims if d.value_mm >= MIN_PACKAGE_MM]
     if not labelled:
         found += _unlabelled_envelope(page, scaled)
     sizes = {c.path: c.value for c in found}
@@ -303,7 +533,15 @@ def package_candidates(page: Page) -> list[Candidate]:
         found += _shaft_offset(page, scaled, sizes["package.width"])
     if "package.length" in sizes:
         found += _datum_x(page, scaled, sizes["package.length"])
-    return found + _process_outlet(page) + _foundation(page)
+    outlet = _process_outlet(page)
+    found += _callout_positions(page, dims, sizes, down=bool(outlet))
+    return found + outlet + _foundation(page)
+
+
+def _from_callout(cand: Candidate) -> bool:
+    return cand.source.region_kind == "callout" or (
+        cand.origin == "default" and cand.source.raw_text == ONE_VIEW_NOTE
+    )
 
 
 def read_package(pages: list[Page]) -> list[Candidate]:
@@ -312,7 +550,8 @@ def read_package(pages: list[Page]) -> list[Candidate]:
         # A labelled base on one sheet: other sheets' longest lines are layouts and foundations.
         found = [c for c in found if c.origin == "label" or c.path not in ENVELOPE]
     points = [c for page in pages for c in terminal_points(page)]
-    if not points:
-        # The reference plane only means something to a table of coordinates measured from it.
-        found = [c for c in found if c.path != "package.datum_x"]
-    return found + points
+    if points:
+        # A terminal point table gives the positions exactly: the callouts only point at them.
+        return [c for c in found if not _from_callout(c)] + points
+    # The reference plane only means something to a table of coordinates measured from it.
+    return [c for c in found if c.path != "package.datum_x" or _from_callout(c)]

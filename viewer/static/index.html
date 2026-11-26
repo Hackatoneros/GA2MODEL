@@ -8,6 +8,12 @@
   <link rel="stylesheet" href="/static/changes.css">
   <link rel="stylesheet" href="/static/versioning.css">
   <link rel="stylesheet" href="/static/chat.css">
+  <script>
+    // Before the first paint: the theme is a choice, and the system's is only the default.
+    const saved = localStorage.getItem("ga2model.theme");
+    document.documentElement.dataset.theme =
+      saved === "light" || saved === "dark" ? saved : matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  </script>
   <script type="importmap">
     {
       "imports": {
@@ -26,13 +32,22 @@
     <span id="status" class="badge"></span>
     <span id="counts" class="muted"></span>
     <span class="spacer"></span>
-    <label class="toggle" title="Show each nozzle's mark and the 0° direction on the 3D"><input type="checkbox" id="showLabels" checked> Nozzle names</label>
-    <label class="toggle"><input type="checkbox" id="colorConf"> Colour by confidence <span id="colorConfWhy" class="muted"></span></label>
+    <label class="toggle" title="Show each nozzle's mark and the 0° direction on the 3D"><input type="checkbox" id="showLabels" checked> Marks</label>
+    <label class="toggle" title="Colour each part by the confidence of the values behind it"><input type="checkbox" id="colorConf"> Confidence <span id="colorConfWhy" class="muted"></span></label>
     <label title="Your name is saved with every value you approve, correct or mark">Reviewer <input type="text" id="reviewer" placeholder="your name" autocomplete="name"></label>
-    <a id="download" class="button" href="#">Download IFC</a>
+    <div class="export">
+      <button id="exportBtn" class="button" aria-haspopup="menu" aria-expanded="false" title="Export this revision">
+        Export <span class="caret" aria-hidden="true">▾</span>
+      </button>
+      <div id="exportMenu" class="export-menu hidden" role="menu" aria-labelledby="exportBtn">
+        <a id="download" role="menuitem" href="#" download="model.ifc">IFC model <span class="ext">.ifc</span></a>
+        <a id="downloadJson" role="menuitem" href="#" download="equipment.json">Data and sources <span class="ext">.json</span></a>
+        <button id="downloadCsv" role="menuitem" type="button">Review record <span class="ext">.csv</span></button>
+      </div>
+    </div>
   </header>
   <div id="intro">
-    <span id="introText">Draft made by the program from the GA drawing and the data sheet. Check the amber parts in <b>Review</b>, then sign.</span>
+    <span id="introText"></span>
     <span id="linkNote" class="link-note hidden"></span>
     <span class="spacer"></span>
     <span id="savedNote" class="saved-note hidden">✓ Saved</span>
@@ -46,14 +61,12 @@
           <button data-tab="data" class="active"><span class="step-n">1</span>Data</button>
           <button data-tab="review"><span class="step-n">2</span>Review <span id="queueCount" class="pill" title="Values still to check"></span></button>
           <button data-tab="findings"><span class="step-n">3</span>Findings <span id="findingCount" class="pill" title="Places where two readings disagree, and notes on how the 3D was drawn"></span></button>
-          <button id="stepSign" title="Sign off the revision, once nothing is left to check"><span class="step-n">4</span>Sign off</button>
-        </div>
-        <div class="more-tabs">
-          <button data-tab="delta">Delta</button>
-          <button data-tab="history" title="Review record: who extracted, checked and signed what, and when">Record</button>
         </div>
       </nav>
-      <p id="tabHint" class="tab-hint"></p>
+      <nav class="more-tabs" aria-label="Revision views">
+        <button data-tab="delta" title="What changed between the two revisions, part by part">Delta <span id="deltaCount" class="pill"></span></button>
+        <button data-tab="history" title="Who extracted, checked and signed what, and when">Record <span id="recordCount" class="pill"></span></button>
+      </nav>
       <div id="filterBar" class="filter-bar hidden">
         <input type="search" id="filterText" placeholder="Search: a nozzle mark, a value name, a number">
         <span id="filterKinds"></span>
@@ -74,6 +87,10 @@
         <button class="secondary" data-view="front" title="Front view, as the elevation of the drawing">Front</button>
         <button class="secondary" data-view="plan" title="Plan view, from above">Plan</button>
         <button class="secondary" data-view="side" title="Side view">Side</button>
+      </div>
+      <!-- Beside the chat button, which lives here too: the scale is the least important of the two,
+           so it steps aside while the chat is open. -->
+      <div id="viewDock">
         <span id="scaleBar" title="Scale at the centre of the view"><i></i><span></span></span>
       </div>
       <div id="selection" class="overlay hidden"></div>

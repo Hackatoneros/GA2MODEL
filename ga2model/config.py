@@ -68,3 +68,13 @@ VLM_TILES = 2  # pages are read as a VLM_TILES x VLM_TILES grid of overlapping t
 VLM_TILE_OVERLAP = 0.12  # fraction of a tile added on each side, so text on a seam is whole
 VLM_SEED = 7
 RENDER_DPI = 150
+
+# Critic + reviewer agents, run after the rules (ga2model/critic): models that call tools, served
+# in the team's Databricks workspace; the token comes as for the vision reader (VLM_KEY or CLI).
+CRITIC_URL = os.environ.get(
+    "GA2MODEL_CRITIC_URL", "https://adb-7405608071222425.5.azuredatabricks.net/serving-endpoints"
+)
+CRITIC_MODEL = os.environ.get("GA2MODEL_CRITIC_MODEL", "databricks-claude-opus-5-5")
+REVIEWER_MODEL = os.environ.get("GA2MODEL_REVIEWER_MODEL", "databricks-claude-opus-5-5")
+CRITIC_ROUNDS = 3  # a round runs again only while the reviewer rejects fixes
+CRITIC_TURNS = {"main": 20, "nozzles": 30, "reviewer": 16}  # per agent conversation
