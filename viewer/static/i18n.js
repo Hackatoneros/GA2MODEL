@@ -3,7 +3,7 @@
 // about languages. Texts read from the documents (services, codes, quoted readings) are left as they
 // are: only the viewer's own words change. Unknown texts stay in English.
 const LANG_KEY = "ga2model.lang";
-export const lang = localStorage.getItem(LANG_KEY) === "es" ? "es" : "en";
+export let lang = localStorage.getItem(LANG_KEY) === "es" ? "es" : "en";
 
 // Whole texts, as they reach the page (a sentence broken by a <b> arrives in pieces).
 const EXACT = {
@@ -595,18 +595,28 @@ const translate = (text) => {
 // What is not the viewer's own words: readings, code, typed text, the chat's answers.
 const SKIP = "script, style, pre, code, textarea, .dline, .msg, .part-label.nozzle, #rev";
 const ATTRIBUTES = ["title", "placeholder"];
+// What each translated text said in English, so the switch can go back without loading the page
+// again: kept per text node and per attribute, with the Spanish put in its place.
+const spoken = new WeakMap();
+const spokenAttributes = new WeakMap();
 function translateNode(node) {
+  if (lang !== "es") return;
   if (node.nodeType === Node.TEXT_NODE) {
     if (node.parentElement?.closest(SKIP)) return;
     const said = translate(node.nodeValue);
-    if (said !== node.nodeValue) node.nodeValue = said;
+    if (said !== node.nodeValue) {
+      spoken.set(node, { en: node.nodeValue, es: said });
+      node.nodeValue = said;
+    }
     return;
   }
   if (node.nodeType !== Node.ELEMENT_NODE || node.closest(SKIP)) return;
   for (const el of [node, ...node.querySelectorAll("[title], [placeholder]")])
     for (const name of ATTRIBUTES) {
       const value = el.getAttribute?.(name);
-      if (value && translate(value) !== value) el.setAttribute(name, translate(value));
+      if (!value || translate(value) === value) continue;
+      spokenAttributes.set(el, { ...spokenAttributes.get(el), [name]: { en: value, es: translate(value) } });
+      el.setAttribute(name, translate(value));
     }
   const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
   const texts = [];
@@ -630,14 +640,20 @@ function addSwitch() {
     btn.addEventListener("click", () => {
       if (btn.dataset.lang === lang) return;
       localStorage.setItem(LANG_KEY, btn.dataset.lang);
-      location.reload();
+      lang = btn.dataset.lang;
+      seg.dataset.lang = lang;
+      seg.querySelectorAll("button").forEach((b) => {
+        b.classList.toggle("on", b.dataset.lang === lang);
+        b.setAttribute("aria-pressed", String(b.dataset.lang === lang));
+      });
+      speak();
     }),
   );
   document.querySelector("header .spacer").before(seg);
 }
 
 // For the search box: the words of the screen as they are shown.
-window.ga2modelSay = lang === "es" ? t : (text) => text;
+window.ga2modelSay = (text) => (lang === "es" ? t(text) : text);
 // Light or dark, next to the language: symbols, because the header has no room for two more words.
 const THEME_KEY = "ga2model.theme";
 // One button, two states: the icon is the theme you are in, the title is what a click does.
@@ -670,13 +686,29 @@ function addThemeSwitch() {
 
 addSwitch();
 addThemeSwitch();
-document.documentElement.lang = lang;
-if (lang === "es") {
-  translateNode(document.body);
-  new MutationObserver((changes) => {
-    for (const change of changes) {
-      if (change.type === "attributes") translateNode(change.target);
-      else change.addedNodes.forEach(translateNode);
-    }
-  }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ATTRIBUTES });
+// Back to English: every text still showing the Spanish we put there gets its English again (one the
+// page has rewritten since is already English and is left alone).
+function untranslate() {
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const was = spoken.get(walker.currentNode);
+    if (was && walker.currentNode.nodeValue === was.es) walker.currentNode.nodeValue = was.en;
+  }
+  for (const el of document.body.querySelectorAll("[title], [placeholder]"))
+    for (const [name, was] of Object.entries(spokenAttributes.get(el) ?? {}))
+      if (el.getAttribute(name) === was.es) el.setAttribute(name, was.en);
 }
+// The page in the chosen language, now and for every text that reaches it later (in English the
+// observer has nothing to do: translateNode returns at once).
+function speak() {
+  document.documentElement.lang = lang;
+  if (lang === "es") translateNode(document.body);
+  else untranslate();
+}
+speak();
+new MutationObserver((changes) => {
+  for (const change of changes) {
+    if (change.type === "attributes") translateNode(change.target);
+    else change.addedNodes.forEach(translateNode);
+  }
+}).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ATTRIBUTES });

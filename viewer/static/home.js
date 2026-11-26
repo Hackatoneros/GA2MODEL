@@ -3,7 +3,7 @@
 import { keptPicture, picture } from "/static/home-thumbs.js";
 
 const LANG_KEY = "ga2model.lang"; // the same switch as the viewer (i18n.js)
-const lang = localStorage.getItem(LANG_KEY) === "es" ? "es" : "en";
+let lang = localStorage.getItem(LANG_KEY) === "es" ? "es" : "en";
 const ES = {
   "Switch to light": "Cambiar a claro",
   "Switch to dark": "Cambiar a oscuro",
@@ -397,21 +397,29 @@ async function send() {
 }
 
 // ---------- Wiring ----------
-document.documentElement.lang = lang;
-$("title").textContent = t("Equipment");
-$("search").placeholder = t("Search by TAG");
-$("dropTitle").textContent = t("Drop a folder, a zip or the documents here");
-$("dropHelp").textContent = t("Just as you received them: we look inside for the drawings (GA), the data sheets (HDM) and their revisions.");
-$("chooseFiles").textContent = t("Choose files or a zip");
-$("chooseFolder").textContent = t("Choose a folder");
-$("sheetCancel").textContent = t("Cancel");
-$("sheetGo").textContent = t("Read the documents");
-document.querySelectorAll("#lang button").forEach((button) => button.classList.toggle("on", button.dataset.lang === lang));
+// The fixed words of the page, in the chosen language: said again when the language changes.
+function words() {
+  document.documentElement.lang = lang;
+  $("title").textContent = t("Equipment");
+  $("search").placeholder = t("Search by TAG");
+  $("dropTitle").textContent = t("Drop a folder, a zip or the documents here");
+  $("dropHelp").textContent = t("Just as you received them: we look inside for the drawings (GA), the data sheets (HDM) and their revisions.");
+  $("chooseFiles").textContent = t("Choose files or a zip");
+  $("chooseFolder").textContent = t("Choose a folder");
+  $("sheetCancel").textContent = t("Cancel");
+  $("sheetGo").textContent = t("Read the documents");
+  document.querySelectorAll("#lang button").forEach((button) => button.classList.toggle("on", button.dataset.lang === lang));
+}
+words();
 $("lang").addEventListener("click", (event) => {
   const choice = event.target.closest("button")?.dataset.lang;
   if (!choice || choice === lang) return;
   localStorage.setItem(LANG_KEY, choice);
-  location.reload();
+  lang = choice;
+  words();
+  paintTheme();
+  render();
+  if ($("sheet").open) renderSheet();
 });
 // Light or dark: the same choice, key and icons as the viewer's switch (i18n.js).
 const MOON = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg>`;
