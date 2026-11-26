@@ -62,12 +62,11 @@
           <button data-tab="findings"><span class="step-n">3</span>Findings <span id="findingCount" class="pill" title="Places where two readings disagree, and notes on how the 3D was drawn"></span></button>
           <button id="stepSign" title="Sign off the revision, once nothing is left to check"><span class="step-n">4</span>Sign off</button>
         </div>
-        <div class="more-tabs">
-          <button data-tab="delta">Delta</button>
-          <button data-tab="history" title="Review record: who extracted, checked and signed what, and when">Record</button>
-        </div>
       </nav>
-      <p id="tabHint" class="tab-hint"></p>
+      <nav class="more-tabs" aria-label="Revision views">
+        <button data-tab="delta" title="What changed between the two revisions, part by part">Delta <span id="deltaCount" class="pill"></span></button>
+        <button data-tab="history" title="Who extracted, checked and signed what, and when">Record <span id="recordCount" class="pill"></span></button>
+      </nav>
       <div id="filterBar" class="filter-bar hidden">
         <input type="search" id="filterText" placeholder="Search: a nozzle mark, a value name, a number">
         <span id="filterKinds"></span>

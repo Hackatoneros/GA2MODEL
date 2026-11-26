@@ -280,6 +280,10 @@ const EXACT = {
   All: "Todo",
   Doubtful: "Dudosos",
   "Nozzles only": "Solo boquillas",
+  Nozzles: "Boquillas",
+  "previous / next section ·": "anterior / siguiente sección ·",
+  "confirm ·": "confirmar ·",
+  correct: "corregir",
   "To fill in": "Por rellenar",
   "To confirm": "Por confirmar",
   "Nothing matches the search.": "Nada coincide con la búsqueda.",
@@ -401,8 +405,6 @@ const EXACT = {
   "Review record": "Registro de revisión",
   "Chat: say what is wrong with the model and see a preview before anything is saved":
     "Chat: di qué está mal en el modelo y verás una vista previa antes de guardar nada",
-  "? assumed · ƒ calculated · ✎ corrected · ✓ approved · ◱ OCR · ◉ vision · ⌁ drawing lines":
-    "? supuesto · ƒ calculado · ✎ corregido · ✓ aprobado · ◱ OCR · ◉ visión · ⌁ líneas del plano",
   assumed: "supuesto",
   typed: "escrito",
   "to check": "por revisar",
@@ -480,6 +482,8 @@ const PATTERNS = [
   [/^(\d+) left$/, (n) => `quedan ${n}`],
   [/^Signed: all (\d+) values approved$/, (n) => `Firmado: los ${n} valores aprobados`],
   [/^(\d+) of (\d+) objects$/, (a, b) => `${a} de ${b} objetos`],
+  [/^(\d+) of (\d+) sections$/, (a, b) => `${a} de ${b} secciones`],
+  [/^previous \/ next object$/, "anterior / siguiente sección"],
   [/^still have values to check \((\d+) values?\)\.$/, (n) => `tienen todavía valores por revisar (${n} valor${es(n)}).`],
   [/^(\d+) to check$/, (n) => `${n} por revisar`],
   [/^(\d+) to fill in$/, (n) => `${n} por rellenar`],

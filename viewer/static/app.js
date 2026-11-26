@@ -128,9 +128,8 @@ function sourceShort(s) {
   const where = s.cell ? s.cell.split("!").pop() : s.page ? `p${s.page}` : "";
   return [doc, where, METHOD_GLYPH[s.method]].filter(Boolean).join(" ");
 }
-const confWord = (c) => (c >= REVIEW_THRESHOLD ? "high" : c >= 0.5 ? "medium" : "low");
 const confChip = (v) =>
-  `<span class="conf" style="background:${confColour(v.confidence)}" title="How sure the reading is: ${v.confidence.toFixed(2)} out of 1. Below ${REVIEW_THRESHOLD} it goes to Review.">${Math.round(v.confidence * 100)}% ${confWord(v.confidence)}</span>`;
+  `<span class="conf" style="background:${confColour(v.confidence)}" title="How sure the reading is: ${v.confidence.toFixed(2)} out of 1. Below ${REVIEW_THRESHOLD} it goes to Review.">${Math.round(v.confidence * 100)} %</span>`;
 // Read on a document, calculated from other values, assumed by the model, or typed by the engineer.
 function origin(v) {
   const s = v?.sources?.[0];
@@ -546,26 +545,29 @@ function renderData() {
   showFilterCount("data", rows.length, known.length);
   const groups = new Map();
   for (const row of rows) {
-    if (!groups.has(row.group)) groups.set(row.group, []);
-    groups.get(row.group).push(row);
+    const key = sectionKey(row.path);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
   }
+  const ordered = [...groups.entries()].sort(([a], [b]) => sectionRank(a) - sectionRank(b));
   const renderRow = ({ path, v }) => {
     const highlight = state.selected?.paths?.includes(path) ? " highlight" : "";
     return `<tr class="row${highlight}" data-path="${escapeHtml(path)}">
-      <td title="${escapeHtml(path)}">${escapeHtml(fieldLabel(path))}<div class="src" title="${escapeHtml(sourceText(v.sources[0]))}">${escapeHtml(sourceShort(v.sources[0]))}</div></td>
+      <td title="${escapeHtml(path)}">${escapeHtml(rowLabel(path))}<div class="src" title="${escapeHtml(sourceText(v.sources[0]))}">${escapeHtml(sourceShort(v.sources[0]))}</div></td>
       <td>${escapeHtml(plainValue(v))} ${originChip(v)}${otherReading(path) ? `<span class="warn-mark" title="Another reading says ${escapeHtml(otherReading(path).value)}: see Findings">⚠</span>` : ""}${noteMark(path)}</td>
       <td>${confChip(v)}</td></tr>`;
   };
-  $("tab-data").innerHTML = [...groups].map(([group, groupRows]) =>
+  $("tab-data").innerHTML = ordered.map(([group, groupRows]) =>
     `<details class="obj" data-group="${escapeHtml(group)}" data-path="${escapeHtml(groupRows[0].path)}"${filtering || openDataGroups.has(group) ? " open" : ""}>
-      <summary><span class="obj-name">${escapeHtml(group === "design" ? "Design data" : cap(group))}</span><span class="obj-count muted">${groupRows.length} value${groupRows.length > 1 ? "s" : ""}</span></summary>
+      <summary><span class="obj-name">${escapeHtml(sectionLabel(group))}</span><span class="obj-count muted">${groupRows.length} value${groupRows.length > 1 ? "s" : ""}</span></summary>
       <table><tr><th>Value</th><th>What was read</th><th>Confidence</th></tr>${groupRows.map(renderRow).join("")}</table></details>`,
   ).join("");
-  $("tab-data").innerHTML += `<p class="glyph-key">? assumed · ƒ calculated · ✎ corrected · ✓ approved · ◱ OCR · ◉ vision · ⌁ drawing lines</p>`;
-  const key = (c, text) => `<span><span class="swatch" style="background:${confColour(c)}"></span>${text}</span>`;
+  // Centred, one line, and only the ranges: the words "high / medium / low" were three ways of
+  // saying what the colour already says.
+  const key = (c, label, why) => `<span class="conf-key" title="${why}"><i style="background:${c}"></i>${label}</span>`;
   $("tab-data").insertAdjacentHTML(
     "afterbegin",
-    `${rows.length ? "" : `<p class="muted">Nothing matches the search.</p>`}<div class="data-legend"><b>Confidence</b>${key(1, `high: ${REVIEW_THRESHOLD * 100}% or more`)}${key(0.6, `medium: 50 to ${REVIEW_THRESHOLD * 100}%, goes to Review`)}${key(0, "low: under 50%, or assumed")}</div>`,
+    `${rows.length ? "" : `<p class="muted">Nothing matches the search.</p>`}<div class="data-legend"><b>Confidence</b>${key(confColour(1), `≥ ${REVIEW_THRESHOLD * 100} %`, "Read with confidence 80% or more")}${key(confColour(0.6), `50 – ${REVIEW_THRESHOLD * 100} %`, "Between 50 and 80%: it goes to Review")}${key(confColour(0), "< 50 %", "Under 50%: weak")}<span class="conf-key" title="Nobody read it: the model assumed the value"><i class="assumed"></i>assumed</span></div>`,
   );
   $("tab-data").querySelectorAll("tr.row").forEach((tr) =>
     tr.addEventListener("click", () => {
@@ -579,10 +581,14 @@ function renderData() {
       if (!group.open) maybeRestoreView("#tab-data");
     });
     group.querySelector("summary").addEventListener("click", () => {
-      if (!group.open) showObject(group.dataset.path);
+      if (!group.open) focusSection(group.dataset.group);
     });
   });
 }
+
+// A note or a flag on "the whole part" only makes sense when the section is one part: with all the
+// nozzles together there is no single path to write it to.
+const keySectionNote = (key) => (sectionHasOneObject(key) ? `<div class="card part-note">${noteBox(key, "whole part")}</div>` : "");
 
 // ---------- review by object ----------
 // The object a value belongs to, named like partKey() names a 3D part, so both sides line up.
@@ -603,22 +609,40 @@ const OBJECT_LABELS = {
   weights: "Weights",
 };
 const objectLabel = (key) => OBJECT_LABELS[key] ?? (key.startsWith("nozzles.") ? `Nozzle ${key.split(".")[1]}` : cap(key));
-// Geometry first (shell, heads, support, nozzles by mark), then the objects with no 3D part.
-const OBJECT_ORDER = ["shell", "heads.top", "heads.bottom", "support", "package", "nozzles", "general", "design", "weights"];
-const objectRank = (key) => {
-  const rank = OBJECT_ORDER.indexOf(key.startsWith("nozzles.") ? "nozzles" : key);
-  return rank < 0 ? OBJECT_ORDER.length : rank;
+// The list is grouped in sections, not one group per nozzle: "Nozzles" holds all of them and each row
+// says which one it is. Data, Review and Delta use the same sections, so a part is called the same
+// everywhere.
+const SECTION_LABELS = { general: "General", shell: "Shell", heads: "Heads", support: "Support", nozzles: "Nozzles", package: "Package", design: "Design data", weights: "Weights" };
+const SECTION_ORDER = ["shell", "heads", "support", "nozzles", "package", "general", "design", "weights"];
+const sectionOfKey = (key) => (key.startsWith("nozzles.") ? "nozzles" : key.startsWith("heads.") ? "heads" : key);
+const sectionKey = (path) => sectionOfKey(objectKey(path));
+const sectionLabel = (key) => SECTION_LABELS[key] ?? cap(key);
+const sectionRank = (key) => {
+  const rank = SECTION_ORDER.indexOf(key);
+  return rank < 0 ? SECTION_ORDER.length : rank;
 };
+// Inside a section a row has to say which object it is: "N1 · Size", "Top head · Kind".
+function rowLabel(path) {
+  const parts = path.split(".");
+  if (parts[0] === "nozzles") return `${parts[1]} · ${fieldLabel(path)}`;
+  if (parts[0] === "heads") return `${cap(parts[1])} head · ${fieldLabel(path)}`;
+  return fieldLabel(path);
+}
+// A section is in the 3D when any of its parts is: "nozzles" is, even though no part carries that name.
+const sectionIn3D = (key) => (state.meshKeys ? [...state.meshKeys].some((meshKey) => covers(key, meshKey)) : false);
+// A section with one object can be flagged and noted as a whole; one with several cannot.
+const sectionHasOneObject = (key) => new Set(valuesOf(state.eq).map(({ path }) => objectKey(path)).filter((k) => sectionOfKey(k) === key)).size <= 1;
+// Geometry first (shell, heads, support, nozzles by mark), then the objects with no 3D part.
 
-// Every object of the equipment with its queued paths: an object with none left is "no pending".
-function reviewObjects() {
-  // An object with no value at all and nothing asked of it (the package box of a vessel) is left out.
-  const known = new Set(valuesOf(state.eq).filter(({ v }) => v && v.value !== null && v.value !== undefined).map(({ path }) => objectKey(path)));
-  const keys = [...new Set(valuesOf(state.eq).map(({ path }) => objectKey(path)))].filter(
-    (key) => known.has(key) || state.queue.some((p) => objectKey(p) === key) || state.decisions[key],
+// Every section of the equipment with its queued paths: a section with none left is "no pending".
+function reviewSections() {
+  // A section with no value at all and nothing asked of it (the package box of a vessel) is left out.
+  const known = new Set(valuesOf(state.eq).filter(({ v }) => v && v.value !== null && v.value !== undefined).map(({ path }) => sectionKey(path)));
+  const keys = [...new Set(valuesOf(state.eq).map(({ path }) => sectionKey(path)))].filter(
+    (key) => known.has(key) || state.queue.some((p) => sectionKey(p) === key) || state.decisions[key],
   );
-  keys.sort((a, b) => objectRank(a) - objectRank(b) || a.localeCompare(b, undefined, { numeric: true }));
-  return keys.map((key) => ({ key, pending: state.queue.filter((p) => objectKey(p) === key) }));
+  keys.sort((a, b) => sectionRank(a) - sectionRank(b) || a.localeCompare(b, undefined, { numeric: true }));
+  return keys.map((key) => ({ key, pending: state.queue.filter((p) => sectionKey(p) === key) }));
 }
 
 // Nobody read it: either missing, or a default the pipeline assumed. There is nothing to approve,
@@ -683,7 +707,7 @@ function guessCard(path, v, off) {
     ? `Not read from the drawing: the model assumes <b>${escapeHtml(fmt(v))}</b>${why ? ` (${escapeHtml(why)})` : ""}.`
     : "Not read from the drawing.";
   // The sentence already says it was not read: the chip would repeat the same words twice.
-  return `<h3 title="${escapeHtml(path)}">${escapeHtml(fieldLabel(path))}${required}</h3>
+  return `<h3 title="${escapeHtml(path)}">${escapeHtml(rowLabel(path))}${required}</h3>
       ${queuedLine(path, v)}<div class="muted">${text}</div>
       <div class="actions">
         <input type="text" placeholder="${assumed ? `assumed ${escapeHtml(fmt(v))}` : "value"}"${off}>
@@ -696,7 +720,7 @@ function readCard(path, v, off) {
   const s = v.sources[0];
   const url = evidenceUrl(s);
   const derived = s?.method === "derived" ? `<div class="muted">Derived from other values: approve it if they are right.</div>` : "";
-  return `<h3 title="${escapeHtml(path)}">${escapeHtml(fieldLabel(path))} ${confChip(v)} ${originChip(v)}</h3>
+  return `<h3 title="${escapeHtml(path)}">${escapeHtml(rowLabel(path))} ${confChip(v)} ${originChip(v)}</h3>
       ${queuedLine(path, v)}<div><b>${escapeHtml(plainValue(v))}</b> <span class="src" title="${escapeHtml(sourceText(s))}">${escapeHtml(sourceShort(s))} “${escapeHtml(s?.raw_text ?? "")}”</span></div>
       ${derived}${otherReadingNote(path)}${url ? `<img src="${url}" alt="evidence" loading="lazy">` : ""}
       <div class="actions">
@@ -834,12 +858,13 @@ const reviewGroup = (key) => $("tab-review").querySelector(`details.obj[data-key
 
 // The object of the part selected in 3D is outlined in the list.
 function markSelectedGroup() {
-  const key = state.selected ? partKey(state.selected) : null;
+  const key = state.selected ? sectionOfKey(partKey(state.selected)) : null;
   $("tab-review").querySelectorAll("details.obj").forEach((g) => g.classList.toggle("selected", g.dataset.key === key));
 }
 
 // 3D -> list: open the object of the clicked part, bring it into view and flash it.
-function revealGroup(key) {
+function revealGroup(objectKeyOrSection) {
+  const key = sectionOfKey(objectKeyOrSection);
   state.openGroups.clear();
   state.openGroups.add(key);
   renderReview();
@@ -877,7 +902,7 @@ function revealInList(key) {
   };
   if (tab === "data") {
     const groups = [...$("tab-data").querySelectorAll("details.obj")];
-    const mine = groups.find((g) => [...g.querySelectorAll("tr.row")].some((tr) => objectKey(tr.dataset.path) === key));
+    const mine = groups.find((g) => [...g.querySelectorAll("tr.row")].some((tr) => sectionKey(tr.dataset.path) === sectionOfKey(key)));
     if (!mine) return;
     // One object open at a time, like Review, so the one just clicked is the one in sight.
     groups.forEach((g) => (g.open = g === mine));
@@ -1009,8 +1034,8 @@ function reviewSummary(objects) {
   }
   if (state.queue.length) {
     const open = objects.filter((o) => o.pending.length).length;
-    return `<p class="obj-summary"><b>${open} of ${objects.length} objects</b> still have values to check (${state.queue.length} values).</p>
-      <p class="keys-hint">Keyboard: <kbd>←</kbd> <kbd>→</kbd> previous / next object · <kbd>A</kbd> confirm · <kbd>C</kbd> correct</p>`;
+    return `<p class="obj-summary"><b>${open} of ${objects.length} sections</b> still have values to check (${state.queue.length} values).</p>
+      <p class="keys-hint">Keyboard: <kbd>←</kbd> <kbd>→</kbd> previous / next section · <kbd>A</kbd> confirm · <kbd>C</kbd> correct</p>`;
   }
   const rest = valuesOf(state.eq).filter(({ v }) => v && v.value !== null && v.value !== undefined && v.review === "draft").length;
   const marked = Object.entries(state.decisions).filter(([, d]) => d.action === "flag").map(([path]) => objectLabel(objectKey(path)));
@@ -1024,7 +1049,7 @@ function reviewSummary(objects) {
 }
 
 function renderReview() {
-  const objects = reviewObjects();
+  const objects = reviewSections();
   const filtering = filterActive("review");
   let shownCount = 0;
   const groups = objects.map(({ key, pending: all }) => {
@@ -1043,11 +1068,11 @@ function renderReview() {
         : `<span class="obj-state done">${checked ? "✓ checked" : "nothing to check"}</span>`;
     const missing = pending.filter((p) => isGuess(valueAt(p))).length;
     const count = pending.length ? `${pending.length} to check${missing ? ` · ${missing} to fill in` : ""}` : "";
-    const noPart = state.meshKeys && !state.meshKeys.has(key) ? `<span class="obj-flag">${noPartReason(key)}</span>` : "";
+    const noPart = state.meshKeys && !sectionIn3D(key) ? `<span class="obj-flag">${noPartReason(key)}</span>` : "";
     return `<details class="obj" data-key="${escapeHtml(key)}"${filtering || state.openGroups.has(key) ? " open" : ""}>
-      <summary><span class="obj-name">${escapeHtml(objectLabel(key))}</span>${noPart}<span class="obj-count muted">${count}</span>${status}</summary>
+      <summary><span class="obj-name">${escapeHtml(sectionLabel(key))}</span>${noPart}<span class="obj-count muted">${count}</span>${status}</summary>
       ${validateBar(key, pending, missing)}${pending.map(reviewCard).join("")}
-      <div class="card part-note">${noteBox(key, "whole part")}</div></details>`;
+      ${keySectionNote(key)}</details>`;
   });
   showFilterCount("review", shownCount, state.queue.length);
   const summary = reviewSummary(objects) + (filtering && !shownCount ? `<p class="muted">Nothing matches the search.</p>` : "");
@@ -1063,13 +1088,7 @@ function renderReview() {
       if (group.open) return;
       // One object open at a time, so the list stays short.
       $("tab-review").querySelectorAll("details.obj[open]").forEach((other) => (other.open = false));
-      const mesh = partForPath(group.dataset.key);
-      if (mesh) focusPart(mesh);
-      else {
-        state.selected = null;
-        recolour();
-        flyHome();
-      }
+      focusSection(group.dataset.key);
       renderSelection();
       markSelectedGroup();
     });
@@ -1081,7 +1100,7 @@ function renderReview() {
   $("tab-review").querySelectorAll("button.validate").forEach((btn) =>
     btn.addEventListener("click", () => {
       const key = btn.dataset.key;
-      const reads = readPaths(reviewObjects().find((o) => o.key === key)?.pending ?? []);
+      const reads = readPaths(reviewSections().find((o) => o.key === key)?.pending ?? []);
       // Validate keeps the values that were read: a box edited in this object would be thrown away.
       const edited = [...reviewGroup(key).querySelectorAll(".card")].filter((card) => {
         if (!reads.includes(card.dataset.path)) return false;
@@ -1337,11 +1356,11 @@ function renderDelta() {
     const firsts = d.changes.map((c, i) => ({ c, i })).filter(({ c }) => firstStated(c));
     const objects = new Map();
     real.forEach(({ c, i }) => {
-      const key = objectKey(c.path);
+      const key = sectionKey(c.path);
       if (!objects.has(key)) objects.set(key, []);
       objects.get(key).push({ c, i });
     });
-    const keys = [...objects.keys()].sort((a, b) => objectRank(a) - objectRank(b) || a.localeCompare(b, undefined, { numeric: true }));
+    const keys = [...objects.keys()].sort((a, b) => sectionRank(a) - sectionRank(b) || a.localeCompare(b, undefined, { numeric: true }));
     html += deltaHead(d, real);
     html += d.notes.map((n) => `<div class="note">${escapeHtml(n)}</div>`).join("");
     html += keys.map((key) => deltaGroup(d, di, key, objects.get(key))).join("");
@@ -1363,8 +1382,7 @@ function renderDelta() {
     group.querySelector("summary").addEventListener("click", () => {
       if (group.open) return;
       $("tab-delta").querySelectorAll("details.obj[open]").forEach((other) => (other.open = false));
-      const mesh = partForPath(group.dataset.key);
-      if (mesh) focusPart(mesh);
+      focusSection(group.dataset.key);
     });
   });
   $("tab-delta").querySelectorAll("[data-open]").forEach((el) =>
@@ -1396,7 +1414,7 @@ function deltaGroup(d, di, key, items) {
   const firsts = items.filter(({ c }) => firstStated(c)).length;
   const disciplines = [...new Set(items.flatMap(({ c }) => c.disciplines))];
   return `<details class="obj delta-obj" data-key="${escapeHtml(key)}"${openDeltaGroups.has(key) ? " open" : ""}>
-    <summary><span class="swatch" style="background:${css(STATUS_VAR[kind])}"></span><span class="obj-name">${escapeHtml(objectLabel(key))}</span>
+    <summary><span class="swatch" style="background:${css(STATUS_VAR[kind])}"></span><span class="obj-name">${escapeHtml(sectionLabel(key))}</span>
       <span class="obj-count muted">${label}${firsts && kind === "modified" ? ` · ${firsts} first stated` : ""}</span></summary>
     <div class="delta-body">
       ${items.map((it) => deltaRow(d, di, it)).join("")}
@@ -1407,7 +1425,7 @@ function deltaGroup(d, di, key, items) {
 // What the change view (changes.js) reads from here; it isolates the object in 3D and shows
 // the evidence crops of both revisions on its own.
 const changeContext = () => ({
-  state, api, valuesOf, objectKey, objectLabel, objectRank, fmt, escapeHtml, partKey, fieldLabel, plainValue, valueName,
+  state, api, valuesOf, objectKey, objectLabel, sectionKey, sectionLabel, fmt, escapeHtml, partKey, fieldLabel, plainValue, valueName,
   evidenceUrl, sourceText, noPartReason,
   scene, camera, controls, model, ghosts, canvas,
   container: $("tab-delta"),
@@ -1763,7 +1781,7 @@ function placeLabels() {
 function reviewLegend() {
   const parts = model.children.map((m) => m.userData);
   const done = parts.filter((p) => !hasPending(p)).length;
-  const noPart = state.meshKeys ? reviewObjects().filter((o) => !state.meshKeys.has(o.key)).length : 0;
+  const noPart = state.meshKeys ? reviewSections().filter((o) => !state.meshKeys.has(o.key)).length : 0;
   const fill = (colour, opacity, text) =>
     `<div><span class="swatch" style="background:${colour};opacity:${opacity}"></span>${text}</div>`;
   const shell = `#${new THREE.Color(ROLE_COLOURS.SHELL).getHexString()}`;
@@ -1908,6 +1926,28 @@ function partForPath(path) {
   const all = [...model.children, ...ghosts.children.filter((g) => g.visible)];
   return all.find((m) => covers(partKey(m.userData), path)) ?? null;
 }
+// A section with one part flies to it; one with several (all nozzles, both heads) frames them all and
+// singles out none, because there is no single part to point at.
+function focusSection(key) {
+  const meshes = model.children.filter((m) => covers(partKey(m.userData), key));
+  if (!meshes.length) {
+    state.selected = null;
+    recolour();
+    flyHome();
+    return;
+  }
+  if (meshes.length === 1) return focusPart(meshes[0]);
+  const box = new THREE.Box3();
+  meshes.forEach((m) => box.expandByObject(m));
+  const centre = box.getCenter(new THREE.Vector3());
+  const reach = Math.max(box.getSize(new THREE.Vector3()).length(), 1);
+  const direction = camera.position.clone().sub(controls.target).normalize();
+  rememberView();
+  state.selected = null;
+  recolour();
+  flyTo(centre.clone().add(direction.multiplyScalar(reach * 1.25)), centre);
+}
+
 // Any click on something that belongs to an object (a Data group or row, a Finding, a part in 3D)
 // brings that object in front of the camera. One with no 3D part shows the whole equipment.
 function showObject(path) {
@@ -2208,12 +2248,21 @@ function wireExportMenu() {
   });
 }
 
+// Delta and Record say how much there is behind them, so they are worth a click.
+function renderTabCounts() {
+  const changes = activeDelta()?.changes.length ?? 0;
+  const decisions = Object.keys(state.decisions).length;
+  $("deltaCount").textContent = changes ? String(changes) : "";
+  $("recordCount").textContent = decisions ? String(decisions) : "";
+}
+
 // How far the review is, always in sight: values the engineer has decided against values left in the queue.
 function renderProgress() {
   const known = valuesOf(state.eq).filter(({ v }) => v && v.value !== null && v.value !== undefined);
   const checked = known.filter(({ v }) => v.review !== "draft").length;
   const left = state.queue.length;
   const approved = state.eq.status === "APPROVED";
+  renderTabCounts();
   $("introText").innerHTML = approved
     ? `Checked and signed off${state.signed?.by ? ` by <b>${escapeHtml(state.signed.by)}</b> · ${escapeHtml(dateTime(state.signed.at))}` : ""} · ${escapeHtml(state.rev)}: every value is approved or corrected by the engineer.`
     : state.reopened
@@ -2258,6 +2307,7 @@ async function loadRevisionData() {
   closeDrawing(); // its page belongs to the previous drawing
   await applyEquipment(await api(`/api/${state.tag}/${state.rev}/equipment`));
   state.deltas = await api(`/api/${state.tag}/deltas`);
+  renderTabCounts();
   renderDelta();
   await loadMeshes();
 }
@@ -2284,14 +2334,6 @@ function renderSteps() {
   $("stepSign").classList.toggle("ready", !approved && done.review);
   $("stepSign").title = approved ? "This revision is signed off" : done.review ? "Nothing left to check: sign off the revision" : `${state.queue.length} value(s) still to check before signing off`;
 }
-// One line under the tabs: what this tab is for and what to do in it.
-const TAB_HINTS = {
-  data: "Every value the program read, grouped by part. Click a row to see where it was read.",
-  review: "The values the program is not sure about. Confirm, correct or fill in each one, then sign off.",
-  findings: "Places where two readings disagree. Compare them and choose the right one.",
-  delta: "What changed between the two revisions of the drawing, part by part.",
-  history: "Who read, checked and signed what, and when.",
-};
 // The address always says what is on screen (equipment, revision, tab and selected part), so a
 // copied link opens the same view: #tag=BF-C-0003&rev=rev2&tab=review&path=nozzles.B1
 function syncUrl() {
@@ -2361,7 +2403,6 @@ async function init() {
     $("filterCount").textContent = "";
     document.querySelector(`nav button[data-tab="${name}"]`).classList.add("active");
     $(`tab-${name}`).classList.add("active");
-    $("tabHint").textContent = TAB_HINTS[name] ?? "";
     renderFilterBar();
     if (state.eq && FILTER_KINDS[name]) (name === "data" ? renderData : renderReview)();
     closeDrawing();
@@ -2378,7 +2419,6 @@ async function init() {
     showTab("review");
     if (state.eq && !state.queue.length && state.eq.status !== "APPROVED") signOff();
   });
-  $("tabHint").textContent = TAB_HINTS.data;
   document.querySelectorAll("nav button[data-tab]").forEach((btn) => btn.addEventListener("click", () => showTab(btn.dataset.tab)));
   // Deep links for the demo: #tag=<TAG>&rev=<rev>&tab=<data|review|findings|delta>
   // A link to an equipment or revision that is not here opens the nearest thing and says so.
