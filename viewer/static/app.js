@@ -3,7 +3,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 
 const REVIEW_THRESHOLD = 0.8;
 const ROLE_COLOURS = { SHELL: 0x9fb3c8, HEAD: 0x8aa4bf, SUPPORT: 0x7d8792, NOZZLE: 0x3d8bd9 };
-const GROUPS = ["shell", "support", "design", "weights"];
+const GROUPS = ["shell", "support", "package", "design", "weights"];
 // Delta tab: colour of each kind of change, how faded the unchanged parts are, and the
 // see-through "ghost" of a part as it is in the other revision (removed, added or moved).
 const STATUS_VAR = { added: "--added", modified: "--changed", removed: "--removed" };
@@ -32,7 +32,7 @@ function valuesOf(eq) {
   const push = (path, v, group) => out.push({ path, v, group });
   push("tag", eq.tag, "general");
   push("equipment_type", eq.equipment_type, "general");
-  for (const g of GROUPS) for (const [k, v] of Object.entries(eq[g])) push(`${g}.${k}`, v, g);
+  for (const g of GROUPS) for (const [k, v] of Object.entries(eq[g] ?? {})) push(`${g}.${k}`, v, g);
   for (const h of eq.heads) for (const [k, v] of Object.entries(h)) if (k !== "position") push(`heads.${h.position}.${k}`, v, "heads");
   for (const n of eq.nozzles) for (const [k, v] of Object.entries(n)) if (k !== "mark") push(`nozzles.${n.mark}.${k}`, v, `nozzle ${n.mark}`);
   return out;

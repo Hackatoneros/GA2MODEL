@@ -19,6 +19,7 @@ from ga2model.schema import Equipment, Value
 
 NOZZLE_FIELDS = ("size_dn", "rating", "facing", "elevation", "orientation", "projection")
 MAIN_FIELDS = ("shell.inner_diameter", "shell.tangent_length", "support.height")
+PACKAGE_FIELDS = ("package.length", "package.width", "package.height")  # machine packages
 SKIP_DIRS = {"cache", "eval", "check", "coverage"}
 REPORT_DIR = OUTPUTS_DIR / "coverage"
 BASELINE_FILE = "baseline.json"
@@ -39,7 +40,7 @@ def _main_value(eq: Equipment, path: str) -> Value:
 def measure(eq: Equipment) -> dict:
     nozzles = eq.nozzles
     fields = {f: (sum(read(getattr(n, f)) for n in nozzles), len(nozzles)) for f in NOZZLE_FIELDS}
-    main = {p: read(_main_value(eq, p)) for p in MAIN_FIELDS}
+    main = {p: read(_main_value(eq, p)) for p in (PACKAGE_FIELDS if eq.mechanical else MAIN_FIELDS)}
     known = sum(r for r, _ in fields.values()) + sum(main.values())
     total = sum(t for _, t in fields.values()) + len(main)
     return {
