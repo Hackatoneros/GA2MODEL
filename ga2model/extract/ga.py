@@ -9,7 +9,14 @@ from ga2model.config import TAG_TYPE_CODES
 from ga2model.extract.bubbles import nozzle_bubbles
 from ga2model.extract.candidates import Candidate
 from ga2model.extract.context import DrawingContext
-from ga2model.extract.courses import bom_courses, bom_rings, chain_rings, course_candidates
+from ga2model.extract.courses import (
+    bom_courses,
+    bom_rings,
+    chain_rings,
+    course_candidates,
+    lying_rings,
+    side_rings,
+)
 from ga2model.extract.covers import cover_candidates
 from ga2model.extract.dims import dimension_candidates, leg_layout_candidates
 from ga2model.extract.frames import frame_candidates
@@ -219,6 +226,8 @@ def read_pages(pages: list[Page]) -> list[Candidate]:
     found += head_thickness(pages, _best(found, "equipment_type") == HORIZONTAL_VESSEL)
     rings = [ring for page in pages if page.has_text for ring in bom_rings(page)]
     rings = rings or [ring for page in pages if page.has_text for ring in chain_rings(page)]
+    rings = rings or [ring for page in pages if page.has_text for ring in side_rings(page)]
+    rings = rings or [ring for page in pages if page.has_text for ring in lying_rings(page)]
     length, height = (
         _number(_best(found, "shell.tangent_length")),
         _number(_best(found, "support.height")),
