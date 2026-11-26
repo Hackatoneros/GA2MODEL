@@ -51,6 +51,11 @@ HEAD_DEPTH_RATIO = {
     "dome": 0.134,  # crown radius = diameter, the middle of API 650's 0.8 D to 1.2 D
 }
 DEFAULT_HEAD_KIND = "ellipsoidal_2_1"
+# Storage tanks: a fixed cone roof at the API 650 minimum slope of 1:16 (rise = radius / 16)
+# and a flat bottom, unless the documents say otherwise.
+TANK = "tank"
+TANK_HEAD_KINDS = {"top": "conical", "bottom": "flat"}
+TANK_CONE_ROOF_RATIO = 1 / 32
 DEFAULT_EQUIPMENT_TYPE = "vertical_vessel"
 DEFAULT_SHELL_THICKNESS_MM = 12.0
 # Placeholders of last resort: the geometry cannot be built without them, so a missing
@@ -535,7 +540,13 @@ def _derive(eq: Equipment) -> None:
         if crown.number:
             note = "a roof sphere radius is written: dome roof"
             _fill(eq, f"heads.{position}.kind", _derived("dome", None, [crown], note))
-        _fill(eq, f"heads.{position}.kind", _default(DEFAULT_HEAD_KIND, None, "not found"))
+        tank = eq.equipment_type.value == TANK
+        kind, note = (
+            (TANK_HEAD_KINDS[position], "not found: tank cone roof 1:16 / flat bottom")
+            if tank
+            else (DEFAULT_HEAD_KIND, "not found")
+        )
+        _fill(eq, f"heads.{position}.kind", _default(kind, None, note))
         head = find_head(eq, position)
         if head.kind.value == "dome" and crown.number and diameter.number:
             rise = crown.number - math.sqrt(crown.number**2 - (diameter.number / 2) ** 2)
@@ -543,6 +554,8 @@ def _derive(eq: Equipment) -> None:
             rise_value = _derived(round(rise, 1), "mm", [crown, diameter], note)
             _fill(eq, f"heads.{position}.depth", rise_value)
         ratio = HEAD_DEPTH_RATIO.get(str(head.kind.value), HEAD_DEPTH_RATIO[DEFAULT_HEAD_KIND])
+        if tank and head.kind.value == "conical":
+            ratio = TANK_CONE_ROOF_RATIO
         if diameter.number is not None:
             note = f"{head.kind.value}: depth = {ratio} x ID"
             depth = round(diameter.number * ratio, 1)
