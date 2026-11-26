@@ -215,11 +215,15 @@ function showEvidence(path, value) {
     <div>${checks}</div>${otherReadingNote(path)}${evidenceBlock("Value", value)}${valueAt(path) ? whyBox(path) + noteBox(path) : ""}`;
   wireNotes(box);
   wireWhy(box);
+  // The crop opens the whole drawing at that place, like the pictures of the Review cards.
+  if (valueAt(path)) box.querySelector("img")?.addEventListener("click", () => openDrawing(valueName(path), [path]));
+  box.classList.toggle("can-open", Boolean(valueAt(path)));
   box.classList.remove("hidden");
 }
 function showChangeEvidence(change) {
   const box = $("evidence");
   state.evidencePath = null;
+  box.classList.remove("can-open");
   box.innerHTML = `<button class="close" onclick="this.parentElement.classList.add('hidden')">✕</button>
     <b>${escapeHtml(change.summary)}</b>
     <div class="evidence-pair">${evidenceBlock("Before", change.old)}${evidenceBlock("After", change.new)}</div>`;
@@ -334,10 +338,6 @@ const closeDrawing = () => {
 document.addEventListener("pointerdown", (e) => {
   if (drawingOpen() && !besideDrawing() && !e.target.closest("#drawing, #evidence, .show-drawing, .see-both")) closeDrawing();
 });
-const closeBigCard = () => document.querySelector(".card.big")?.classList.remove("big");
-document.addEventListener("pointerdown", (e) => {
-  if (!e.target.closest(".card.big, dialog")) closeBigCard();
-});
 const drawingOpen = () => !drawingBox().classList.contains("hidden");
 
 // Opening the drawing or the comparison closes an open value card: one panel at a time.
@@ -345,8 +345,7 @@ const closeEvidence = () => $("evidence").classList.add("hidden");
 // Esc closes what is on top: the drawing, then the value card, then the part panel.
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
-  if (document.querySelector(".card.big")) closeBigCard();
-  else if (drawingOpen()) closeDrawing();
+  if (drawingOpen()) closeDrawing();
   else if (!$("evidence").classList.contains("hidden")) closeEvidence();
   else $("selection").classList.add("hidden");
 });
@@ -1260,9 +1259,9 @@ function renderReview() {
   });
   $("tab-review").querySelectorAll(".card[data-path]").forEach((card) => {
     card.addEventListener("click", (e) => {
-      // The picture is small in the list: a click brings the whole card to the middle of the screen,
-      // picture large, with its Confirm button. Click it again, outside, or Esc to put it back.
-      if (e.target.closest("img")) return card.classList.toggle("big");
+      // The picture is a tight crop: a click opens the whole drawing beside the 3D, centred on where
+      // the value was read with the drawing around it, and the card stays here to confirm it.
+      if (e.target.closest("img")) return openDrawing(valueName(card.dataset.path), [card.dataset.path]);
       if (!e.target.closest("button, input, summary")) showObject(card.dataset.path);
     });
     card.querySelector(".actions input")?.addEventListener("input", (e) => typedNote(card, numberProblem(card.dataset.path, e.target.value.trim())));
