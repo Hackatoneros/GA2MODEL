@@ -80,6 +80,12 @@ have no shell, heads or support; they use package.* and connection coordinates:
   there, measured from the labelled panel when it is drawn, inferred at the seal chamber when
   it is not. Never leave a connection the drawing shows (or labels the place of) on the
   template.
+- DETAIL SKETCHES are evidence of where a connection is: an isometric of a seal plan (a box
+  titled "PLAN-11" with bubbles N1, RO, N3, N2 on its piping), a section or a detail shows which
+  part each mark is on (the discharge flange, the seal gland where the shaft leaves the casing,
+  a vent on top of the loop). Look at every detail on the sheets (view_page, then zoom) and
+  place each connection it shows on that part of the 3D, at the front / plan view's scale:
+  basis inferred (or measured when the part is dimensioned), and say which detail you used.
 FRAME OF A PACKAGE: X along the shaft from the end of the base drawn on the left of the front
 view; Y across it, centred on the base, +Y the side the plan view draws on top; Z up from the
 bottom of the base (the package.* sizes and heights). Connection x, y, z are offsets from the
