@@ -85,11 +85,22 @@ def score_page() -> FileResponse:
 def tags() -> list[dict]:
     if not OUTPUTS_DIR.exists():
         return []
-    return [
-        {"tag": d.name, "revisions": _revisions(d)}
-        for d in sorted(OUTPUTS_DIR.iterdir())
-        if d.is_dir() and _revisions(d)
-    ]
+    out = []
+    for d in sorted(OUTPUTS_DIR.iterdir()):
+        if not d.is_dir() or not (revisions := _revisions(d)):
+            continue
+        latest = d / revisions[-1] / EQUIPMENT_FILE
+        out.append(
+            {"tag": d.name, "revisions": revisions, **_summary(latest, latest.stat().st_mtime)}
+        )
+    return out
+
+
+@lru_cache(maxsize=64)
+def _summary(path: Path, mtime: float) -> dict:
+    """What the picker shows of an equipment, from its latest revision: kind, status, queue."""
+    eq = load_equipment(path.parent)
+    return {"type": eq.equipment_type.value, "status": eq.status, "pending": len(review_queue(eq))}
 
 
 @app.get("/api/{tag}/{rev}/equipment")

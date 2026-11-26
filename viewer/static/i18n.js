@@ -270,6 +270,39 @@ const EXACT = {
   "unchanged (faded)": "sin cambios (atenuado)",
   // legends
   "to check: values still to review": "por revisar: valores pendientes",
+  approved: "aprobado",
+  "The review, step by step": "La revisión, paso a paso",
+  "Sign off the revision, once nothing is left to check": "Firma la revisión cuando no quede nada por revisar",
+  "This revision is signed off": "Esta revisión está firmada",
+  "Nothing left to check: sign off the revision": "No queda nada por revisar: firma la revisión",
+  "Search: a nozzle mark, a value name, a number": "Buscar: una marca de boquilla, un valor, un número",
+  All: "Todo",
+  Doubtful: "Dudosos",
+  "Nozzles only": "Solo boquillas",
+  "To fill in": "Por rellenar",
+  "To confirm": "Por confirmar",
+  "Nothing matches the search.": "Nada coincide con la búsqueda.",
+  "Fill in saves what you type as a value given by the engineer. It can be undone from the value's card in Data.": "Rellenar guarda lo que escribas como un valor dado por el ingeniero. Se puede deshacer desde la tarjeta del valor en Datos.",
+  "Confirm keeps this value and records it as approved by you. Type another value to save it as your correction. Either can be undone from the value's card in Data.":
+    "Confirmar mantiene este valor y lo registra como aprobado por ti. Escribe otro valor para guardarlo como tu corrección. Las dos cosas se pueden deshacer desde la tarjeta del valor en Datos.",
+  "Parts of the 3D model": "Piezas del modelo 3D",
+  "Click a part to see its values": "Pulsa una pieza para ver sus valores",
+  heads: "fondos",
+  support: "soporte",
+  nozzles: "boquillas",
+  machine: "máquina",
+  driver: "accionamiento",
+  gearbox: "reductor",
+  coupling: "acoplamiento",
+  Fit: "Encajar",
+  Front: "Alzado",
+  Plan: "Planta",
+  Side: "Perfil",
+  "The whole equipment, from the usual corner": "El equipo entero, desde la esquina habitual",
+  "Front view, as the elevation of the drawing": "Vista de alzado, como en el plano",
+  "Plan view, from above": "Vista en planta, desde arriba",
+  "Side view": "Vista de perfil",
+  "Scale at the centre of the view": "Escala en el centro de la vista",
   "Pump / compressor package: base, driver and casing sizes are typical proportions on the shaft line read from the drawing; connections stand at their drawing positions where the drawing gives them. Check the amber parts in Review.":
     "Paquete de bomba / compresor: los tamaños de la base, el accionamiento y la carcasa son proporciones típicas sobre la línea de eje leída del plano; las conexiones están en su posición del plano cuando el plano la da. Revisa las piezas en ámbar en Revisión.",
   "marked as wrong by the engineer": "marcado como erróneo por el ingeniero",
@@ -382,6 +415,17 @@ Object.assign(EXACT, {
 });
 const reason = (why) => why.replace(/\(([^()]+)\)/, (all, inside) => (REASONS[inside] ? `(${REASONS[inside]})` : all));
 
+// Why a value waits in Review.
+const WHY = {
+  "it was marked as wrong": "se marcó como erróneo",
+  "it changed since it was reviewed in an earlier revision": "cambió desde que se revisó en una revisión anterior",
+  "nobody read it, and the 3D cannot be built without it": "nadie lo leyó, y sin él no se puede construir el 3D",
+  "nobody read it": "nadie lo leyó",
+  "nobody read it: the 3D uses an assumed value": "nadie lo leyó: el 3D usa un valor supuesto",
+  "two readings disagree": "dos lecturas no coinciden",
+  "the 3D had to adapt it": "el 3D tuvo que adaptarlo",
+};
+
 const s = (n) => (Number(n) === 1 ? "" : "s");
 const es = (n) => (Number(n) === 1 ? "" : "es");
 // Texts with numbers or names inside: [pattern, how to say it]. `t` translates a captured piece.
@@ -422,6 +466,9 @@ const PATTERNS = [
   [/^(\d+) change\(s\) with no 3D part: (.*)$/, (n, rest) => `${n} cambio${s(n)} sin pieza 3D: ${rest}`],
   [/^(\d+) (added|modified|removed)$/, (n, k) => `${n} ${{ added: "añadidos", modified: "modificados", removed: "eliminados" }[k]}`],
   [/^see-through: as in (.+)$/, (rev) => `transparente: como en ${rev}`],
+  [/^(\d+) of (\d+)$/, (a, b) => `${a} de ${b}`],
+  [/^(\d+) value\(s\) still to check before signing off$/, (n) => `Quedan ${n} valores por revisar antes de firmar`],
+  [/^In the queue because (.+)\.$/, (why) => `Está en la cola porque ${WHY[why] ?? why.replace(/^the reading is not sure enough \((\d+)%, under (\d+)%\)$/, "la lectura no es lo bastante segura ($1%, por debajo de $2%)")}.`],
   [/^: (\d+) changes? in (\d+) objects?\.$/, (a, b) => `: ${a} cambio${s(a)} en ${b} objeto${s(b)}.`],
   [/^(\d+) changes?$/, (n) => `${n} cambio${s(n)}`],
   [/^(\d+) first stated$/, (n) => `${n} indicado${s(n)} por primera vez`],
@@ -511,7 +558,7 @@ const translate = (text) => {
 };
 
 // What is not the viewer's own words: readings, code, typed text, the chat's answers.
-const SKIP = "script, style, pre, code, textarea, option, .dline, .msg, .part-label.nozzle, #tag, #rev";
+const SKIP = "script, style, pre, code, textarea, .dline, .msg, .part-label.nozzle, #rev";
 const ATTRIBUTES = ["title", "placeholder"];
 function translateNode(node) {
   if (node.nodeType === Node.TEXT_NODE) {
@@ -546,6 +593,8 @@ function addSwitch() {
   document.querySelector("header .spacer").before(select);
 }
 
+// For the search box: the words of the screen as they are shown.
+window.ga2modelSay = lang === "es" ? t : (text) => text;
 addSwitch();
 document.documentElement.lang = lang;
 if (lang === "es") {

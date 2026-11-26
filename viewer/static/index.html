@@ -41,13 +41,23 @@
   <main>
     <section id="panel">
       <nav>
-        <button data-tab="data" class="active">Data</button>
-        <button data-tab="review">Review <span id="queueCount" class="pill" title="Values still to check"></span></button>
-        <button data-tab="findings">Findings <span id="findingCount" class="pill" title="Places where two readings disagree, and notes on how the 3D was drawn"></span></button>
-        <button data-tab="delta">Delta</button>
-        <button data-tab="history" title="Review record: who extracted, checked and signed what, and when">Record</button>
+        <div class="steps" title="The review, step by step">
+          <button data-tab="data" class="active"><span class="step-n">1</span>Data</button>
+          <button data-tab="review"><span class="step-n">2</span>Review <span id="queueCount" class="pill" title="Values still to check"></span></button>
+          <button data-tab="findings"><span class="step-n">3</span>Findings <span id="findingCount" class="pill" title="Places where two readings disagree, and notes on how the 3D was drawn"></span></button>
+          <button id="stepSign" title="Sign off the revision, once nothing is left to check"><span class="step-n">4</span>Sign off</button>
+        </div>
+        <div class="more-tabs">
+          <button data-tab="delta">Delta</button>
+          <button data-tab="history" title="Review record: who extracted, checked and signed what, and when">Record</button>
+        </div>
       </nav>
       <p id="tabHint" class="tab-hint"></p>
+      <div id="filterBar" class="filter-bar hidden">
+        <input type="search" id="filterText" placeholder="Search: a nozzle mark, a value name, a number">
+        <span id="filterKinds"></span>
+        <span id="filterCount" class="muted"></span>
+      </div>
       <div id="tab-data" class="tab active"></div>
       <div id="tab-review" class="tab"></div>
       <div id="tab-findings" class="tab"></div>
@@ -59,6 +69,13 @@
       <div id="labels"></div>
       <div id="loading" class="hidden"></div>
       <div id="kindNote" class="overlay hidden"></div>
+      <div id="viewTools">
+        <button class="secondary" data-view="fit" title="The whole equipment, from the usual corner">Fit</button>
+        <button class="secondary" data-view="front" title="Front view, as the elevation of the drawing">Front</button>
+        <button class="secondary" data-view="plan" title="Plan view, from above">Plan</button>
+        <button class="secondary" data-view="side" title="Side view">Side</button>
+        <span id="scaleBar" title="Scale at the centre of the view"><i></i><span></span></span>
+      </div>
       <div id="selection" class="overlay hidden"></div>
       <div id="evidence" class="overlay hidden"></div>
     </section>

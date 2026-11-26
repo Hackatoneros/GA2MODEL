@@ -605,3 +605,29 @@ main:has(#view.with-drawing) #chatPanel { display: none; }
 kbd { font: inherit; border: 1px solid var(--border-strong); border-bottom-width: 2px; border-radius: var(--radius-xs); padding: 0 4px; background: var(--surface); color: var(--text); }
 pre.command { margin: 6px 0; padding: 8px 10px; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm); font: var(--fs-sm) var(--font-mono); white-space: pre-wrap; user-select: all; }
 .card.flash { animation: flash 1.2s ease-out; }
+
+/* ---------- Steps of the review, search and filters, card explanations, view tools ---------- */
+nav { flex-wrap: wrap; align-items: stretch; }
+nav .steps, nav .more-tabs { display: flex; gap: 2px; }
+nav .more-tabs { margin-left: auto; }
+nav .more-tabs button { color: var(--muted); font-size: var(--fs-sm); }
+.step-n { display: inline-flex; align-items: center; justify-content: center; width: 17px; height: 17px; margin-right: 5px; border-radius: 50%; font-size: var(--fs-xs); font-weight: var(--fw-semibold); background: var(--surface-2); border: 1px solid var(--border-strong); color: var(--muted); }
+nav button.active .step-n { background: var(--accent); border-color: var(--accent); color: #fff; }
+nav button.done .step-n { background: var(--ok); border-color: var(--ok); color: #fff; font-size: 0; }
+nav button.done .step-n::after { content: "✓"; font-size: var(--fs-xs); }
+#stepSign { opacity: 0.55; }
+#stepSign.ready, #stepSign.done { opacity: 1; }
+#stepSign.ready .step-n { background: var(--warn); border-color: var(--warn); color: #fff; }
+.filter-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 6px 12px; border-bottom: 1px solid var(--border); background: var(--surface); }
+.filter-bar input { flex: 1; min-width: 150px; min-height: 26px; font: inherit; font-size: var(--fs-sm); padding: 2px 8px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); }
+.filter-bar button { padding: 1px 9px; min-height: 22px; font-size: var(--fs-xs); }
+.filter-bar button.active { border-color: var(--accent); color: var(--accent); background: var(--accent-tint); }
+#filterCount { font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+.queue-why { font-size: var(--fs-xs); color: var(--warn); margin: 2px 0 6px; }
+.implies { font-size: var(--fs-xs); color: var(--muted); margin-top: 6px; }
+#viewTools { position: absolute; left: 12px; bottom: 12px; display: flex; align-items: center; gap: 4px; }
+#viewTools button { padding: 2px 10px; min-height: 24px; font-size: var(--fs-xs); }
+#scaleBar { display: inline-flex; align-items: center; gap: 6px; margin-left: 10px; font-size: var(--fs-xs); color: var(--text); }
+#scaleBar i { display: block; height: 6px; border: 1px solid var(--text); border-top: none; }
+#kindNote { bottom: 44px; }
+header #tag { max-width: 250px; }
