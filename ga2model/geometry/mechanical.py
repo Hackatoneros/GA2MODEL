@@ -30,6 +30,7 @@ TRAIN = {
     "compressor": {"margin": 0.03, "driver": 0.3, "coupling": 0.05, "gear": 0.1, "machine": 0.25},
 }
 TRAIN_ORDER = ("driver", "coupling", "gear", "coupling2", "machine")
+FREE_END_SHARE = 0.2  # of the base past the machine when the driver stands off it
 MIN_DRIVER_SHARE = 0.5  # a machine placed so near the driver end leaves too little: lay it anew
 CASING_SHARE = 0.45  # of a pump's length: the casing; the rest is its bearing housing
 BEARING_RADIUS = 0.35  # of the casing radius
@@ -84,6 +85,7 @@ class Layout:
     shares: dict[str, float]
     machine_centre: float | None  # X, when the process connections place the machine
     radius_cap: float | None  # the casing stays inside the process flanges the table places
+    driver_off: float  # foundation beyond the base at the driver end: the driver stands on it
 
     @property
     def sign(self) -> float:
@@ -143,9 +145,13 @@ def _layout(eq: Equipment, connections: list[Nozzle]) -> Layout:
     sources = eq.package.height.sources
     height_read = bool(sources) and sources[0].method != "default"
     shares = TRAIN.get(kind, TRAIN["pump"])
+    foundation = eq.package.foundation_length.number or 0.0
+    extra = foundation - length
+    off = extra if centre is None and extra >= shares["driver"] * length else 0.0
     return Layout(
-        length, width, height, base, shaft_z, shaft_y, at_start, height_read, shares, centre, cap
-    )
+        length, width, height, base, shaft_z, shaft_y, at_start, height_read, shares, centre, cap,
+        off,
+    )  # fmt: skip
 
 
 def _datum_x(eq: Equipment) -> float:
@@ -174,10 +180,29 @@ def _train_spans(lay: Layout) -> dict[str, tuple[float, float]]:
             spans["driver"] = driver
             return spans
     at = margin
+    if lay.driver_off:  # driver and coupling on their own foundation, before the base
+        spans["driver"] = (margin - lay.driver_off, -sizes["coupling"])
+        spans["coupling"] = (-sizes["coupling"], margin)
+        # The machines left on the base share its length out to the free end.
+        on_base = sum(sizes[n] for n in TRAIN_ORDER[2:])
+        room = total * (1 - 2 * shares["margin"] - FREE_END_SHARE)
+        for name in TRAIN_ORDER[2:]:
+            sizes[name] *= room / on_base
     for name in TRAIN_ORDER:
+        if name in spans:
+            continue
         spans[name] = (at, at + sizes[name])
         at += sizes[name]
     return spans
+
+
+def _driver_foundation(lay: Layout) -> Part:
+    """The block a driver off the base frame stands on, level with the top of the base."""
+    size = (lay.driver_off, lay.width, lay.base)
+    box = Box((lay.x(-lay.driver_off / 2), 0.0, lay.base / 2), size)
+    paths = ["package.foundation_length", "package.base_height"]
+    note = "driver off the base frame: block from the foundation length, level with the base"
+    return Part("Driver foundation", "support", [box], paths, [note])
 
 
 def _feet(lay: Layout, x_mid: float, length: float, radius: float) -> Box:
@@ -206,6 +231,8 @@ def _driver(lay: Layout, span: tuple[float, float]) -> Part:
         box = TERMINAL_BOX * radius
         solids.append(Box((x_mid, lay.shaft_y, top + box / 2), (2 * box, 2 * box, box)))
     paths = ["package.height", "package.shaft_height", "package.shaft_offset", "package.driver_end"]
+    if lay.driver_off:
+        paths.append("package.foundation_length")
     return Part("Driver", "driver", solids, paths, [TEMPLATE_NOTE])
 
 
@@ -386,6 +413,8 @@ def build_mechanical_parts(eq: Equipment) -> list[Part]:
     base = Box((lay.length / 2, 0.0, lay.base / 2), (lay.length, lay.width, lay.base))
     base_paths = ["package.length", "package.width", "package.base_height"]
     parts = [Part("Base frame", "support", [base], base_paths)]
+    if lay.driver_off:
+        parts.append(_driver_foundation(lay))
     spans = _train_spans(lay)
     parts.append(_driver(lay, spans["driver"]))
     parts.append(_coupling(lay, spans["coupling"], "Coupling"))
