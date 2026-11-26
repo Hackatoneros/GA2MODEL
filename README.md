@@ -89,8 +89,10 @@ uv run python -m ga2model.pipeline --all                      # rules -> agents 
 uv run uvicorn viewer.app:app --host 0.0.0.0 --port 8000      # viewer + review queue
 ```
 
-The vision reader that fills the rules' gaps before the agents stays available: `--reader auto`
-(rules + `databricks-claude-opus-5-5` when reachable) or `--reader rules+local` (requires it).
+By default the vision reader fills the rules' gaps before the agents check them (`--reader auto`:
+rules + `databricks-claude-opus-5-5` when reachable); `--reader rules` skips it, `--reader
+rules+local` requires it. The agents may also measure to scale or infer what no dimension gives:
+those values are capped under the review threshold, so the engineer always checks them.
 Another model on the same workspace is one variable away:
 
 ```bash
