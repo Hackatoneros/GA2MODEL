@@ -246,12 +246,6 @@ def _row_candidates(
     raw_row = normalize(text_of(row))
     state = "deleted" if "DELETED" in raw_row else "hold" if "HOLD" in raw_row else "active"
     kind = "surface_sensor" if "SKIN TEMPERATURE" in raw_row else "nozzle"
-    if re.search(
-        r"NAME\s*PLATE|LIFTING|EARTHING|GROUNDING|STIFFENING|SADDLE"
-        r"|SKIRT (?:SUPPORT|ACCESS|VENT|OPENING)",
-        raw_row,
-    ):
-        return []
     row_source = Source(
         document=page.document,
         page=page.number,
@@ -261,6 +255,12 @@ def _row_candidates(
         component="nozzle",
         region_kind="nozzle_schedule",
     )
+    if re.search(
+        r"NAME\s*PLATE|LIFTING|EARTHING|GROUNDING|STIFFENING|SADDLE"
+        r"|SKIRT (?:SUPPORT|ACCESS|VENT|OPENING)|ANCHOR (?:CHAIRS?|BOLTS?)|DECK\s*PLATE\s*SUPPORT",
+        raw_row,
+    ):
+        return [Candidate(f"nozzles.{mark}.kind", "auxiliary", None, row_source, "table")]
     found += [
         Candidate(f"nozzles.{mark}.state", state, None, row_source, "table"),
         Candidate(f"nozzles.{mark}.kind", kind, None, row_source, "table"),
