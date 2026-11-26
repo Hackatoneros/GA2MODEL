@@ -17,7 +17,7 @@ import re
 from ga2model.extract.candidates import Candidate
 from ga2model.extract.units import normalize
 from ga2model.extract.vocab import NOZZLE_MARK, clean_mark
-from ga2model.ingest import Circle, Page, Segment, Token
+from ga2model.ingest import Circle, Page, Segment, Token, union_bbox
 from ga2model.schema import Source
 
 RIM_TOL = 0.08  # stub start within this fraction of the radius from the circle
@@ -38,6 +38,10 @@ WRITTEN_SNAP_DEG = 6.0  # a written angle this close to the measured one names i
 WRITTEN_PLACE_DEG = 12.0  # and it must stand in that direction from the centre
 WRITTEN_RING = (0.8, 2.5)  # within these radii of the view centre
 WRITTEN_ANGLE_BONUS = 0.05
+WRITTEN_ANGLE = re.compile(r"(\d{1,3}(?:[.,]\d+)?)°")
+BESIDE_HEIGHTS = 6.0  # a bubble stack sits this many text heights from its angle at most
+BESIDE_DEG = 15.0  # and in the same direction from the view centre
+BESIDE_ANGLE_BONUS = 0.0
 # Plan views whose vessel circle is not a drawn curve: labels give the centre, drawing the radius.
 MIN_CROSS_PT = 40.0  # 0° and 180° labels at least this far apart
 CROSS_TOL = 0.15  # 90° / 270° label distance from the centre, as a share of the 0-180 span
@@ -376,6 +380,55 @@ def _head_nozzle_candidates(
     return found
 
 
+def _beside_written_angle(page: Page, circle: Circle, mark: Token) -> tuple[float, Token] | None:
+    """(angle, its label) of the angle written nearest a mark's bubble, in the same direction
+    from the view centre: drawings stack the marks of a direction next to its angle (`A1 L6`
+    over `0°`, `L7 V1 L8 S1` beside `90°`, `260° M1`). Read only for a bubble no stub
+    explains: in a crowded view the nearest label can belong to the next direction."""
+    best = None
+    reach = BESIDE_HEIGHTS * mark.height
+    mark_bearing = _bearing(circle, mark.cx, mark.cy)
+    for token in page.tokens:
+        match = WRITTEN_ANGLE.fullmatch(normalize(token.text))
+        if not match:
+            continue
+        label_distance = _distance(circle, token.cx, token.cy)
+        if not WRITTEN_RING[0] <= label_distance / circle.r <= WRITTEN_RING[1]:
+            continue
+        gap = math.hypot(mark.cx - token.cx, mark.cy - token.cy)
+        if gap > reach:
+            continue
+        if _angle_gap(_bearing(circle, token.cx, token.cy), mark_bearing) > BESIDE_DEG:
+            continue
+        if best is None or gap < best[0]:
+            best = (gap, float(match.group(1).replace(",", ".")) % 360, token)
+    return (best[1], best[2]) if best else None
+
+
+def _beside_candidate(
+    page: Page, circle: Circle, mark: str, token: Token, angle: float, label: Token
+) -> Candidate:
+    source = Source(
+        document=page.document,
+        page=page.number,
+        bbox=union_bbox([token.bbox, label.bbox]),
+        raw_text=f"{mark}: {angle:g}° written beside its bubble",
+        method="vector",
+        component="nozzle",
+        region_kind="drawing",
+        reference="plan_zero",
+        view_bbox=(
+            circle.cx - 2 * circle.r,
+            circle.cy - 2 * circle.r,
+            circle.cx + 2 * circle.r,
+            circle.cy + 2 * circle.r,
+        ),
+    )
+    return Candidate(
+        f"nozzles.{mark}.orientation", angle, "deg", source, "plan_angle", BESIDE_ANGLE_BONUS
+    )
+
+
 def read_plan_views(page: Page, allowed_marks: set[str] | None = None) -> list[Candidate]:
     """Read each labelled plan/section on a GA independently."""
     from ga2model.extract.nozzle_positions import nozzle_marks
@@ -418,6 +471,9 @@ def read_plan_views(page: Page, allowed_marks: set[str] | None = None) -> list[C
         circle, stubs = min(nearby, key=lambda v: _distance(v[0], token.cx, token.cy) / v[0].r)
         hit = _stub_for(circle, stubs, token)
         if hit is None:
+            beside = _beside_written_angle(page, circle, token)
+            if beside is not None:
+                found.append(_beside_candidate(page, circle, mark, token, *beside))
             continue
         bearing, bonus = hit
         zero, sense = _frame(circle, page.tokens)

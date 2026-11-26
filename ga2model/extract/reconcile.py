@@ -62,6 +62,9 @@ DEFAULT_PROJECTION_OUTSIDE_MM = 200.0  # flange face beyond the shell outer surf
 HEAD_NOZZLE_OFFSET_RATIO = 0.5  # of the outer radius
 MIN_STANDOUTS = 3  # read standouts needed to tell what a schedule measures them from
 FRAME_MATCHES = 3  # nozzles a page must match another document on to take its elevation frame
+MIN_SIDE_GAP_PT = 100.0  # label columns this far apart sit on the two sides of the vessel
+EAST_DEG, WEST_DEG = 90.0, 270.0
+MIN_SIDE_LABELS = 2
 DEFAULT_CONFIDENCE = 0.2
 # Machine packages: readings of vessel parts on their drawings (a motor's Ø, a "head" note) are
 # noise, and the envelope defaults below only stand until the drawing gives the real size.
@@ -403,6 +406,12 @@ def _derive(eq: Equipment) -> None:
     _fill(eq, "shell.inner_diameter", _default(PLACEHOLDER_INNER_DIAMETER_MM, "mm", "placeholder"))
     _fill(eq, "shell.tangent_length", _default(PLACEHOLDER_TANGENT_LENGTH_MM, "mm", "placeholder"))
     _derive_support(eq)
+    if eq.design.material.known:  # a course without its own grade is of the shell material
+        for number, course in enumerate(eq.shell.courses, start=1):
+            if not course.material.known:
+                note = "course material not stated: shell material"
+                derived = _derived(eq.design.material.value, None, [eq.design.material], note)
+                _fill(eq, f"shell.courses.{number}.material", derived)
     diameter = eq.shell.inner_diameter
     for position in ("top", "bottom"):
         _fill(eq, f"heads.{position}.kind", _default(DEFAULT_HEAD_KIND, None, "not found"))
@@ -461,6 +470,48 @@ def _standout_from_tangent(eq: Equipment, nozzle: Nozzle, axial: bool) -> bool:
     return axial and projection is not None and projection < radius_out
 
 
+def _drawn_sides(eq: Equipment) -> dict[str, float]:
+    """Plan angle of the side each nozzle is drawn on, for nozzles whose orientation is not
+    stated: an elevation view of a vertical vessel is seen looking North, so a nozzle labelled
+    right of the vessel is on the East (90 deg) and one labelled left on the West (270 deg).
+    The labels of one page split in two columns at the widest gap, the vessel between them."""
+    if eq.horizontal:
+        return {}
+    labels: dict[tuple[str, int | None], list[tuple[float, str]]] = defaultdict(list)
+    for nozzle in eq.nozzles:
+        if nozzle.orientation.known or not nozzle.elevation.sources:
+            continue
+        source = nozzle.elevation.sources[0]
+        if source.bbox is None or source.method not in {"pdf_text", "ocr", "vector"}:
+            continue
+        x = (source.bbox[0] + source.bbox[2]) / 2
+        labels[source.document, source.page].append((x, nozzle.mark))
+    sides: dict[str, float] = {}
+    for found in labels.values():
+        found.sort()
+        at = _side_split([x for x, _mark in found])
+        if at is None:
+            continue
+        sides.update({mark: WEST_DEG for _x, mark in found[:at]})
+        sides.update({mark: EAST_DEG for _x, mark in found[at:]})
+    return sides
+
+
+def _side_split(xs: list[float]) -> int | None:
+    """Where sorted label positions split into a left and a right column: at the widest gap,
+    with at least two labels on each side and each column narrower than the gap. A lone
+    label far away (a detail elsewhere on the sheet) is no side of the vessel."""
+    for gap, at in sorted(((xs[i] - xs[i - 1], i) for i in range(1, len(xs))), reverse=True):
+        left, right = xs[:at], xs[at:]
+        if gap < MIN_SIDE_GAP_PT:
+            return None
+        if min(len(left), len(right)) < MIN_SIDE_LABELS:
+            continue
+        if max(left[-1] - left[0], right[-1] - right[0]) < gap:
+            return at
+    return None
+
+
 def _derive_nozzles(eq: Equipment) -> None:
     tls = _tangent_lines(eq)
     radius_out = None
@@ -468,6 +519,7 @@ def _derive_nozzles(eq: Equipment) -> None:
         radius_out = eq.shell.inner_diameter.number / 2 + eq.shell.thickness.number
     head_nozzles = {"top_head": 0, "bottom_head": 0}
     axial = _axial_standouts(eq, radius_out)
+    drawn_side = _drawn_sides(eq)
     for nozzle in eq.nozzles:
         base = f"nozzles.{nozzle.mark}"
         if nozzle.state.value == "deleted":
@@ -523,6 +575,10 @@ def _derive_nozzles(eq: Equipment) -> None:
             offset = 0.0 if first else round(radius_out or 0.0) * HEAD_NOZZLE_OFFSET_RATIO
             head_nozzles[location] += 1
             _fill(eq, f"{base}.offset", _default(offset, "mm", "head nozzle position not found"))
+        side = drawn_side.get(nozzle.mark)
+        if side is not None:
+            note = "not stated: side it is drawn on in the elevation view"
+            _fill(eq, f"{base}.orientation", _default(side, "deg", note))
         _fill(eq, f"{base}.orientation", _default(0.0, "deg", "not found"))
     eq.nozzles.sort(key=lambda n: (len(n.mark), n.mark))
 
@@ -577,7 +633,40 @@ def _check(eq: Equipment, value: Value, path: str, ok: bool, name: str, message:
     )
 
 
+def _check_courses(eq: Equipment) -> None:
+    """Courses stack along their whole part: their lengths add up to the TL-TL (shell) or to
+    the support height (skirt). If not, a course was missed or misread: every course length
+    loses confidence and one warning says by how much."""
+    for group, total, name in (
+        ("shell", eq.shell.tangent_length, "TL-TL"),
+        ("support", eq.support.height, "skirt height"),
+    ):
+        lengths = [course.length for course in getattr(eq, group).courses]
+        if not lengths or total.number is None or any(v.number is None for v in lengths):
+            continue
+        summed = sum(v.number for v in lengths)
+        check = f"courses add up to the {name}"
+        ok = _agree(summed, total.number)
+        for value in lengths:
+            was_failed = f"fail: {check}" in value.checks
+            value.checks = [c for c in value.checks if not c.endswith(check)]
+            value.checks.append(f"{'ok' if ok else 'fail'}: {check}")
+            if not ok and not was_failed:
+                value.confidence = round(value.confidence * CHECK_FAIL_FACTOR, 3)
+        if not ok:
+            message = f"{group} courses add up to {summed:g} mm, the {name} is {total.number:g} mm"
+            eq.findings.append(
+                Finding(
+                    path=f"{group}.courses.1.length",
+                    severity="warning",
+                    message=message,
+                    sources=[s for v in lengths for s in v.sources],
+                )
+            )
+
+
 def _run_checks(eq: Equipment) -> None:
+    _check_courses(eq)
     tls = _tangent_lines(eq)
     for nozzle in eq.nozzles:
         path = f"nozzles.{nozzle.mark}"
@@ -613,6 +702,7 @@ def refresh_derived(eq: Equipment) -> Equipment:
     """Recompute automatic dependants after an engineer changes their inputs."""
     paths = ["support.height", "support.spacing"]
     paths += [f"heads.{h.position}.depth" for h in eq.heads]
+    paths += [f"shell.courses.{n}.material" for n in range(1, len(eq.shell.courses) + 1)]
     paths += [
         f"nozzles.{n.mark}.{field}"
         for n in eq.nozzles
@@ -631,6 +721,8 @@ def refresh_derived(eq: Equipment) -> Equipment:
         *(f"nozzles.{n.mark}.{field}" for n in eq.nozzles for field in ("size_dn", "elevation")),
         "weights.operating",
         "weights.test",
+        "shell.courses.1.length",
+        "support.courses.1.length",
     }
     eq.findings = [f for f in eq.findings if f.severity != "warning" or f.path not in checked]
     if eq.mechanical:

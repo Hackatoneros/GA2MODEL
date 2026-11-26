@@ -53,7 +53,12 @@ function valuesOf(eq) {
   const push = (path, v, group) => out.push({ path, v, group });
   push("tag", eq.tag, "general");
   push("equipment_type", eq.equipment_type, "general");
-  for (const g of GROUPS) for (const [k, v] of Object.entries(eq[g] ?? {})) push(`${g}.${k}`, v, g);
+  for (const g of GROUPS) for (const [k, v] of Object.entries(eq[g] ?? {})) if (k !== "courses") push(`${g}.${k}`, v, g);
+  // Shell and skirt courses, numbered from the bottom like their schema paths.
+  for (const g of ["shell", "support"])
+    (eq[g]?.courses || []).forEach((c, i) => {
+      for (const [k, v] of Object.entries(c)) push(`${g}.courses.${i + 1}.${k}`, v, `${g} course ${i + 1}`);
+    });
   for (const h of eq.heads) for (const [k, v] of Object.entries(h)) if (k !== "position") push(`heads.${h.position}.${k}`, v, "heads");
   for (const n of eq.nozzles) for (const [k, v] of Object.entries(n)) if (k !== "mark") push(`nozzles.${n.mark}.${k}`, v, `nozzle ${n.mark}`);
   return out;
@@ -112,7 +117,7 @@ const DRAWING_FIT_PAD = 2.5; // how many times the marked area to show around it
 const DRAWING_CONTEXT_PT = 320; // never show less than this much drawing across (about 11 cm of sheet)
 const DRAWING_FLIGHT_MS = 650;
 const DRAWING_PULL_BACK = 1.8; // how far the flight pulls back halfway, when the value is elsewhere
-const drawing = { pages: [], index: 0, zoom: 1, title: "" };
+const drawing = { pages: [], index: 0, title: "" };
 
 // Every value of the part that was read at a place on a drawing, grouped by document page.
 function drawingPages(paths) {
@@ -174,11 +179,15 @@ function drawingBox() {
 const closeDrawing = () => drawingBox().classList.add("hidden");
 // A click anywhere else (the list, the 3D, the tabs) closes the drawing. The value card it opens stays usable.
 document.addEventListener("pointerdown", (e) => {
-  if (drawingOpen() && !e.target.closest("#drawing, #evidence, .show-drawing")) closeDrawing();
+  if (drawingOpen() && !e.target.closest("#drawing, #evidence, .show-drawing, .see-both")) closeDrawing();
 });
 const drawingOpen = () => !drawingBox().classList.contains("hidden");
 
+// Opening the drawing or the comparison closes an open value card: one panel at a time.
+const closeEvidence = () => $("evidence").classList.add("hidden");
+
 function openDrawing(name, paths) {
+  closeEvidence();
   drawing.pages = drawingPages(paths);
   drawing.index = 0;
   drawing.title = name;
@@ -228,16 +237,8 @@ function renderDrawing() {
   const stage = box.querySelector(".drawing-stage");
   const img = stage.querySelector("img");
   img.addEventListener("load", () => {
-    const w = img.naturalWidth;
-    const h = img.naturalHeight;
     stage.querySelectorAll(".mark").forEach((el) => {
-      const [x0, y0, x1, y1] = current.marks[el.dataset.i].bbox;
-      Object.assign(el.style, {
-        left: `${((x0 * PT_TO_PX) / w) * 100}%`,
-        top: `${((y0 * PT_TO_PX) / h) * 100}%`,
-        width: `${(((x1 - x0) * PT_TO_PX) / w) * 100}%`,
-        height: `${(((y1 - y0) * PT_TO_PX) / h) * 100}%`,
-      });
+      placeMark(el, current.marks[el.dataset.i].bbox, img);
       el.addEventListener("click", (e) => {
         e.stopPropagation();
         const { path } = current.marks[el.dataset.i];
@@ -270,6 +271,10 @@ function renderDrawing() {
   box.querySelector('[data-zoom="fit"]').addEventListener("click", () => fitDrawing(scroll, stage, img, current, true));
   box.querySelector('[data-zoom="in"]').addEventListener("click", () => zoomDrawing(scroll, stage, img, 1.4));
   box.querySelector('[data-zoom="out"]').addEventListener("click", () => zoomDrawing(scroll, stage, img, 1 / 1.4));
+  wireDrawing(scroll, stage, img);
+}
+
+function wireDrawing(scroll, stage, img) {
   scroll.addEventListener(
     "wheel",
     (e) => {
@@ -300,23 +305,33 @@ function renderDrawing() {
   scroll.addEventListener("pointercancel", stop);
 }
 
+function placeMark(el, bbox, img) {
+  const [x0, y0, x1, y1] = bbox;
+  Object.assign(el.style, {
+    left: `${((x0 * PT_TO_PX) / img.naturalWidth) * 100}%`,
+    top: `${((y0 * PT_TO_PX) / img.naturalHeight) * 100}%`,
+    width: `${(((x1 - x0) * PT_TO_PX) / img.naturalWidth) * 100}%`,
+    height: `${(((y1 - y0) * PT_TO_PX) / img.naturalHeight) * 100}%`,
+  });
+}
+
 function setDrawingZoom(stage, img, zoom) {
   // Never smaller than the whole page in the panel, never more than DRAWING_MAX_ZOOM x the image.
   const scroll = stage.parentElement;
   const whole = Math.min(scroll.clientWidth / img.naturalWidth, scroll.clientHeight / img.naturalHeight);
-  drawing.zoom = Math.min(Math.max(zoom, whole), DRAWING_MAX_ZOOM);
-  stage.style.width = `${img.naturalWidth * drawing.zoom}px`;
-  stage.style.height = `${img.naturalHeight * drawing.zoom}px`;
+  stage.zoom = Math.min(Math.max(zoom, whole), DRAWING_MAX_ZOOM);
+  stage.style.width = `${img.naturalWidth * stage.zoom}px`;
+  stage.style.height = `${img.naturalHeight * stage.zoom}px`;
 }
 
 function zoomDrawing(scroll, stage, img, factor, cx = scroll.clientWidth / 2, cy = scroll.clientHeight / 2) {
   drawing.flight = null; // the user takes over
-  const before = drawing.zoom;
+  const before = stage.zoom;
   const px = (scroll.scrollLeft + cx) / before;
   const py = (scroll.scrollTop + cy) / before;
   setDrawingZoom(stage, img, before * factor);
-  scroll.scrollLeft = px * drawing.zoom - cx;
-  scroll.scrollTop = py * drawing.zoom - cy;
+  scroll.scrollLeft = px * stage.zoom - cx;
+  scroll.scrollTop = py * stage.zoom - cy;
 }
 
 // Show the marked values with some drawing around them, centred. Never closer than
@@ -334,7 +349,7 @@ function fitDrawing(scroll, stage, img, page, animate = false) {
   if (!animate) return placeDrawing(scroll, stage, img, zoom, centre);
   // A short flight: pull back a little when the value is somewhere else on the sheet, then go in,
   // so the eye follows where it moves.
-  const from = { zoom: drawing.zoom, x: (scroll.scrollLeft + scroll.clientWidth / 2) / drawing.zoom, y: (scroll.scrollTop + scroll.clientHeight / 2) / drawing.zoom };
+  const from = { zoom: stage.zoom, x: (scroll.scrollLeft + scroll.clientWidth / 2) / stage.zoom, y: (scroll.scrollTop + scroll.clientHeight / 2) / stage.zoom };
   const far = Math.hypot(centre.x - from.x, centre.y - from.y) > region / 2;
   const dip = far ? Math.log(DRAWING_PULL_BACK) : 0;
   const token = (drawing.flight = {});
@@ -352,8 +367,8 @@ function fitDrawing(scroll, stage, img, page, animate = false) {
 
 function placeDrawing(scroll, stage, img, zoom, centre) {
   setDrawingZoom(stage, img, zoom);
-  scroll.scrollLeft = centre.x * drawing.zoom - scroll.clientWidth / 2;
-  scroll.scrollTop = centre.y * drawing.zoom - scroll.clientHeight / 2;
+  scroll.scrollLeft = centre.x * stage.zoom - scroll.clientWidth / 2;
+  scroll.scrollTop = centre.y * stage.zoom - scroll.clientHeight / 2;
 }
 
 // ---------- tabs ----------
@@ -629,17 +644,148 @@ function renderReview() {
   });
 }
 
+// A conflict reads "path: A (docs) vs B (docs)[ (older document)]" (ga2model/extract/reconcile.py),
+// with the sources of A first and those of B last.
+const DOC_FILE = String.raw`[^,()]+?\.(?:pdf|png|jpe?g|tiff?|xlsx?|xlsm)`;
+const DOC_LIST = `${DOC_FILE}(?:, ${DOC_FILE})*`;
+const CONFLICT_RE = new RegExp(String.raw`^[^:]+: (.+) \((${DOC_LIST})\) vs (.+) \((${DOC_LIST})\)( \(older document\))?$`, "i");
+// "600.0 DN" -> "600 DN", "340.0 deg" -> "340°", "ellipsoidal_2_1" -> "ellipsoidal 2:1".
+const plainText = (t) =>
+  t
+    .replace(/(\d)\.0\b/g, "$1")
+    .replace(/ deg$/, "°")
+    .replace(/_(\d+)_(\d+)$/, " $1:$2")
+    .replaceAll("_", " ");
+function conflictSides(f) {
+  const m = f.message.match(CONFLICT_RE);
+  if (!m) return null;
+  const side = (value, docs, pick) => {
+    const names = docs.split(", ");
+    const from = (f.sources || []).filter((s) => names.includes(s.document));
+    return { raw: value, value: plainText(value), docs: names, source: pick(from), where: [...new Set(names.map(docKind))].join(" + ") };
+  };
+  return { a: side(m[1], m[2], (l) => l[0]), b: side(m[3], m[4], (l) => l[l.length - 1]), older: !!m[5] };
+}
+const choiceText = (v, raw) => (typeof v.value === "number" ? String(parseFloat(raw)) : raw);
+// Which document the 3D uses now, by its value: the pipeline picked A, but a decision may have
+// changed it (approving keeps whatever value is there, so the value is what counts).
+function chosenSide(path, { a, b }) {
+  const v = valueAt(path);
+  const byYou = v?.review === "approved" || v?.review === "corrected";
+  if (!v || !byYou) return { side: "a", byYou: false };
+  const side = [a, b].find((s) => choiceText(v, s.raw) === String(v.value));
+  return { side: side === a ? "a" : side === b ? "b" : null, byYou };
+}
+// One line per document: what it says and, for the one the 3D uses, a tag; for the other, a button.
+function sideLine(f, i, sides, key) {
+  const side = sides[key];
+  const { side: used, byYou } = chosenSide(f.path, sides);
+  const busy = state.saving.has(f.path);
+  const tag =
+    used === key
+      ? `<span class="chip used">${byYou ? "✓ your choice" : "used in 3D"}</span>`
+      : `<button class="secondary use-this" data-i="${i}" data-side="${key}"${busy ? " disabled" : ""} title="Use ${escapeHtml(side.value)} in the 3D and the JSON">Use this</button>`;
+  return `<span class="finding-side${used === key ? " used" : ""}">${escapeHtml(side.where)}: <b>${escapeHtml(side.value)}</b> ${tag}</span>`;
+}
+function chooseSide(f, sides, key) {
+  // Untouched, the 3D already uses A: approving it is enough. Otherwise send the value itself, since
+  // approving would keep an earlier correction.
+  const v = valueAt(f.path);
+  const untouched = key === "a" && chosenSide(f.path, sides).side === "a";
+  if (untouched) send([f.path], "review", { path: f.path, action: "approve" });
+  else send([f.path], "review", { path: f.path, action: "correct", value: choiceText(v ?? {}, sides[key].raw) });
+  renderFindings();
+  decisions.then(renderFindings); // also on failure, to show the error
+}
+
+// "nozzles.B1.size_dn" -> "Nozzle B1 · size", "heads.top.kind" -> "Top head · head type".
+function findingName(path) {
+  const [group, item] = path.split(".");
+  const what =
+    group === "nozzles" ? `Nozzle ${item}` : group === "heads" ? `${item} head` : path.includes(".") ? group : "Equipment";
+  return `${what[0].toUpperCase()}${what.slice(1)} · ${fieldName(path)}`;
+}
+
 function renderFindings() {
-  const items = state.eq.findings.map(
-    (f, i) => `<div class="card sev-${f.severity}" data-i="${i}"><b>${f.severity}</b> · ${escapeHtml(f.path)}<div>${escapeHtml(f.message)}</div></div>`,
-  );
-  $("tab-findings").innerHTML = items.length ? items.join("") : `<p class="muted">No conflicts or failed checks.</p>`;
+  const all = state.eq.findings.map((f, i) => ({ f, i, sides: conflictSides(f) }));
+  const apart = (x) => x.sides && x.sides.a.docs.every((d) => !x.sides.b.docs.includes(d));
+  const rank = (x) => (x.f.severity === "conflict" ? 0 : 1);
+  const between = all.filter(apart).sort((x, y) => rank(x) - rank(y));
+  const within = all.filter((x) => x.sides && !apart(x));
+  const others = all.filter((x) => !x.sides);
+  const conflictCard = ({ f, i, sides: { a, b, older } }) => `<div class="card finding sev-${f.severity}" data-i="${i}">
+      <div class="finding-name"><b>${escapeHtml(findingName(f.path))}</b>${older ? ` <span class="chip" title="The ${escapeHtml(b.where)} is older than the ${escapeHtml(a.where)}">${escapeHtml(b.where)} is older: it may have changed since</span>` : ""}</div>
+      <div class="finding-sides">${sideLine(f, i, { a, b }, "a")}${sideLine(f, i, { a, b }, "b")}</div>
+      ${state.saving.has(f.path) ? `<div class="muted">Saving your choice…</div>` : ""}${state.reviewErrors.has(f.path) ? `<div class="error-note">${escapeHtml(state.reviewErrors.get(f.path))}</div>` : ""}
+      ${chosenSide(f.path, { a, b }).side === null ? `<div class="muted">You typed another value in Review: ${escapeHtml(fmt(valueAt(f.path)))}</div>` : ""}
+      <button class="secondary see-both" data-i="${i}">See both</button></div>`;
+  const otherCard = ({ f, i }) =>
+    `<div class="card finding sev-${f.severity}" data-i="${i}"><b>${escapeHtml(findingName(f.path))}</b><div>${escapeHtml(f.message.replace(/^geometry: /, ""))}</div></div>`;
+  const group = (title, hint, items, card, open) =>
+    items.length
+      ? `<details class="findings-group"${open ? " open" : ""}><summary><b>${title}</b> · ${items.length}</summary><p class="muted">${hint}</p>${items.map(card).join("")}</details>`
+      : "";
+  $("tab-findings").innerHTML = all.length
+    ? group("GA drawing and data sheet disagree", "The same value says one thing in one document and another in the other. Press See both to compare them, and Use this on the one that is right.", between, conflictCard, true) +
+      group("Two readings in the same document", "Two different numbers were read for the same value: usually one of them belongs to something else.", within, conflictCard, !between.length) +
+      group("How the 3D was drawn", "What was missing and how the 3D model filled it in.", others, otherCard, false)
+    : `<p class="muted">No conflicts or failed checks.</p>`;
   $("tab-findings").querySelectorAll(".card").forEach((card) =>
-    card.addEventListener("click", () => {
-      const f = state.eq.findings[card.dataset.i];
-      showEvidence(f.path, valueAt(f.path) ?? { confidence: 0, sources: f.sources, checks: [] });
+    card.addEventListener("click", (e) => {
+      const x = all[card.dataset.i];
+      if (e.target.closest(".see-both")) return openCompare(x.f, x.sides);
+      const use = e.target.closest(".use-this");
+      if (use) return chooseSide(x.f, x.sides, use.dataset.side);
+      showEvidence(x.f.path, valueAt(x.f.path) ?? { confidence: 0, sources: x.f.sources, checks: [] });
     }),
   );
+}
+
+// The two places that disagree, side by side, each zoomed to its box.
+function openCompare(f, { a, b, older }) {
+  closeEvidence();
+  const box = drawingBox();
+  const i = state.eq.findings.indexOf(f);
+  const col = (side, key) => {
+    const s = side.source;
+    const cap = `<div class="compare-cap" data-side="${key}">${sideLine(f, i, { a, b }, key)}${s?.page ? ` <span class="muted">page ${s.page}</span>` : ""}${s?.raw_text ? ` <span class="muted">“${escapeHtml(s.raw_text)}”</span>` : ""}</div>`;
+    if (!s?.page || !s?.bbox)
+      return `<div class="compare-col">${cap}<p class="muted">Not read at a place on a page${s?.method ? ` (${escapeHtml(s.method)})` : ""}.</p></div>`;
+    const q = new URLSearchParams({ tag: state.tag, doc: s.document, page: s.page });
+    return `<div class="compare-col" title="${escapeHtml(s.document)}, page ${s.page}">${cap}<div class="drawing-scroll"><div class="drawing-stage"><img alt="page" src="/api/drawing?${q}"><div class="mark active" data-bbox="${s.bbox.join(",")}"><span>${escapeHtml(side.value)}</span></div></div></div></div>`;
+  };
+  box.innerHTML = `<div class="drawing-head"><b>${escapeHtml(findingName(f.path))}</b>
+      <span class="muted">${older ? `the ${escapeHtml(b.where)} is older: it may have changed since` : a.docs.some((d) => b.docs.includes(d)) ? "two different readings: one of them is probably something else" : "the two documents say different things"}</span>
+      <button class="close" title="Close">✕</button></div>
+    <div class="compare">${col(a, "a")}${col(b, "b")}</div>
+    <div class="muted drawing-hint">Each picture is zoomed to where the value was read · wheel to zoom · drag to move</div>`;
+  box.classList.remove("hidden");
+  box.querySelector(".close").addEventListener("click", closeDrawing);
+  // Choosing here keeps the pictures where they are: only the two captions change.
+  const refresh = () =>
+    box.querySelectorAll(".compare-cap").forEach((cap) => {
+      cap.querySelector(".finding-side").outerHTML = sideLine(f, i, { a, b }, cap.dataset.side);
+    });
+  box.querySelector(".compare").addEventListener("click", (e) => {
+    const use = e.target.closest(".use-this");
+    if (!use) return;
+    chooseSide(f, { a, b }, use.dataset.side);
+    refresh();
+    decisions.then(() => {
+      if (state.eq.findings.some((g) => g.path === f.path && g.message === f.message)) refresh();
+    });
+  });
+  box.querySelectorAll(".compare-col .drawing-scroll").forEach((scroll) => {
+    const stage = scroll.querySelector(".drawing-stage");
+    const img = stage.querySelector("img");
+    const mark = stage.querySelector(".mark");
+    const bbox = mark.dataset.bbox.split(",").map(Number);
+    img.addEventListener("load", () => {
+      placeMark(mark, bbox, img);
+      fitDrawing(scroll, stage, img, { marks: [{ bbox }] });
+    });
+    wireDrawing(scroll, stage, img);
+  });
 }
 
 function renderDelta() {

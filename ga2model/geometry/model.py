@@ -14,7 +14,7 @@ import math
 from dataclasses import dataclass, field
 
 from ga2model.geometry import standards
-from ga2model.schema import Equipment, Head, Nozzle
+from ga2model.schema import Course, Equipment, Head, Nozzle
 
 Vec3 = tuple[float, float, float]
 UP: Vec3 = (0.0, 0.0, 1.0)
@@ -33,6 +33,7 @@ LEG_SIZE = 200.0
 LEG_COUNT = 4
 LEG_OVERLAP = 300.0  # legs run this far up the shell
 SKIRT_THICKNESS_RATIO = 1.0  # skirt plate = shell thickness
+COURSE_FIT = 0.01  # courses are drawn only when they add up to their part within this share
 SADDLE_WIDTH = 250.0  # along the vessel axis
 SADDLE_SPAN_RATIO = 0.7  # across the vessel, of the shell outer diameter
 FOUNDATION_DEPTH_MM = 200.0
@@ -175,16 +176,47 @@ def _head_end(frame: Frame, top: bool) -> tuple[float, Vec3]:
     return frame.start_tl, _scaled(frame.axis, -1.0)
 
 
-def _shell(frame: Frame) -> Part:
-    solid = Cylinder(
-        frame.point(frame.start_tl),
-        frame.axis,
-        frame.tangent_length,
-        frame.outer_radius,
-        frame.inner_radius,
-    )
+def _fitting_courses(courses: list[Course], total: float) -> list[tuple[float, float]]:
+    """(length, thickness) of each course, bottom first, when every one is known and they
+    add up to `total`; else none, and the part is drawn as one ring."""
+    rings = [(c.length.number, c.thickness.number) for c in courses]
+    if not rings or any(length is None or thk is None for length, thk in rings):
+        return []
+    if abs(sum(length for length, _ in rings) - total) > COURSE_FIT * total:
+        return []
+    return rings
+
+
+def _course_paths(group: str, count: int) -> list[str]:
+    return [
+        f"{group}.courses.{n}.{name}"
+        for n in range(1, count + 1)
+        for name in ("length", "thickness", "material")
+    ]
+
+
+def _shell(frame: Frame, eq: Equipment) -> Part:
+    """One ring per course, all with the shell inside diameter: a thicker course grows
+    outwards. Without courses, one ring of the shell thickness."""
     paths = ["shell.inner_diameter", "shell.thickness", "shell.tangent_length", "support.height"]
-    return Part("Shell", "shell", [solid], paths)
+    rings = _fitting_courses(eq.shell.courses, frame.tangent_length)
+    if not rings:
+        rings = [(frame.tangent_length, frame.thickness)]
+    else:
+        paths += _course_paths("shell", len(rings))
+    solids, position = [], frame.start_tl
+    for length, thickness in rings:
+        solids.append(
+            Cylinder(
+                frame.point(position),
+                frame.axis,
+                length,
+                frame.inner_radius + thickness,
+                frame.inner_radius,
+            )
+        )
+        position += length
+    return Part("Shell", "shell", solids, paths)
 
 
 def _head(frame: Frame, head: Head) -> Part:
@@ -238,10 +270,19 @@ def _support(frame: Frame, eq: Equipment) -> Part:
             for i in range(LEG_COUNT)
         ]
         return Part("Support legs", "support", legs, paths)
-    inner = frame.outer_radius - frame.thickness * SKIRT_THICKNESS_RATIO
-    skirt = Cylinder((0, 0, 0), UP, frame.support_height, frame.outer_radius, inner)
     notes = [] if kind == "skirt" else [f"support '{kind}' modelled as a skirt"]
-    return Part("Support skirt", "support", [skirt], paths, notes)
+    rings = _fitting_courses(eq.support.courses, frame.support_height)
+    if rings:
+        paths += _course_paths("support", len(rings))
+    else:
+        rings = [(frame.support_height, frame.thickness * SKIRT_THICKNESS_RATIO)]
+    solids, height = [], 0.0
+    shell_rings = _fitting_courses(eq.shell.courses, frame.tangent_length)
+    outer = frame.inner_radius + shell_rings[0][1] if shell_rings else frame.outer_radius
+    for length, thickness in rings:  # flush with the bottom shell course, from the base up
+        solids.append(Cylinder((0, 0, height), UP, length, outer, outer - thickness))
+        height += length
+    return Part("Support skirt", "support", solids, paths, notes)
 
 
 def nozzle_hardware(nozzle: Nozzle) -> tuple[standards.Flange, standards.Pipe, str, list[str]]:
@@ -355,6 +396,23 @@ def _head_nozzle(frame: Frame, eq: Equipment, nozzle: Nozzle) -> tuple[list[Soli
     if face is None:
         outward = 1.0 if top else -1.0
         face = tl + (depth + HEAD_NOZZLE_STANDOUT) * outward
+    direction = frame.radial(nozzle.orientation.number or 0.0)
+    projection = nozzle.projection.number
+    through_skirt = (
+        not top
+        and not frame.horizontal
+        and projection is not None
+        and projection > frame.outer_radius
+        and face < tl - depth
+    )
+    if through_skirt:
+        # Below its head and reaching past the shell: the pipe drops from the head and turns
+        # out through the skirt, its flange facing out at the standout.
+        _, pipe, _, _ = nozzle_hardware(nozzle)
+        radius = pipe.outside_diameter / 2
+        drop = Cylinder(centre, axis, tl - face, radius, radius - pipe.wall)
+        solids, notes = flanged_nozzle(nozzle, frame.point(face), direction, projection)
+        return [drop, *solids], notes
     return flanged_nozzle(nozzle, centre, axis, abs(face - tl))
 
 
@@ -384,7 +442,7 @@ def build_parts(eq: Equipment) -> list[Part]:
 
         return build_mechanical_parts(eq)
     frame = _frame(eq)
-    parts = [_shell(frame)]
+    parts = [_shell(frame, eq)]
     parts += [_head(frame, head) for head in eq.heads]
     parts.append(_support(frame, eq))
     parts += [

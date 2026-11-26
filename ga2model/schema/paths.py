@@ -2,6 +2,7 @@
 
 Lists are keyed by their natural id so paths survive revisions:
 `shell.inner_diameter`, `heads.top.kind`, `nozzles.N3.elevation`, `weights.operating`.
+Courses are keyed by their number from the bottom: `shell.courses.1.thickness`.
 """
 
 from __future__ import annotations
@@ -10,9 +11,10 @@ from collections.abc import Iterator
 
 from pydantic import BaseModel
 
-from ga2model.schema.models import Equipment, Head, Nozzle, Value
+from ga2model.schema.models import Course, Equipment, Head, Nozzle, Value
 
 GROUPS = ("shell", "support", "package", "design", "weights")
+COURSED = ("shell", "support")  # groups with a `courses` list
 TOP_LEVEL = ("tag", "equipment_type")
 
 
@@ -29,6 +31,10 @@ def iter_values(eq: Equipment) -> Iterator[tuple[str, Value]]:
     for group in GROUPS:
         for name, value in _value_fields(getattr(eq, group)):
             yield f"{group}.{name}", value
+    for group in COURSED:
+        for number, course in enumerate(getattr(eq, group).courses, start=1):
+            for name, value in _value_fields(course):
+                yield f"{group}.courses.{number}.{name}", value
     for head in eq.heads:
         for name, value in _value_fields(head):
             yield f"heads.{head.position}.{name}", value
@@ -54,6 +60,13 @@ def set_value(eq: Equipment, path: str, value: Value) -> None:
     parts = path.split(".")
     if len(parts) == 1:
         setattr(eq, parts[0], value)
+        return
+    if parts[0] in COURSED and parts[1] == "courses":
+        courses = getattr(eq, parts[0]).courses
+        number = int(parts[2])
+        while len(courses) < number:
+            courses.append(Course())
+        setattr(courses[number - 1], parts[3], value)
         return
     if parts[0] in GROUPS:
         setattr(getattr(eq, parts[0]), parts[1], value)
