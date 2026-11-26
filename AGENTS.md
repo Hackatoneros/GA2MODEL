@@ -51,14 +51,12 @@ outputs/      generated JSON / IFC / reports, NEVER committed
 ```
 
 ## Data
-The TR dataset is real engineering data, already anonymised by TR (no client, project, vendor or
-title blocks: challenge PDF p.12 and `data/tr/LEEME.txt`). It lives in `data/` on each laptop and
-is shared outside git. **Never commit it** (it is large and git keeps it forever). The official
-challenge documents put no limit on how it is used, so online tools are fine: web IFC viewers,
-validators, cloud APIs. **Only exception** to "never commit": the hand-read answer keys in
-`eval/answers/<TAG>/` (values transcribed from the TR documents, agreed by the team so everyone
-scores against the same answers). Keep the repo private, or remove them from the history before
-making it public.
+The TR dataset is real engineering data (anonymised). It lives in `data/` on each laptop and is
+shared outside git. **Never commit it**, never upload it to public services, never paste it into
+issues or PRs. **Only exception:** the hand-read answer keys in `eval/answers/<TAG>/` (values
+transcribed from the TR documents, agreed by the team so everyone scores against the same
+answers). They are TR data too: the repo must stay private, or remove them from the history
+before making it public.
 
 **Get it** (Databricks CLI logged in with profile `hack`, see README): it is in the workspace folder,
 not in the Unity Catalog volume (that one is empty).
