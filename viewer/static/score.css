@@ -1,0 +1,28 @@
+/* Eval scoreboard: one card per revision, the jury numbers first. */
+body.score { height: auto; min-height: 100vh; overflow: auto; }
+body.score main { display: block; padding: 0 16px 24px; max-width: 1100px; margin: 0 auto; }
+body.score .chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 12px 0; }
+body.score .chip {
+  font: inherit; padding: 4px 10px; border-radius: 999px; cursor: pointer;
+  background: var(--surface); color: var(--text); border: 1px solid var(--border);
+}
+body.score .chip.active { border-color: var(--accent); color: var(--accent); }
+body.score .card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+  padding: 12px 14px; margin-bottom: 12px;
+}
+body.score .card h2 { margin: 0 0 8px; font-size: 15px; }
+body.score .kpis { display: flex; gap: 18px; flex-wrap: wrap; margin-bottom: 8px; }
+body.score .kpi { display: flex; flex-direction: column; }
+body.score .kpi b { font-size: 20px; font-variant-numeric: tabular-nums; }
+body.score .kpi span { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+body.score table { width: 100%; border-collapse: collapse; font-size: 12px; margin: 6px 0 10px; }
+body.score th, body.score td { text-align: left; padding: 3px 8px 3px 0; border-bottom: 1px solid var(--border); }
+body.score th { color: var(--muted); font-weight: 600; }
+body.score td.num { text-align: right; font-variant-numeric: tabular-nums; }
+body.score details { margin: 6px 0; }
+body.score summary { cursor: pointer; color: var(--muted); }
+body.score .ok { color: var(--ok); }
+body.score .warn { color: var(--warn); }
+body.score .bad { color: var(--bad); }
+body.score code { color: var(--accent); }

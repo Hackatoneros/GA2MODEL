@@ -22,6 +22,7 @@ from ga2model.schema import (
     DocumentRef,
     Equipment,
     Finding,
+    Nozzle,
     Source,
     Value,
     find_head,
@@ -58,6 +59,7 @@ DEFAULT_SADDLE_CLEARANCE_MM = 600.0  # base of the saddles to the bottom of the 
 DEFAULT_SADDLE_SPACING_RATIO = 0.6  # of TL-TL: saddles about 0.2 L in from each tangent line
 DEFAULT_PROJECTION_OUTSIDE_MM = 200.0  # flange face beyond the shell outer surface
 HEAD_NOZZLE_OFFSET_RATIO = 0.5  # of the outer radius
+MIN_STANDOUTS = 3  # read standouts needed to tell what a schedule measures them from
 DEFAULT_CONFIDENCE = 0.2
 
 
@@ -378,12 +380,38 @@ def _tangent_lines(eq: Equipment) -> tuple[float, float] | None:
     return start, start + length
 
 
+def _read_projection(nozzle: Nozzle) -> float | None:
+    value = nozzle.projection
+    if value.number is None or not value.sources or value.sources[0].method == "default":
+        return None
+    return value.number
+
+
+def _axial_standouts(eq: Equipment, radius_out: float | None) -> bool:
+    """The schedule measures standouts from the vessel axis: most read standouts reach past
+    the shell (a standout from the shell face is a few hundred mm)."""
+    if eq.horizontal or radius_out is None:
+        return False
+    read = [p for n in eq.nozzles if (p := _read_projection(n)) is not None]
+    return len(read) >= MIN_STANDOUTS and sum(p > radius_out for p in read) > len(read) / 2
+
+
+def _standout_from_tangent(eq: Equipment, nozzle: Nozzle, axial: bool) -> bool:
+    """A standout shorter than the shell radius in a schedule measured from the axis cannot
+    belong to a shell nozzle: it is a head nozzle, measured from the tangent line. With no
+    elevation drawn it is on the top head (bottom head nozzles are dimensioned in the skirt)."""
+    projection = _read_projection(nozzle)
+    radius_out = (eq.shell.inner_diameter.number or 0) / 2 + (eq.shell.thickness.number or 0)
+    return axial and projection is not None and projection < radius_out
+
+
 def _derive_nozzles(eq: Equipment) -> None:
     tls = _tangent_lines(eq)
     radius_out = None
     if eq.shell.inner_diameter.number is not None and eq.shell.thickness.number is not None:
         radius_out = eq.shell.inner_diameter.number / 2 + eq.shell.thickness.number
     head_nozzles = {"top_head": 0, "bottom_head": 0}
+    axial = _axial_standouts(eq, radius_out)
     for nozzle in eq.nozzles:
         base = f"nozzles.{nozzle.mark}"
         if nozzle.state.value == "deleted":
@@ -399,6 +427,17 @@ def _derive_nozzles(eq: Equipment) -> None:
                 if isinstance(value, Value) and value.review == "draft":
                     value.confidence = min(value.confidence, 0.6)
         _normalize_elevation(eq, nozzle.elevation)
+        if nozzle.elevation.number is None and tls and _standout_from_tangent(eq, nozzle, axial):
+            _fill(
+                eq,
+                f"{base}.elevation",
+                _derived(
+                    round(tls[1] + nozzle.projection.number, 1),
+                    "mm",
+                    [nozzle.projection, eq.shell.tangent_length, eq.support.height],
+                    "top head nozzle: top T.L. + standout",
+                ),
+            )
         elevation = nozzle.elevation.number
         if not nozzle.location.known:
             if tls and elevation is not None:

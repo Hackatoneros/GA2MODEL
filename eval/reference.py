@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import sys
 from collections import Counter
@@ -40,7 +41,8 @@ VESSEL_COURSE_CODE = re.compile(r"^(V\d{2}|CONO|ANILLO BASE)$")
 VESSEL_HEAD_CODE = re.compile(r"^F\d{2}")
 SHELL_COURSE_CODE = re.compile(r"^V\d{2}$")  # courses between the tangent lines set the diameter
 VESSEL_MARKS = ("VIROLA", "CONO", "ANILLO BASE")
-CACHE_VERSION = "6"  # summary fields changed -> old cache entries are stale
+CACHE_VERSION = "8"  # summary fields changed -> old cache entries are stale
+AXIS_NOZZLE_MM = 400.0  # a nozzle this close to the vessel axis has no direction in plan
 
 
 @dataclass
@@ -171,6 +173,30 @@ def _vessel(
     return hi[2] - lo[2], diameter, length, centre
 
 
+def _face_point(mesh: Mesh, axis: tuple[float, float], mid_z: float) -> tuple[float, float, float]:
+    """The nozzle port: on the element's own axis, at the flange face, not mid-neck.
+
+    A radial nozzle reaches furthest from the vessel axis; a head nozzle has no direction in
+    plan, so it reaches up or down away from the shell. The face is that outermost plane; the
+    angle and the radius stay those of the nozzle axis (a flange rim vertex would skew them)."""
+    dx, dy = mesh.centre[0] - axis[0], mesh.centre[1] - axis[1]
+    verts = mesh.verts
+    if math.hypot(dx, dy) < AXIS_NOZZLE_MM:
+        top = mesh.centre[2] >= mid_z
+        face_z = max(verts[2::3]) if top else min(verts[2::3])
+        return (mesh.centre[0], mesh.centre[1], face_z)
+    reach = math.hypot(dx, dy)
+    direction = (dx / reach, dy / reach, 0.0)
+    face_r = max(
+        verts[i] * direction[0] + verts[i + 1] * direction[1] for i in range(0, len(verts), 3)
+    )
+    return (
+        axis[0] + direction[0] * face_r,
+        axis[1] + direction[1] * face_r,
+        mesh.centre[2],
+    )
+
+
 def _from_meshes(meshes: list[Mesh], part_labels: dict[str, str] | None = None) -> GeometrySummary:
     meshes = [m for m in meshes if m.verts]  # empty-geometry elements would crash bbox()
     if not meshes:
@@ -185,7 +211,13 @@ def _from_meshes(meshes: list[Mesh], part_labels: dict[str, str] | None = None) 
     if shell is not None:
         diameter, length = _cylinder_size(shell)
     summary = GeometrySummary(height, width, diameter, length, origin=origin)
-    summary.nozzles = {m.name.upper().replace("-", ""): m.centre for m in meshes if _is_nozzle(m)}
+    axis = (shell.centre[0], shell.centre[1]) if shell else (0.0, 0.0)
+    mid_z = origin[2] + height / 2
+    summary.nozzles = {
+        m.name.upper().replace("-", ""): _face_point(m, axis, mid_z)
+        for m in meshes
+        if _is_nozzle(m)
+    }
     if part_labels:
         vessel_height, vessel_diameter, vessel_length, vessel_centre = _vessel(meshes, part_labels)
         summary.vessel_height = vessel_height

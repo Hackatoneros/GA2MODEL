@@ -36,6 +36,8 @@ const state = {
   reviewErrors: new Map(),
   meshKeys: null, // partKey() of every 3D part drawn; null until the meshes of this revision arrive
 };
+// Which Data groups are expanded, so the collapse survives re-renders (like review's openGroups).
+const openDataGroups = new Set();
 const $ = (id) => document.getElementById(id);
 const css = (name) => getComputedStyle(document.body).getPropertyValue(name).trim();
 
@@ -356,24 +358,33 @@ function placeDrawing(scroll, stage, img, zoom, centre) {
 
 // ---------- tabs ----------
 function renderData() {
-  const rows = valuesOf(state.eq);
-  let group = null;
-  let html = "<table>";
-  for (const { path, v, group: g } of rows) {
-    if (v.value === null || v.value === undefined) continue;
-    if (g !== group) {
-      html += `<tr><th colspan="3">${escapeHtml(g)}</th></tr>`;
-      group = g;
-    }
+  // One collapsible group per object (like the Review tab), instead of one endless table.
+  const rows = valuesOf(state.eq).filter(({ v }) => v.value !== null && v.value !== undefined);
+  const groups = new Map();
+  for (const row of rows) {
+    if (!groups.has(row.group)) groups.set(row.group, []);
+    groups.get(row.group).push(row);
+  }
+  const renderRow = ({ path, v }) => {
     const highlight = state.selected?.paths?.includes(path) ? " highlight" : "";
-    html += `<tr class="row${highlight}" data-path="${escapeHtml(path)}">
+    return `<tr class="row${highlight}" data-path="${escapeHtml(path)}">
       <td>${escapeHtml(path.split(".").slice(-1)[0])}<div class="src">${escapeHtml(sourceText(v.sources[0]))}</div></td>
       <td>${escapeHtml(fmt(v))}${v.review !== "draft" ? ` <span class="chip">${v.review}</span>` : ""}</td>
       <td><span class="conf" style="background:${confColour(v.confidence)}">${v.confidence.toFixed(2)}</span></td></tr>`;
-  }
-  $("tab-data").innerHTML = html + "</table>";
+  };
+  $("tab-data").innerHTML = [...groups].map(([group, groupRows]) =>
+    `<details class="obj" data-group="${escapeHtml(group)}"${openDataGroups.has(group) ? " open" : ""}>
+      <summary><span class="obj-name">${escapeHtml(group)}</span><span class="obj-count muted">${groupRows.length} value(s)</span></summary>
+      <table>${groupRows.map(renderRow).join("")}</table></details>`,
+  ).join("");
   $("tab-data").querySelectorAll("tr.row").forEach((tr) =>
     tr.addEventListener("click", () => showEvidence(tr.dataset.path, valueAt(tr.dataset.path))),
+  );
+  $("tab-data").querySelectorAll("details.obj").forEach((group) =>
+    group.addEventListener("toggle", () => {
+      if (group.open) openDataGroups.add(group.dataset.group);
+      else openDataGroups.delete(group.dataset.group);
+    }),
   );
 }
 
