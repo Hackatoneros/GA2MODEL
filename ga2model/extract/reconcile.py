@@ -60,6 +60,7 @@ DEFAULT_SADDLE_CLEARANCE_MM = 600.0  # base of the saddles to the bottom of the 
 DEFAULT_SADDLE_SPACING_RATIO = 0.6  # of TL-TL: saddles about 0.2 L in from each tangent line
 DEFAULT_PROJECTION_OUTSIDE_MM = 200.0  # flange face beyond the shell outer surface
 HEAD_NOZZLE_OFFSET_RATIO = 0.5  # of the outer radius
+DEFAULT_LEG_ANGLE_DEG = 45.0  # first leg, when the drawing does not show how legs stand
 SAME_DIRECTION_DEG = 1.0  # a head nozzle stands on a side outlet drawn in its direction
 MID_RUN_CONFIDENCE = 0.4  # standing on a run is read; mid-run is only where to put it
 MIN_STANDOUTS = 3  # read standouts needed to tell what a schedule measures them from
@@ -348,7 +349,13 @@ def _derive_support(eq: Equipment) -> None:
     if not eq.horizontal:
         _fill(eq, "support.height", _default(DEFAULT_SUPPORT_HEIGHT_MM, "mm", "not found"))
         _fill(eq, "support.kind", _default("skirt", None, "not found"))
+        if eq.support.kind.value != "legs":
+            eq.support.orientation = Value()  # how legs project: nothing to say for a skirt
+        else:
+            note = "not read: legs on the diagonals"
+            _fill(eq, "support.orientation", _default(DEFAULT_LEG_ANGLE_DEG, "deg", note))
         return
+    eq.support.orientation = Value()
     _fill(eq, "support.kind", _default("saddles", None, "horizontal vessel"))
     diameter, thickness = eq.shell.inner_diameter.number, eq.shell.thickness.number
     if diameter is not None and thickness is not None:

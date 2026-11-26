@@ -20,6 +20,15 @@ from ga2model.ingest import Page, Segment, Token
 MIN_DIM_LINE_PT = 15.0
 SEARCH_PT = 12.0  # max distance between a dimension text and its line
 MARK_TOL_PT = 8.0  # dimension end to TL/base mark
+# Legs in the elevation view, as shares of the support height on paper.
+LEG_LINE_SHARE = 0.6  # leg lines run at least this far up from the base
+LEG_BASE_TOL = 0.05  # and end this close to the base (the base plate)
+LEG_TOP_REACH = 0.5  # and stop within this far above the tangent line (not a centre line)
+LEG_REACH = 3.0  # and stand within this far of the support dimension
+LEG_ON_AXIS = 0.3  # a leg line this close to the axis, as a share of the half spread
+LEGS_DIAGONAL_DEG = 45.0  # first leg angle when two columns show
+LEGS_SQUARE_DEG = 0.0  # and when one stands on the axis
+LEG_LAYOUT_BONUS = -0.2  # read from how the legs project: the engineer checks it
 
 
 @dataclass
@@ -206,3 +215,43 @@ def dimension_candidates(page: Page) -> list[Candidate]:
         bonus = 0.0 if source.component in {"shell", "head"} else -0.2
         found.append(Candidate(path, dim.value_mm, "mm", source, "dimension", bonus))
     return found
+
+
+def _leg_lines(page: Page, support: Dimension) -> list[float]:
+    """x of the long vertical lines that stand on the support's base: the legs' edges."""
+    top, base = support.ends
+    height = base - top
+    lines = []
+    for seg in page.segments:
+        low, high = min(seg.y0, seg.y1), max(seg.y0, seg.y1)
+        if not seg.vertical or high - low < LEG_LINE_SHARE * height:
+            continue
+        if abs(high - base) > LEG_BASE_TOL * height or low < top - LEG_TOP_REACH * height:
+            continue
+        if MARK_TOL_PT < abs(seg.x0 - support.segment.x0) <= LEG_REACH * height:
+            lines.append(seg.x0)
+    return lines
+
+
+def leg_layout_candidates(page: Page) -> list[Candidate]:
+    """Which way four legs stand, from the elevation view, which looks along a plant axis:
+    legs at 45, 135, 225 and 315 deg show as two columns either side of the vessel axis, legs
+    at 0, 90, 180 and 270 deg as three, the middle one on the axis."""
+    dims = find_dimensions(page)
+    support = _support_below_tl(dims, _mark_positions(page, TANGENT_MARKS))
+    if support is None:
+        return []
+    lines = _leg_lines(page, support)
+    if len(lines) < 4:
+        return []
+    axis, half = (min(lines) + max(lines)) / 2, (max(lines) - min(lines)) / 2
+    on_axis = any(abs(x - axis) <= LEG_ON_AXIS * half for x in lines)
+    angle = LEGS_SQUARE_DEG if on_axis else LEGS_DIAGONAL_DEG
+    columns = "one on the vessel axis" if on_axis else "two either side of the axis"
+    source = DrawingContext(page).source(
+        [support.token],
+        component="legs",
+        raw_text=f"legs seen as columns in the elevation view, {columns}: first leg at {angle:g}°",
+    )
+    source.method = "vector"
+    return [Candidate("support.orientation", angle, "deg", source, "dimension", LEG_LAYOUT_BONUS)]
