@@ -8,14 +8,20 @@ const CONFIRM_WORDS = ["confirmado", "confirmar", "confirmo", "confirmed", "conf
 
 const chat = { session: null, busy: false };
 
-// Docked side by side with the model: a third column of <main>, open by default.
-document.querySelector("header .spacer").insertAdjacentHTML(
-  "afterend",
-  `<button id="chatOpen" class="chat-open" title="Show or hide the chat: tell the assistant what is wrong and it shows a preview before saving">Chat</button>`,
-);
-document.querySelector("main").insertAdjacentHTML(
+// The chat lives in the 3D view: an icon in the corner opens a drawer over the model, so asking the
+// assistant never takes width away from the 3D.
+const view = document.getElementById("view");
+// The button sits in the bottom-right dock, next to the scale, so the two never overlap.
+document.getElementById("viewDock").insertAdjacentHTML(
   "beforeend",
-  `<aside id="chatPanel" class="chat-panel" aria-label="Chat with the assistant">
+  `<button id="chatOpen" class="chat-fab" aria-expanded="false" aria-controls="chatPanel" title="Chat: say what is wrong with the model and see a preview before anything is saved">
+    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5h16v10.5H9.5L4 20V5.5z"/><path d="M8 10h8"/></svg>
+    <span class="sr-only">Chat</span>
+  </button>`,
+);
+view.insertAdjacentHTML(
+  "beforeend",
+  `<aside id="chatPanel" class="chat-panel hidden" aria-label="Chat with the assistant">
     <header><strong>Fix the model by chat</strong><button id="chatClose" title="Close">×</button></header>
     <div id="chatLog" class="chat-log"><p class="muted">Say what is wrong in the model or the data, in your own words. You get a preview first: nothing is saved until you press Confirm.</p></div>
     <div id="chatPending" class="chat-pending hidden"></div>
@@ -99,8 +105,16 @@ async function send(text) {
   }
 }
 
-$("chatOpen").addEventListener("click", () => $("chatPanel").classList.toggle("hidden"));
-$("chatClose").addEventListener("click", () => $("chatPanel").classList.add("hidden"));
+$("chatOpen").addEventListener("click", () => {
+  const open = $("chatPanel").classList.toggle("hidden");
+  $("chatOpen").classList.toggle("active", !open);
+  $("chatOpen").setAttribute("aria-expanded", String(!open));
+});
+$("chatClose").addEventListener("click", () => {
+  $("chatPanel").classList.add("hidden");
+  $("chatOpen").classList.remove("active");
+  $("chatOpen").setAttribute("aria-expanded", "false");
+});
 $("chatForm").addEventListener("submit", (e) => {
   e.preventDefault();
   const text = $("chatInput").value;
