@@ -87,6 +87,9 @@ def _keyword_reading(
         return None
     if path == "support.kind" and text in {"PER SADDLE", "POR SILLETA"}:
         return None
+    named = _named_side(text)
+    if path.startswith("heads.") and named and not path.startswith(f"heads.{named}."):
+        return None
     if (
         path.startswith("heads.")
         and source.component in {"top_head", "bottom_head"}
@@ -96,6 +99,16 @@ def _keyword_reading(
     generic = path == "equipment_type" and keyword_match(text, {"generic": GENERIC_TYPE_WORDS})
     bonus = GENERIC_TYPE_PENALTY if generic else 0.0
     return Candidate(path, key, None, source, "keyword", bonus)
+
+
+# Words that say which end a head kind belongs to: `flat-bottom tank` is no flat roof.
+BOTTOM_WORDS = re.compile(r"BOTTOM|\bFONDO|\bINFERIOR|BODEN")
+TOP_WORDS = re.compile(r"\bROOF|\bTOP\b|\bTECHO|\bSUPERIOR|\bDACH")
+
+
+def _named_side(text: str) -> str | None:
+    bottom, top = bool(BOTTOM_WORDS.search(text)), bool(TOP_WORDS.search(text))
+    return "bottom" if bottom and not top else "top" if top and not bottom else None
 
 
 def _offers_orientations(type_readings: list[Candidate]) -> bool:
