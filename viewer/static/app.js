@@ -363,6 +363,7 @@ const changeContext = () => ({
 
 // ---------- 3D ----------
 const canvas = $("scene");
+  evidenceUrl, sourceText, noPartReason,
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
 renderer.setPixelRatio(window.devicePixelRatio);
 const scene = new THREE.Scene();

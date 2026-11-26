@@ -86,6 +86,21 @@ function enterStage(ctx) {
 function clearStage() {
   for (const mesh of stage.group.children) mesh.material.dispose(); // geometry is app.js's
   stage.group.clear();
+  document.getElementById("cv-no-part")?.remove();
+}
+
+// Why the scene shows no single part, over the 3D, so an empty-looking scene does not read as a bug.
+function showNoPartNote(ctx, key) {
+  const label = ctx.escapeHtml(ctx.objectLabel(key));
+  const note = document.createElement("div");
+  note.id = "cv-no-part";
+  note.className = "overlay";
+  note.innerHTML = key.startsWith("nozzles.")
+    ? `<b>${label}: ${ctx.escapeHtml(ctx.noPartReason(key))}</b>
+       <div class="muted">There is no 3D part to show. Compare the values and the drawing on the left.</div>`
+    : `<b>${label} has no 3D part</b>
+       <div class="muted">The change applies to the whole equipment, shown in its colour. Compare the values and the drawing on the left.</div>`;
+  ctx.canvas.parentElement.appendChild(note);
 }
 
 function leaveStage(ctx) {
@@ -107,6 +122,7 @@ function leaveStage(ctx) {
 }
 
 // The object in both revisions plus a faint outline of the rest; returns the object's copies.
+// Values with no part of their own (design data, weights) colour the whole equipment instead.
 function showObject(ctx, key, kind) {
   clearStage();
   const newer = ctx.state.rev === view.delta.to_revision;
@@ -118,17 +134,21 @@ function showObject(ctx, key, kind) {
     stage.group.add(copy);
     return copy;
   };
+  const solid = () => new THREE.MeshStandardMaterial({ color: colour, metalness: 0.25, roughness: 0.55, side: THREE.DoubleSide });
   const see = (opacity, tint) =>
     new THREE.MeshBasicMaterial({ color: tint, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide });
   const parts = [
-    ...ofObject(after).map((m) =>
-      add(m, new THREE.MeshStandardMaterial({ color: colour, metalness: 0.25, roughness: 0.55, side: THREE.DoubleSide })),
-    ),
+    ...ofObject(after).map((m) => add(m, solid())),
     ...ofObject(before).map((m) => add(m, see(kind === "removed" ? REMOVED_OPACITY : OLD_OPACITY, colour))),
   ];
   const around = after.children.length ? after : before;
   const faded = cssColour("--faded");
-  for (const m of around.children) if (ctx.partKey(m.userData) !== key) add(m, see(CONTEXT_OPACITY, faded));
+  const wholeEquipment = !parts.length && !key.startsWith("nozzles.");
+  for (const m of around.children) {
+    if (ctx.partKey(m.userData) === key) continue;
+    add(m, wholeEquipment ? solid() : see(CONTEXT_OPACITY, faded));
+  }
+  if (!parts.length) showNoPartNote(ctx, key);
   return parts;
 }
 

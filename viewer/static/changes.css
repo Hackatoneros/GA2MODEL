@@ -24,3 +24,4 @@
 .cv-lightbox .cv-side { flex: 1; min-width: 0; background: var(--surface); overflow: auto; margin: 0; }
 .cv-lightbox .cv-side img { cursor: zoom-out; width: 100%; max-height: 75vh; object-fit: contain; }
 .cv-lightbox > .muted { color: #ddd; }
+#cv-no-part { left: 50%; top: 12px; transform: translateX(-50%); max-width: 440px; text-align: center; }
