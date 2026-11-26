@@ -1,5 +1,9 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { OutlinePass } from "three/addons/postprocessing/OutlinePass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { openChangeView } from "./changes.js";
 
 const REVIEW_THRESHOLD = 0.8;
@@ -236,6 +240,27 @@ function decide(path, action, value) {
   });
 }
 
+const reviewTabOpen = () => document.querySelector('nav button[data-tab="review"]').classList.contains("active");
+const reviewGroup = (key) => $("tab-review").querySelector(`details.obj[data-key="${CSS.escape(key)}"]`);
+
+// The object of the part selected in 3D is outlined in the list.
+function markSelectedGroup() {
+  const key = state.selected ? partKey(state.selected) : null;
+  $("tab-review").querySelectorAll("details.obj").forEach((g) => g.classList.toggle("selected", g.dataset.key === key));
+}
+
+// 3D -> list: open the object of the clicked part, bring it into view and flash it.
+function revealGroup(key) {
+  state.openGroups.clear();
+  if (reviewObjects().find((o) => o.key === key)?.pending.length) state.openGroups.add(key);
+  renderReview();
+  const group = reviewGroup(key);
+  if (!group) return;
+  group.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  group.classList.add("flash");
+  setTimeout(() => group.classList.remove("flash"), 1200);
+}
+
 function renderReview() {
   const objects = reviewObjects();
   const open = objects.filter((o) => o.pending.length).length;
@@ -252,12 +277,28 @@ function renderReview() {
     ? `<p class="obj-summary"><b>${open} of ${objects.length} objects</b> still have values to review (${state.queue.length} values).</p>`
     : `<p class="muted">Nothing left to review: the model is APPROVED.</p>`;
   $("tab-review").innerHTML = summary + groups.join("");
-  $("tab-review").querySelectorAll("details.obj").forEach((group) =>
+  $("tab-review").querySelectorAll("details.obj").forEach((group) => {
     group.addEventListener("toggle", () => {
       if (group.open) state.openGroups.add(group.dataset.key);
       else state.openGroups.delete(group.dataset.key);
-    }),
-  );
+    });
+    // List -> 3D: opening an object turns the camera to its part. An object with no part clears the
+    // selection, so the highlighted part never belongs to another object, and leaves the camera alone.
+    group.querySelector("summary").addEventListener("click", () => {
+      if (group.open) return;
+      // One object open at a time, so the list stays short.
+      $("tab-review").querySelectorAll("details.obj[open]").forEach((other) => (other.open = false));
+      const mesh = partForPath(group.dataset.key);
+      if (mesh) focusPart(mesh);
+      else {
+        state.selected = null;
+        recolour();
+      }
+      renderSelection();
+      markSelectedGroup();
+    });
+  });
+  markSelectedGroup();
   $("tab-review").querySelectorAll(".card").forEach((card) => {
     card.querySelectorAll("button").forEach((btn) =>
       btn.addEventListener("click", () => {
@@ -340,18 +381,47 @@ const model = new THREE.Group();
 scene.add(model);
 const ghosts = new THREE.Group();
 scene.add(ghosts);
+// Outline of the selected part, drawn on the rendered image: the same width in pixels from any angle,
+// the accent blue of the Review list, and fainter where another part hides it (a nozzle inside the skirt).
+const OUTLINE_STRENGTH = 6;
+const OUTLINE_THICKNESS = 1.5;
+const OUTLINE_HIDDEN = 0.45; // brightness of the hidden part of the outline
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const outline = new OutlinePass(new THREE.Vector2(1, 1), scene, camera);
+outline.edgeStrength = OUTLINE_STRENGTH;
+outline.edgeThickness = OUTLINE_THICKNESS;
+outline.edgeGlow = 0;
+outline.visibleEdgeColor.set(css("--accent"));
+outline.hiddenEdgeColor.set(css("--accent")).multiplyScalar(OUTLINE_HIDDEN);
+// Painted over, not added: added light washes the blue out on the pale background.
+outline.overlayMaterial.blending = THREE.NormalBlending;
+composer.addPass(outline);
+composer.addPass(new OutputPass());
 
 function resize() {
   const { clientWidth: w, clientHeight: h } = canvas.parentElement;
   renderer.setSize(w, h, false);
+  composer.setSize(w, h);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
 }
 new ResizeObserver(resize).observe(canvas.parentElement);
-  evidenceUrl, sourceText,
+// A short camera flight (focusPart) eased in the render loop; dragging the view cancels it.
+const FLIGHT_MS = 500;
+let flight = null;
+controls.addEventListener("start", () => (flight = null));
 renderer.setAnimationLoop(() => {
+  if (flight && !model.visible) flight = null; // the change view (changes.js) has taken the camera
+  if (flight) {
+    const t = Math.min(1, (performance.now() - flight.start) / FLIGHT_MS);
+    const k = t * t * (3 - 2 * t);
+    camera.position.lerpVectors(flight.from, flight.to, k);
+    controls.target.lerpVectors(flight.fromTarget, flight.toTarget, k);
+    if (t === 1) flight = null;
+  }
   controls.update();
-  renderer.render(scene, camera);
+  composer.render();
 });
 
 function partConfidence(paths) {
@@ -409,6 +479,9 @@ function makeMesh(m, material) {
   mesh.userData = { ...m, bbox: bboxOf(m.verts) };
   return mesh;
 }
+// The selected part is slightly lighter and outlined in the accent blue (outline pass above).
+const SELECTED_LIGHTEN = 0.08;
+
 function setLook(mesh, colour, opacity) {
   const material = mesh.material;
   material.color = colour;
@@ -438,11 +511,13 @@ function recolour() {
       if (!status) opacity = FADED_OPACITY;
     }
     if (state.selected === part) {
-      colour.offsetHSL(0, 0, 0.18);
+      colour.offsetHSL(0, 0, SELECTED_LIGHTEN);
       opacity = 1;
     }
     setLook(mesh, colour, opacity);
   }
+  const picked = [...model.children, ...ghosts.children].find((m) => m.userData === state.selected);
+  outline.selectedObjects = picked ? [picked] : [];
   // Ghosts: parts of the other revision that are missing here, or that moved and changed.
   for (const ghost of ghosts.children) {
     const part = ghost.userData;
@@ -514,11 +589,14 @@ function renderEmpty(hasModel) {
 async function loadMeshes() {
   const meshes = await api(`/api/${state.tag}/${state.rev}/meshes`);
   const keepView = model.children.length > 0;
+  const selectedKey = state.selected ? partKey(state.selected) : null;
   model.clear();
   for (const m of meshes) {
     const material = new THREE.MeshStandardMaterial({ metalness: 0.25, roughness: 0.55, side: THREE.DoubleSide });
     model.add(makeMesh(m, material));
   }
+  // The meshes are new objects after a decision: keep the same part selected.
+  if (selectedKey) state.selected = model.children.find((m) => partKey(m.userData) === selectedKey)?.userData ?? null;
   await loadGhosts();
   state.meshKeys = new Set(model.children.map((m) => partKey(m.userData)));
   renderReview(); // the "no 3D part" flags need the meshes
@@ -545,14 +623,56 @@ function partForPath(path) {
   const all = [...model.children, ...ghosts.children.filter((g) => g.visible)];
   return all.find((m) => covers(partKey(m.userData), path)) ?? null;
 }
-// Highlight a part and turn the camera to it, keeping the current viewing distance.
+const FOCUS_RISE = 0.35; // look slightly down on the part
+const FOCUS_TURN = 1; // how far round the vessel axis from straight out (1 = 45 deg)
+const FOCUS_REACH = 0.85; // aim this far out along a nozzle, from the vessel axis to its flange
+const FOCUS_SIZES = 1.5; // camera distance in part sizes...
+const FOCUS_DIAMETERS = 1.8; // ...but never closer than this many vessel diameters
+// Highlight a part and fly the camera in front of it: on the side of the vessel the part sticks out
+// of, so a nozzle behind the shell is not hidden by it. Parts on the axis (shell, heads, support)
+// keep the current viewing side.
 function focusPart(mesh) {
   if (!mesh) return;
   state.selected = mesh.userData;
   recolour();
-  const centre = new THREE.Box3().setFromObject(mesh).getCenter(new THREE.Vector3());
-  camera.position.add(centre.clone().sub(controls.target));
-  controls.target.copy(centre);
+  const part = new THREE.Box3().setFromObject(mesh);
+  const vessel = new THREE.Box3().setFromObject(model);
+  const size = vessel.getSize(new THREE.Vector3());
+  const horizontal = size.x > size.z; // the vessel axis is its longest side: X lying, Z standing
+  const axis = horizontal ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1);
+  const diameter = horizontal ? Math.min(size.y, size.z) : Math.min(size.x, size.y);
+  const axisPoint = vessel.getCenter(new THREE.Vector3());
+  const radial = (v) => v.clone().sub(axis.clone().multiplyScalar(v.dot(axis)));
+  let aim = part.getCenter(new THREE.Vector3());
+  const out = radial(aim.clone().sub(axisPoint));
+  if (out.length() < diameter * 0.1) {
+    out.copy(radial(camera.position.clone().sub(controls.target)));
+  } else {
+    // A nozzle is drawn from the vessel axis outwards, so the middle of its box can be inside the
+    // shell: aim near its outer end, the flange, instead.
+    const outward = out.clone().normalize();
+    let reach = 0;
+    for (const x of [part.min.x, part.max.x])
+      for (const y of [part.min.y, part.max.y])
+        for (const z of [part.min.z, part.max.z]) reach = Math.max(reach, new THREE.Vector3(x, y, z).sub(axisPoint).dot(outward));
+    aim = aim.addScaledVector(outward, reach * FOCUS_REACH - out.length());
+  }
+  // Three-quarter view: straight down a nozzle's axis it is just a ring (and the shell shows through
+  // its bore), so turn part of the way round the vessel axis to see it side-on against the shell.
+  // The rise only counts across the nozzle: on top of a lying vessel "up" is the nozzle's own axis.
+  out.normalize();
+  const round = axis.clone().cross(out).normalize().multiplyScalar(FOCUS_TURN);
+  const up = new THREE.Vector3(0, 0, 1);
+  const rise = up.sub(out.clone().multiplyScalar(up.dot(out))).multiplyScalar(FOCUS_RISE);
+  const direction = out.clone().add(round).add(rise).normalize();
+  const distance = Math.max(part.getSize(new THREE.Vector3()).length() * FOCUS_SIZES, diameter * FOCUS_DIAMETERS);
+  flight = {
+    from: camera.position.clone(),
+    to: aim.clone().add(direction.multiplyScalar(distance)),
+    fromTarget: controls.target.clone(),
+    toTarget: aim,
+    start: performance.now(),
+  };
 }
 function frame() {
   const box = new THREE.Box3().setFromObject(model);
@@ -576,6 +696,13 @@ canvas.addEventListener("click", (event) => {
   state.selected = hit ? hit.object.userData : null;
   recolour();
   renderData();
+  if (state.selected && reviewTabOpen()) revealGroup(partKey(state.selected));
+  else markSelectedGroup();
+  renderSelection();
+});
+
+// Floating panel with the values behind the selected part (and its changes on the Delta tab).
+function renderSelection() {
   const panel = $("selection");
   if (!state.selected) return panel.classList.add("hidden");
   const rows = state.selected.paths
@@ -595,7 +722,7 @@ canvas.addEventListener("click", (event) => {
   panel.classList.remove("hidden");
   panel.querySelectorAll("tr.row").forEach((tr) => tr.addEventListener("click", () => showEvidence(tr.dataset.path, valueAt(tr.dataset.path))));
   panel.querySelectorAll(".change-row").forEach((div) => div.addEventListener("click", () => showChangeEvidence(changes[div.dataset.i])));
-});
+}
 
 // ---------- loading ----------
 async function applyEquipment(res) {

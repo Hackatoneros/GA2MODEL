@@ -129,6 +129,9 @@ tr.row:hover td, tr.row.highlight td { background: color-mix(in srgb, var(--acce
 .change-row { cursor: pointer; padding: 3px 0; border-top: 1px solid var(--border); }
 .change-row:hover { color: var(--accent); }
 .obj-summary { margin: 4px 0 10px; }
+details.obj.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+details.obj.flash { animation: flash 1.2s ease-out; }
+@keyframes flash { from { background: color-mix(in srgb, var(--accent) 25%, transparent); } to { background: transparent; } }
 details.obj { border: 1px solid var(--border); border-radius: 8px; margin-bottom: 6px; }
 details.obj > summary { display: flex; align-items: center; gap: 8px; padding: 7px 10px; cursor: pointer; list-style: none; }
 details.obj > summary::-webkit-details-marker { display: none; }
