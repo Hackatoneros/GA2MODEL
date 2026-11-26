@@ -55,6 +55,9 @@ CALLOUT = re.compile(
     r"|(?:([+-])\s*(\d[\d.,]*)\s*(?:MM\s*)?(?:TO|A LA|FROM)\s*(?:THE\s*)?T\.?\s?L)"
 )
 EXPLICIT_ANGLE = re.compile(r"([+-]?\d+(?:[.,]\d+)?)°")
+SIGNED_LEVEL = re.compile(r"[+-]\s*\d[\d.,]*")
+REFERENCE_LINE = re.compile(r"(?:TO|A LA|FROM)\s*(?:THE\s*)?T\.?\s?L")
+NEXT_LINE = 1.6  # text heights from a line to the one under it
 BARE_LEVEL = re.compile(r"EL\.?\s*(\d{3,6}(?:[.,]\d+)?)")
 LEVEL_JOIN = 2.5  # text heights: `EL.` and its number this close are one callout
 # Words that name the top or bottom tangent line itself: a level written with them is its own.
@@ -332,6 +335,33 @@ def _rotated_callout_marks(
     return found
 
 
+def _two_line_callouts(found: list[list[Token]]) -> list[list[Token]]:
+    """`+8340` written over `TO T.L.`: a level and its reference on two lines are one callout."""
+    references = [
+        p for p in found if not p[0].vertical and REFERENCE_LINE.match(normalize(text_of(p)))
+    ]
+    used: set[int] = set()
+    out = []
+    for phrase in found:
+        if id(phrase) in used:
+            continue
+        if not phrase[0].vertical and SIGNED_LEVEL.fullmatch(normalize(text_of(phrase))):
+            height = max(t.text_height for t in phrase)
+            below = [
+                r
+                for r in references
+                if id(r) not in used
+                and 0 < r[0].cy - phrase[0].cy <= NEXT_LINE * height
+                and abs(r[0].bbox[0] - phrase[0].bbox[0]) <= height
+            ]
+            if below:
+                used.add(id(below[0]))
+                out.append([*phrase, *below[0]])
+                continue
+        out.append(phrase)
+    return [p for p in out if id(p) not in used]
+
+
 def _labels_tangent(phrase: list[Token], ends: list[Token]) -> bool:
     """`T.T.L. EL. +29650`: the level of a tangent line, not of a nozzle (the `T.T.L.` may be
     a column of its own beside the level)."""
@@ -378,10 +408,10 @@ def _read_callouts(
     bubbles), and backup callouts given to the nearest group of bubbles, with that distance."""
     groups = _mark_groups(marks)
     ends = [t for t in context.page.tokens if normalize(t.text) in END_TANGENT_WORDS]
+    every = [run for row in context.rows for run in _level_phrases(phrases(row))]
     runs = [
         run
-        for row in context.rows
-        for run in _level_phrases(phrases(row))
+        for run in _two_line_callouts(every)
         if _callout_value(normalize(text_of(run))) is not None and not _labels_tangent(run, ends)
     ]
     rotated = _rotated_callout_marks([r for r in runs if r[0].vertical], marks)
