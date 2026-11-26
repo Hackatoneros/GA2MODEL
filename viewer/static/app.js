@@ -1159,7 +1159,7 @@ async function loadMeshes() {
   if (!keepView && meshes.length) frame();
 }
 
-const BEFORE_OPACITY = 0.35; // in the accent colour: grey disappears on the dark background
+const BEFORE_OPACITY = 0.22; // in the accent colour: grey disappears on the dark background
 async function loadBefore(preview, previewMeshes) {
   before.clear();
   if (!preview) return;
@@ -1167,7 +1167,11 @@ async function loadBefore(preview, previewMeshes) {
   if (state.preview !== preview) return;
   const after = new Map(previewMeshes.map((m) => [partKey(m), { bbox: bboxOf(m.verts) }]));
   for (const m of saved) {
-    const mesh = makeMesh(m, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+    // Outer faces only, pushed back in depth: where it coincides with the new model (same shell
+    // radius) the solid always wins instead of flickering in stripes, and it is drawn first.
+    const material = new THREE.MeshBasicMaterial({ polygonOffset: true, polygonOffsetFactor: 4, polygonOffsetUnits: 4 });
+    const mesh = makeMesh(m, material);
+    mesh.renderOrder = -1;
     const twin = after.get(partKey(m));
     if (twin && !moved(mesh.userData, twin)) continue;
     setLook(mesh, new THREE.Color(css("--accent")), BEFORE_OPACITY);
