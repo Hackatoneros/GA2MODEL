@@ -60,6 +60,8 @@ DEFAULT_SADDLE_CLEARANCE_MM = 600.0  # base of the saddles to the bottom of the 
 DEFAULT_SADDLE_SPACING_RATIO = 0.6  # of TL-TL: saddles about 0.2 L in from each tangent line
 DEFAULT_PROJECTION_OUTSIDE_MM = 200.0  # flange face beyond the shell outer surface
 HEAD_NOZZLE_OFFSET_RATIO = 0.5  # of the outer radius
+SAME_DIRECTION_DEG = 1.0  # a head nozzle stands on a side outlet drawn in its direction
+MID_RUN_CONFIDENCE = 0.4  # standing on a run is read; mid-run is only where to put it
 MIN_STANDOUTS = 3  # read standouts needed to tell what a schedule measures them from
 FRAME_MATCHES = 3  # nozzles a page must match another document on to take its elevation frame
 MIN_SIDE_GAP_PT = 100.0  # label columns this far apart sit on the two sides of the vessel
@@ -486,6 +488,28 @@ def _through_skirt(eq: Equipment, nozzle: Nozzle, bottom_tl: float, radius_out: 
     )
 
 
+def _was_read(value: Value) -> bool:
+    return value.known and bool(value.sources) and value.sources[0].method != "default"
+
+
+def _carrier(eq: Equipment, nozzle: Nozzle) -> Nozzle | None:
+    """The gooseneck a top head nozzle stands on (a vent on its level run): a side outlet of
+    the top head drawn in the nozzle's direction, with the nozzle's face above its run."""
+    face = nozzle.elevation.number
+    if face is None or nozzle.location.value != "top_head" or not _was_read(nozzle.orientation):
+        return None
+    for other in eq.nozzles:
+        run = other.elevation.number
+        if other is nozzle or other.location.value != "top_head" or run is None:
+            continue
+        if other.outlet.value != "side" or not _was_read(other.orientation):
+            continue
+        gap = abs((other.orientation.number - nozzle.orientation.number + 180) % 360 - 180)
+        if gap <= SAME_DIRECTION_DEG and face > run:
+            return other
+    return None
+
+
 def _drawn_sides(eq: Equipment) -> dict[str, float]:
     """Plan angle of the side each nozzle is drawn on, for nozzles whose orientation is not
     stated: an elevation view of a vertical vessel is seen looking North, so a nozzle labelled
@@ -585,6 +609,13 @@ def _derive_nozzles(eq: Equipment) -> None:
         if location == "shell" and radius_out is not None:
             projection = round(radius_out + DEFAULT_PROJECTION_OUTSIDE_MM, 1)
             _fill(eq, f"{base}.projection", _default(projection, "mm", "shell OD/2 + 200"))
+        carrier = _carrier(eq, nozzle) if location in head_nozzles else None
+        if carrier is not None and carrier.projection.number is not None:
+            inputs = [carrier.projection, carrier.orientation, nozzle.orientation]
+            note = f"stands on {carrier.mark}'s level run (same direction, face beyond it): mid-run"
+            offset = _derived(round(carrier.projection.number / 2), "mm", inputs, note)
+            offset.confidence = min(offset.confidence, MID_RUN_CONFIDENCE)  # where along: a guess
+            _fill(eq, f"{base}.offset", offset)
         if location in head_nozzles:
             # First nozzle of a head on the axis, the rest spread out so they do not overlap.
             first = head_nozzles[location] == 0

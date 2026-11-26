@@ -27,6 +27,7 @@ FORGED_NECKS = {"LWN", "IRN"}
 FORGED_WALL_RATIO = 0.2  # of the pipe OD, when a forged neck's wall is not given
 MIN_NECK_OUTSIDE = 50.0  # minimum visible neck beyond the shell when projection is too short
 HEAD_NOZZLE_STANDOUT = 200.0  # flange face above the head when the elevation is unknown
+SAME_DIRECTION_DEG = 1.0  # a head nozzle in a side outlet's direction can stand on its run
 LONG_RADIUS_ELBOW = 1.5  # elbow centreline radius / nominal size (B16.9 long radius)
 MM_PER_INCH = 25.4
 LEG_SIZE = 200.0
@@ -407,7 +408,27 @@ def _head_nozzle(frame: Frame, eq: Equipment, nozzle: Nozzle) -> tuple[list[Soli
     if face is None:
         outward = 1.0 if top else -1.0
         face = tl + (depth + HEAD_NOZZLE_STANDOUT) * outward
+    run = _run_below(eq, nozzle, face)
+    if run is not None:  # it stands on a side outlet's level run, not on the head
+        return flanged_nozzle(nozzle, (centre[0], centre[1], run), axis, abs(face - run))
     return flanged_nozzle(nozzle, centre, axis, abs(face - tl))
+
+
+def _run_below(eq: Equipment, nozzle: Nozzle, face: float) -> float | None:
+    """Elevation of the gooseneck run a top head nozzle stands on (a vent on it): a side
+    outlet of the top head in the same direction, the nozzle's plan position along its run
+    and its face above it."""
+    offset, angle = nozzle.offset.number or 0.0, nozzle.orientation.number or 0.0
+    for other in eq.nozzles:
+        run, reach = other.elevation.number, other.projection.number
+        if other is nozzle or other.outlet.value != "side" or run is None or reach is None:
+            continue
+        if other.location.value != "top_head" or nozzle.location.value != "top_head":
+            continue
+        gap = abs(((other.orientation.number or 0.0) - angle + 180) % 360 - 180)
+        if gap <= SAME_DIRECTION_DEG and 0 < offset < reach and face > run:
+            return run
+    return None
 
 
 NOZZLE_SPEC_FIELDS = ("size_dn", "rating", "facing", "flange_type", "schedule", "wall_thickness",
