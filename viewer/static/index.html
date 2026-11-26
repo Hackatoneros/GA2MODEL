@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>GA2MODEL Viewer</title>
   <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/versioning.css">
   <script type="importmap">
     {
       "imports": {
@@ -32,11 +33,13 @@
         <button data-tab="review">Review <span id="queueCount" class="pill"></span></button>
         <button data-tab="findings">Findings <span id="findingCount" class="pill"></span></button>
         <button data-tab="delta">Delta</button>
+        <button data-tab="history">History</button>
       </nav>
       <div id="tab-data" class="tab active"></div>
       <div id="tab-review" class="tab"></div>
       <div id="tab-findings" class="tab"></div>
       <div id="tab-delta" class="tab"></div>
+      <div id="tab-history" class="tab"></div>
     </section>
     <section id="view">
       <canvas id="scene"></canvas>
@@ -45,5 +48,6 @@
     </section>
   </main>
   <script type="module" src="/static/app.js"></script>
+  <script type="module" src="/static/versioning.js"></script>
 </body>
 </html>

@@ -1,0 +1,33 @@
+/* Version history panel: commit list on the left, git-style line diff on the right. */
+#tab-history.active { display: grid; grid-template-columns: minmax(170px, 210px) 1fr; gap: 10px; }
+#tab-history .commits { display: flex; flex-direction: column; gap: 6px; overflow: auto; max-height: 70vh; }
+#tab-history .commit {
+  display: grid; grid-template-columns: auto auto auto; gap: 4px 8px; align-items: center;
+  padding: 8px 10px; text-align: left; font: inherit; color: var(--text);
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px; cursor: pointer;
+}
+#tab-history .commit:hover { border-color: var(--accent); }
+#tab-history .commit.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+#tab-history .commit code { color: var(--accent); font-size: 12px; }
+#tab-history .commit .muted { grid-column: 1 / -1; font-size: 11px; }
+#tab-history .diffpanel { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+#tab-history .diffhead { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+#tab-history .count.add { color: var(--added); font-weight: 600; }
+#tab-history .count.del { color: var(--removed); font-weight: 600; }
+#tab-history .diff {
+  margin: 0; overflow: auto; max-height: 70vh; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 6px 0;
+}
+#tab-history .dline { padding: 0 10px; white-space: pre; }
+#tab-history .dline.add { background: color-mix(in srgb, var(--added) 16%, transparent); color: var(--added); }
+#tab-history .dline.del { background: color-mix(in srgb, var(--removed) 16%, transparent); color: var(--removed); }
+#tab-history .dline.hunk { color: var(--muted); background: var(--bg); }
+#tab-history .dline.ctx { color: var(--muted); }
+#tab-history .views { display: inline-flex; gap: 0; margin-left: auto; }
+#tab-history .views button {
+  font: inherit; font-size: 11px; padding: 2px 8px; cursor: pointer;
+  background: var(--surface); color: var(--muted); border: 1px solid var(--border);
+}
+#tab-history .views button:first-child { border-radius: 6px 0 0 6px; }
+#tab-history .views button:last-child { border-radius: 0 6px 6px 0; border-left: none; }
+#tab-history .views button.active { color: var(--accent); border-color: var(--accent); }
