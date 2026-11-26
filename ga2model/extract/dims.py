@@ -43,8 +43,10 @@ def _dimension_value(text: str) -> tuple[float, str] | None:
     if diameter:
         value = to_float(diameter.group(1))
         return None if value is None else (value, "diameter")
-    if re.fullmatch(r"\d[\d.,]*", norm):
-        value = parse_length(norm)
+    # The number may come glued to its tangent-line label: `5700(T.L. To T.L.)` -> `5700(T.L.`.
+    plain = re.fullmatch(r"(\d[\d.,]*)(?:\(T\.?L\.?)?", norm)
+    if plain:
+        value = parse_length(plain.group(1))
         return None if value is None else (value, "plain")
     return None
 

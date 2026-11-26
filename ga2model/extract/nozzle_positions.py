@@ -29,6 +29,9 @@ MIN_CHAIN = 4  # numbers in an ordinate chain
 CHAIN_ROW_PT = 6.0  # chain numbers share this baseline tolerance
 ALIGN_PT = 6.0  # a mark this close in x to a chain number names it
 MARK_REACH_PT = 90.0  # and at most this far from it in y
+# Bubbles stacked in one column over a chain number (`K1` above `N4` on +3500) share it: each
+# sits at most this many text heights above the previous one.
+STACK_HEIGHTS = 3.0
 FIT_TOL_REL = 0.03  # a chain reading within 3% (or FIT_TOL_ABS) of the fitted line is on it
 FIT_TOL_ABS_MM = 30.0
 ON_LINE_BONUS = 0.08
@@ -123,10 +126,25 @@ def _fit(chain: list[tuple[float, Token]]) -> tuple[float, float]:
     return slope, my - slope * mx
 
 
+def _stack(near: list[tuple[float, str, Token]], number: Token) -> list[tuple[float, str, Token]]:
+    """The closest aligned mark and the marks stacked right behind it on the same side."""
+    near = sorted(near, key=lambda n: n[0])
+    side = near[0][2].cy > number.cy
+    stack = [near[0]]
+    for item in near[1:]:
+        last = stack[-1]
+        if (item[2].cy > number.cy) != side:
+            continue
+        if item[0] - last[0] > STACK_HEIGHTS * last[2].text_height:
+            break
+        stack.append(item)
+    return stack
+
+
 def _chain_candidates(page: Page, marks: list[tuple[str, Token]]) -> list[Candidate]:
-    """Each chain number names its closest aligned mark; each mark keeps its best number
-    (on the fitted line first, then the closest), so clips and supports drawn near the chain
-    do not collect every number around them."""
+    """Each chain number names its closest aligned mark (and the marks stacked behind it); each
+    mark keeps its best number (on the fitted line first, then the closest), so clips and
+    supports drawn near the chain do not collect every number around them."""
     best: dict[str, tuple[tuple, Candidate]] = {}
     for chain in _chains(page):
         slope, intercept = _fit(chain)
@@ -139,15 +157,16 @@ def _chain_candidates(page: Page, marks: list[tuple[str, Token]]) -> list[Candid
             ]
             if not near:
                 continue
-            dy, mark, m = min(near, key=lambda n: n[0])
             predicted = slope * number.cx + intercept
             on_line = abs(predicted - value) <= max(FIT_TOL_ABS_MM, FIT_TOL_REL * abs(value))
             bonus = ON_LINE_BONUS if on_line else OFF_LINE_PENALTY
             source = _source(page, number, f"{number.text} (ordinate from the drawing reference)")
-            cand = Candidate(f"nozzles.{mark}.elevation", value, "mm", source, "dimension", bonus)
-            rank = (not on_line, abs(m.cx - number.cx), dy)
-            if mark not in best or rank < best[mark][0]:
-                best[mark] = (rank, cand)
+            for dy, mark, m in _stack(near, number):
+                path = f"nozzles.{mark}.elevation"
+                cand = Candidate(path, value, "mm", source, "dimension", bonus)
+                rank = (not on_line, abs(m.cx - number.cx), dy)
+                if mark not in best or rank < best[mark][0]:
+                    best[mark] = (rank, cand)
     return [cand for _, cand in best.values()]
 
 
