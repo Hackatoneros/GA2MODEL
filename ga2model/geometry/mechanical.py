@@ -63,7 +63,7 @@ FLANGE_CLEARANCE_MM = 50.0  # a downward process flange shown this far over the 
 END_BEARING_RADIUS = 0.45  # of the barrel radius
 GUARD_SIDE = 2.4  # coupling guard side, in coupling radii
 EMBED_MM = 30.0  # a neck runs this far into the casing it leaves
-RISER_MIN_MM = 250.0  # a connection this far over the base stands on a pipe from it
+RISER_MIN_MM = 50.0  # a connection this far over the base stands on a pipe from it
 COOLER_LENGTH = 0.8  # of the driver: the housing over a large motor when the height says so
 TERMINAL_BOX = 0.35  # of the driver radius
 MIN_HOUSING = 0.5  # of the driver radius: less height over it is a flange or a box, not a housing
@@ -418,6 +418,19 @@ def _outward(lay: Layout, point: Vec3, on_casing: bool) -> Vec3:
     return UP
 
 
+def _beyond_base(lay: Layout, point: Vec3, axis: Vec3) -> float:
+    """How far a flange facing out of the base stands beyond its outline: its neck reaches back
+    to it (a drain past a valve), so it never hangs off the edge."""
+    x, y, _ = point
+    beyond = {
+        (-1.0, 0.0, 0.0): -x,
+        (1.0, 0.0, 0.0): x - lay.length,
+        (0.0, -1.0, 0.0): -lay.width / 2 - y,
+        (0.0, 1.0, 0.0): y - lay.width / 2,
+    }
+    return max(beyond.get(axis, 0.0), 0.0)
+
+
 def _placed_part(eq: Equipment, lay: Layout, nozzle: Nozzle, casing: tuple[float, float]) -> Part:
     """A connection at its table position: its neck runs from the casing when it stands over
     it, else from a pipe rising off the base."""
@@ -435,8 +448,9 @@ def _placed_part(eq: Equipment, lay: Layout, nozzle: Nozzle, casing: tuple[float
         surface = math.sqrt(lay.radius**2 - across**2)
         length = max(abs(point[2] - lay.shaft_z) - surface + EMBED_MM, EMBED_MM)
         return _connection(nozzle, point, axis, placement, PLACED, length)
-    part = _connection(nozzle, point, axis, placement, PLACED)
-    start = _plus(point, axis, -STANDOUT_MM)
+    length = max(STANDOUT_MM, _beyond_base(lay, point, axis) + EMBED_MM)
+    part = _connection(nozzle, point, axis, placement, PLACED, length)
+    start = _plus(point, axis, -length)
     rise = start[2] - lay.base
     from_casing = casing[0] <= start[0] <= casing[1] and (
         math.hypot(start[1] - lay.shaft_y, start[2] - lay.shaft_z) < lay.radius
