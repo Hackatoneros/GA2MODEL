@@ -17,6 +17,7 @@ from ga2model.extract.layout import labelled_values, text_of
 from ga2model.extract.main_dims import main_dimensions
 from ga2model.extract.material import shell_material
 from ga2model.extract.nozzle_positions import nozzle_positions
+from ga2model.extract.sides import side_candidates
 from ga2model.extract.tables import nozzle_table
 from ga2model.extract.units import normalize
 from ga2model.extract.vesor import read_plan_views
@@ -166,6 +167,7 @@ def read_page(page: Page) -> list[Candidate]:
         for c in nozzle_positions(page, marks or None)
         if not marks or c.path.split(".")[1] in marks
     ]
+    plan = read_plan_views(page, marks or None, sizes)
     return (
         labelled_values(page)
         + shell_material(page)
@@ -173,7 +175,8 @@ def read_page(page: Page) -> list[Candidate]:
         + main_dimensions(page)
         + schedule
         + positions
-        + read_plan_views(page, marks or None, sizes)
+        + plan
+        + side_candidates(page, schedule, positions, plan)
         + dimension_candidates(page)
         + leg_layout_candidates(page)
         + cover_candidates(page)
