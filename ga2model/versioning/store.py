@@ -22,6 +22,7 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ga2model.memory.wiki import Wiki
 from ga2model.schema import Equipment
 
 LOG_FILE = "log.jsonl"
@@ -89,6 +90,8 @@ def commit(tag_dir: Path, rev: str) -> dict | None:
             "parent": log[-1]["commit"] if log else None,
             "documents": [{"kind": d.kind, "name": d.name, "pages": d.pages} for d in eq.documents],
             "files": files,
+            # What engineers had taught the readers when this was produced (memory/wiki.py).
+            "knowledge_version": Wiki().version(),
         },
     )
 

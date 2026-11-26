@@ -1,12 +1,14 @@
-"""diffy command line: log, status, diff, blame, tag (see docs/DIFFY.md)."""
+"""diffy command line: log, status, diff, blame, why, tag (see docs/DIFFY.md)."""
 
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
 from ga2model.config import OUTPUTS_DIR
+from ga2model.memory.wiki import Wiki
 from ga2model.schema import Equipment, get_value
 from ga2model.versioning.store import (
     EQUIPMENT_FILE,
@@ -126,6 +128,52 @@ def cmd_blame(args) -> int:
     return 0
 
 
+MEMORY_CHECK = re.compile(r"memory: episode (\w+)")
+
+
+def _decision(log: list[dict], match) -> dict | None:
+    return next((e for e in log if e.get("kind") == "decision" and match(e)), None)
+
+
+def _print_decision(log: list[dict], decision: dict | None) -> None:
+    if decision is None:
+        print("    (no decision commit found)")
+        return
+    after = next((e for e in log if e.get("parent") == decision["commit"]), None)
+    print(f"    decision {decision['commit']} on {decision['revision']}  {decision['timestamp']}")
+    print(f"    engineer said \u201c{decision['said'][:200]}\u201d")
+    if after:
+        print(f"    applied in commit {after['commit']} (rev {after.get('revision', '-')})")
+
+
+def cmd_why(args) -> int:
+    """Why a field has its value: the agentic decisions behind it, back to the engineer's words
+    (a directive confirmed in the chat, or the notes the reader relied on)."""
+    eq = _load_equipment(args.tag, args.rev)
+    value = get_value(eq, args.path)
+    if value is None or not value.known:
+        print(f"{args.path}: no value")
+        return 1
+    log, found = read_log(_tag_dir(args.tag)), False
+    print(f"{args.path}: {value.value} {value.unit or ''} (confidence {value.confidence:.2f})")
+    for episode in {m.group(1) for c in value.checks if (m := MEMORY_CHECK.search(c))}:
+        found = True
+        print(f"  set by directive {episode}")
+        prefix = f"directive {episode}:"
+        made = _decision(log, lambda e, p=prefix: any(r.startswith(p) for r in e["result"]))
+        _print_decision(log, made)
+    entries = Wiki().entries()
+    for note in {n for s in value.sources for n in s.notes}:
+        found = True
+        entry = entries.get(note)
+        print(f"  read with note {note}: {entry.statement if entry else '(deleted)'}")
+        for evidence in entry.evidence if entry else []:
+            _print_decision(log, _decision(log, lambda e, ev=evidence: e["session"] == ev.episode))
+    if not found:
+        print("  no agentic decision: read from the documents (see `blame`)")
+    return 0
+
+
 def cmd_tag(args) -> int:
     tag_dir = _tag_dir(args.tag)
     entry = last_commit(tag_dir, args.rev)
@@ -164,6 +212,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("rev")
     p.add_argument("path")
     p.set_defaults(func=cmd_blame)
+
+    p = sub.add_parser("why", help="the engineer decisions and notes behind one field")
+    p.add_argument("tag")
+    p.add_argument("rev")
+    p.add_argument("path")
+    p.set_defaults(func=cmd_why)
 
     p = sub.add_parser("tag", help="point a tag (approved, released...) at a commit")
     p.add_argument("tag")
