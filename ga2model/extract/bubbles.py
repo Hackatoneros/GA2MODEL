@@ -28,7 +28,9 @@ def nozzle_bubbles(page: Page) -> list[Candidate]:
         edges[key].append(line)
     found = []
     for token in page.tokens:
-        if token.vertical:
+        # A mark OCR read off a bubble may be misread (`N4E` for `N4B`): it places a nozzle the
+        # schedule lists, it never adds one.
+        if token.vertical or token.method == "ocr":
             continue
         marks = marks_of(normalize(token.text))
         if len(marks) != 1:
