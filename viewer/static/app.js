@@ -248,10 +248,17 @@ function drawingBox() {
   return box;
 }
 
-const closeDrawing = () => drawingBox().classList.add("hidden");
-// A click anywhere else (the list, the 3D, the tabs) closes the drawing. The value card it opens stays usable.
+// The drawing of a part sits beside the 3D (`beside`), so both can be compared; the comparison of
+// two documents (Findings) needs the whole width and covers it.
+const besideDrawing = () => $("view").classList.contains("with-drawing");
+const closeDrawing = () => {
+  drawingBox().classList.add("hidden");
+  $("view").classList.remove("with-drawing");
+};
+// The comparison closes on a click anywhere else. Beside the 3D the drawing stays while the engineer
+// turns the model or picks another part (it follows the selection): only ✕, Esc or a tab close it.
 document.addEventListener("pointerdown", (e) => {
-  if (drawingOpen() && !e.target.closest("#drawing, #evidence, .show-drawing, .see-both")) closeDrawing();
+  if (drawingOpen() && !besideDrawing() && !e.target.closest("#drawing, #evidence, .show-drawing, .see-both")) closeDrawing();
 });
 const drawingOpen = () => !drawingBox().classList.contains("hidden");
 
@@ -267,6 +274,7 @@ document.addEventListener("keydown", (e) => {
 
 function openDrawing(name, paths) {
   closeEvidence();
+  $("view").classList.add("with-drawing");
   drawing.pages = drawingPages(paths);
   drawing.index = 0;
   drawing.title = name;
@@ -301,7 +309,7 @@ function renderDrawing() {
       })
       .join("");
     box.innerHTML = `${head}<div class="drawing-scroll"><div class="drawing-stage"><img alt="drawing" src="/api/drawing?${q}">${marks}</div></div>
-      <div class="muted drawing-hint">Press a red button above to jump to where that value was read · click a box for its card · wheel to zoom · drag to move</div>`;
+      <div class="muted drawing-hint">Press a red button above to jump to where that value was read · click a box for its card · wheel to zoom · drag to move · pick another part in the 3D to see its drawing</div>`;
   }
   box.classList.remove("hidden");
   box.querySelector(".close").addEventListener("click", closeDrawing);
@@ -678,9 +686,15 @@ function noteBox(path, what = "value", quiet = false) {
       ? `<div class="${flagged ? "flag-note" : "kept-note"}">${flagged ? "⚑ Marked as wrong" : "✎ Note"}${who}${d.note ? `: ${escapeHtml(d.note)}` : ""}</div>`
       : "";
   // `quiet`: inside a Review card, which already says it is saving or why it failed.
+  // A decision of this revision can be taken back: the value returns to how it was before it.
+  const decided = d.action === "approve" || d.action === "correct";
+  const decision = decided
+    ? `<div class="decided-note">${d.action === "approve" ? "✓ Approved" : "✎ Corrected"}${d.signing ? " at sign-off" : ""}${who}${d.at ? ` · ${escapeHtml(dateTime(d.at))}` : ""}
+        <button class="secondary undo" data-note-act="undo" title="Take this decision back: the value returns to how it was before">Undo</button></div>`
+    : "";
   const busy = !quiet && state.saving.has(path) ? `<div class="saving-note">Saving…</div>` : "";
   const error = !quiet && state.reviewErrors.has(path) ? `<div class="error-note">Not saved: ${escapeHtml(state.reviewErrors.get(path))}</div>` : "";
-  return `<div class="note-box" data-note-path="${escapeHtml(path)}">${line}
+  return `<div class="note-box" data-note-path="${escapeHtml(path)}">${decision}${line}
     <details><summary>${flagged ? "Change the note or remove the mark" : `Is this ${what} wrong, or not sure? Mark it or leave a note`}</summary>
       <div class="actions"><input type="text" class="note-input" placeholder="e.g. check with the vendor" value="${escapeHtml(d.note ?? "")}">
         ${flagged ? `<button class="secondary" data-note-act="unflag">Remove the mark</button>` : `<button class="secondary flag" data-note-act="flag">Mark as wrong</button>`}
@@ -695,7 +709,7 @@ function wireNotes(root) {
       const path = box.dataset.notePath;
       const action = btn.dataset.noteAct;
       const note = box.querySelector(".note-input").value.trim();
-      send([path], "review", { path, action, ...(action === "unflag" ? {} : { note }) });
+      send([path], "review", { path, action, ...(action === "unflag" || action === "undo" ? {} : { note }) });
     }),
   );
   // The 3D and the lists behind must not react to a click or a key inside the box.
@@ -1090,6 +1104,7 @@ function renderFindings() {
 // The two places that disagree, side by side, each zoomed to its box.
 function openCompare(f, { a, b, older }) {
   closeEvidence();
+  $("view").classList.remove("with-drawing");
   const box = drawingBox();
   const i = state.eq.findings.indexOf(f);
   const col = (side, key) => {
@@ -1278,13 +1293,15 @@ composer.addPass(outline); // after the amber one, so the selection is drawn on 
 composer.addPass(new OutputPass());
 
 function resize() {
-  const { clientWidth: w, clientHeight: h } = canvas.parentElement;
+  // The canvas, not its parent: with a drawing beside it the 3D only takes part of the view.
+  const { clientWidth: w, clientHeight: h } = canvas;
+  if (!w || !h) return;
   renderer.setSize(w, h, false);
   composer.setSize(w, h);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
 }
-new ResizeObserver(resize).observe(canvas.parentElement);
+new ResizeObserver(resize).observe(canvas);
 // A short camera flight (focusPart) eased in the render loop; dragging the view cancels it.
 const FLIGHT_MS = 500;
 let flight = null;
@@ -1416,6 +1433,7 @@ function recolour() {
     : changes
       ? "The Delta tab colours parts by change; open another tab to colour by confidence"
       : "";
+  $("colorConfWhy").textContent = review || changes ? "(on the Data tab)" : ""; // said in sight, not only in the tooltip
   const byConf = toggle.checked && !changes && !review;
   const current = new Map(model.children.map((m) => [m.userData.guid, m.userData]));
   for (const mesh of model.children) {
@@ -1791,6 +1809,9 @@ canvas.addEventListener("click", (event) => {
 // Floating panel with the values behind the selected part (and its changes on the Delta tab).
 function renderSelection() {
   const panel = $("selection");
+  // With the drawing beside the 3D, picking another part brings up its drawing.
+  if (besideDrawing() && state.selected && drawing.title !== state.selected.name && model.children.some((m) => m.userData === state.selected))
+    openDrawing(state.selected.name, state.selected.paths);
   if (!state.selected) return panel.classList.add("hidden");
   const rows = state.selected.paths
     .map((p) => [p, valueAt(p)])
@@ -1850,10 +1871,18 @@ function whyHtml(record) {
       return `<div class="why-reading${kept ? " kept" : ""}"><b>${escapeHtml(say(c.value, c.unit))}</b> <span class="chip${kept ? " origin-approved" : ""}">${escapeHtml(WHY_REASON[c.reason] ?? c.reason ?? "")}</span><ul>${places}</ul></div>`;
     })
     .join("");
-  const checks = (record.checks ?? []).map((c) => `<li>${escapeHtml(c)}</li>`).join("");
+  const checks = (record.checks ?? []).map((c) => `<li>${escapeHtml(checkWords(c))}</li>`).join("");
   return `<p>The program found <b>${n === 1 ? "one reading" : `${n} different readings`}</b> for this value${n > 1 ? " and had to choose" : ""}:</p>${readings}
     ${checks ? `<p class="muted">Checks it ran afterwards:</p><ul class="muted">${checks}</ul>` : ""}
     <p class="muted">Confidence ${Math.round((record.confidence ?? 0) * 100)}%: how strong the reading it used is.</p>`;
+}
+// The program's own check lines, in words where they are common.
+function checkWords(check) {
+  const agree = check.match(/^sources agree: (\d+)$/);
+  if (agree) return agree[1] === "1" ? "only one document gives this value" : `${agree[1]} documents give the same value`;
+  const other = check.match(/^(?:conflict|changed since): (.+?) \((.+)\)$/);
+  if (other) return `another reading says ${plainText(other[1])} (${docKind(other[2])})`;
+  return check.replace(/^ok: /, "passed: ");
 }
 const whyBox = (path) => `<details class="why" data-why="${escapeHtml(path)}"><summary>Why this value?</summary><div class="why-body muted">Looking…</div></details>`;
 function wireWhy(root) {
@@ -1997,6 +2026,7 @@ async function init() {
     document.querySelectorAll("nav button, .tab").forEach((el) => el.classList.remove("active"));
     document.querySelector(`nav button[data-tab="${name}"]`).classList.add("active");
     $(`tab-${name}`).classList.add("active");
+    closeDrawing();
     recolour();
   };
   document.querySelectorAll("nav button").forEach((btn) => btn.addEventListener("click", () => showTab(btn.dataset.tab)));

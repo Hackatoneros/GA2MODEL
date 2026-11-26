@@ -15,7 +15,7 @@ const objectOf = (path) => window.ga2modelNames?.objectName(path) ?? path;
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const clock = (iso) => new Date(iso).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 const DOC_WORDS = { GAD: "GA drawing", HDM: "data sheet", VESOR: "vendor drawing", ESTRUCTURA: "structure drawing" };
-const ACTION_WORDS = { approve: "Approved", correct: "Corrected", flag: "Flagged as wrong", unflag: "Flag removed", note: "Note added" };
+const ACTION_WORDS = { approve: "Approved", correct: "Corrected", flag: "Flagged as wrong", unflag: "Flag removed", note: "Note added", undo: "Undone" };
 const TONES = { approve: "ok", correct: "edit", flag: "bad", unflag: "ok", note: "note" };
 
 // One line of the record: who did what to which item, with the value and the note when there is one.
@@ -37,7 +37,7 @@ function recordRow(event) {
     ...row,
     action: event.signing ? "Approved at sign-off" : (ACTION_WORDS[event.action] ?? event.action),
     item,
-    value: n === 1 && event.action === "correct" ? String(one.value) : "",
+    value: n !== 1 ? "" : event.action === "correct" ? (one.was === null || one.was === undefined ? String(one.value) : `${one.was} → ${one.value}`) : event.action === "undo" ? `the ${one.undid === "correct" ? "correction" : one.undid === "flag" ? "flag" : "approval"} was taken back` : "",
     note: n === 1 ? (one.note ?? "") : "",
     tone: TONES[event.action] ?? "note",
     values: event.values,
