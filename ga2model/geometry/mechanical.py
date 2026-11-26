@@ -45,8 +45,12 @@ TRAIN = {
 TRAIN_ORDER = ("driver", "coupling", "gear", "coupling2", "machine")
 FREE_END_SHARE = 0.2  # of the base past the machine when the driver stands off it
 MIN_DRIVER_SHARE = 0.5  # a machine placed so near the driver end leaves too little: lay it anew
-CASING_SHARE = 0.45  # of a pump's length: the casing; the rest is its bearing housing
-BEARING_RADIUS = 0.35  # of the casing radius
+# A pump from its free end: the casing, the bearing housing cantilevered off it, then the bare
+# shaft inside the coupling guard (BOMBA-GA1: ~470 / ~330 / ~310 of a ~1110 pump).
+CASING_SHARE = 0.42  # of a pump's length
+SHAFT_STUB_SHARE = 0.28  # of a pump's length: shaft end bare inside the coupling guard
+BEARING_RADIUS = 0.55  # of the casing radius (BOMBA-GA1: ~215 round a ~390 casing)
+CASING_FOOT_WIDTH = 0.45  # of the casing radius: the pedestal each side of a centreline casing
 # of the shaft height over the base: a pump's volute and its motor reach about this far round
 # the shaft (BOMBA-GA1: casing ~360 and motor ~440 over a 600 rise; 0.9 swallowed the flanges)
 MACHINE_RADIUS = 0.65
@@ -63,7 +67,9 @@ BARREL_SHARE = 0.7  # of a compressor's length: the barrel; bearing housings at 
 PEDESTAL_SHARE = 0.15  # of the barrel: each end pedestal when the process flanges point down
 FLANGE_CLEARANCE_MM = 50.0  # a downward process flange shown this far over the base
 END_BEARING_RADIUS = 0.45  # of the barrel radius
-GUARD_SIDE = 2.4  # coupling guard side, in coupling radii
+GUARD_SIDE = 2.4  # coupling guard side, in coupling radii (a pump's guard: its bearing housing)
+MAX_RUN_MM = 1500.0  # a level neck runs this far back to the body it leaves, else it stands
+RUN_STEP_MM = 10.0
 EMBED_MM = 30.0  # a neck runs this far into the casing it leaves
 RISER_MIN_MM = 50.0  # a connection this far over the base stands on a pipe from it
 COOLER_LENGTH = 0.8  # of the driver: the housing over a large motor when the height says so
@@ -88,6 +94,7 @@ TEMPLATE_NOTE = "proportions typical of the machine, not read from the drawing"
 UNPLACED = "position not read from the drawing: placed by service on the template"
 PLACED = "faces out of the package from where the terminal point table puts it"
 RISER = "pipe from the base up to the terminal point: route not read"
+INTO_CASING = "level pipe from the casing it drains, up into its bottom: route not read"
 DATUM_GUESS = "connection X datum not read: measured from the middle of the base, a guess"
 IN_PLAN = "faces down into the foundation where the drawing places it in plan: height not given"
 OVERHANG = "driver past the end of the base where the read machine leaves it: block level with it"
@@ -319,6 +326,18 @@ def _feet(lay: Layout, x_mid: float, length: float, radius: float) -> Box:
     return Box((x_mid, lay.shaft_y, lay.base + rise / 2), (length, width, rise))
 
 
+def _casing_feet(lay: Layout, x_mid: float, length: float, radius: float) -> list[Box]:
+    """A centreline-mounted pump casing stands on a pedestal each side, from the base up to its
+    shaft line, open underneath (BOMBA-GA1: the two blocks either side of the casing in plan)."""
+    rise = max(1.0, lay.shaft_z - lay.base)
+    width = CASING_FOOT_WIDTH * radius
+    across = radius + width / 2 - EMBED_MM  # touching the casing's side at the shaft line
+    return [
+        Box((x_mid, lay.shaft_y + side * across, lay.base + rise / 2), (length, width, rise))
+        for side in (-1.0, 1.0)
+    ]
+
+
 def _driver(lay: Layout, span: tuple[float, float], drum: bool) -> Part:
     """A pump motor is a drum with a fan cowl; a large motor a box frame with its cooler on
     top when the read height leaves room for one."""
@@ -332,8 +351,8 @@ def _driver(lay: Layout, span: tuple[float, float], drum: bool) -> Part:
             Cylinder(lay.shaft(lay.x(span[1] - body)), lay.along(), body, radius),
             Cylinder(lay.shaft(lay.x(span[0])), lay.along(), length - body, COWL_RADIUS * radius),
         ]
-        box = TERMINAL_BOX * radius
-        solids.append(Box((x_mid, lay.shaft_y + radius, lay.shaft_z), (2 * box, 2 * box, 2 * box)))
+        box = TERMINAL_BOX * radius  # cable entry on the side the front view shows (-Y)
+        solids.append(Box((x_mid, lay.shaft_y - radius, lay.shaft_z), (2 * box, 2 * box, 2 * box)))
     else:
         width = min(BOX_MOTOR_WIDTH * radius, lay.width)
         frame = top - lay.base
@@ -349,12 +368,19 @@ def _driver(lay: Layout, span: tuple[float, float], drum: bool) -> Part:
     return Part("Driver", "driver", solids, paths, [TEMPLATE_NOTE])
 
 
-def _coupling(lay: Layout, span: tuple[float, float], name: str) -> Part:
-    """The shaft ends and the guard over the coupling between them."""
+def _coupling(
+    lay: Layout, span: tuple[float, float], name: str, reach: float = 0.0, side: float = 0.0
+) -> Part:
+    """The shaft ends and the guard over the coupling between them. A pump's guard runs on
+    over its bare shaft (`reach`) up to the bearing housing, as big round as the housing."""
     length = span[1] - span[0]
     shaft = Cylinder(lay.shaft(lay.x(span[0])), lay.along(), length, SHAFT_RADIUS * lay.radius)
-    side = GUARD_SIDE * COUPLING_RADIUS * lay.radius
-    guard = Box(lay.shaft(lay.x((span[0] + span[1]) / 2)), (0.6 * length, side, side))
+    if reach:
+        mid, guard_length = (span[0] + span[1] + reach) / 2, length + reach
+    else:
+        mid, guard_length = (span[0] + span[1]) / 2, 0.6 * length
+    side = side or GUARD_SIDE * COUPLING_RADIUS * lay.radius
+    guard = Box(lay.shaft(lay.x(mid)), (guard_length, side, side))
     return Part(name, "coupling", [shaft, guard], ["package.shaft_height"], [TEMPLATE_NOTE])
 
 
@@ -374,22 +400,25 @@ def _machine(eq: Equipment, lay: Layout, span: tuple[float, float]) -> tuple[Par
         paths.append("package.datum_x")
     notes = [TEMPLATE_NOTE]
     if eq.equipment_type.value == "pump":
-        casing = CASING_SHARE * length
-        bearing = length - casing
-        x_bearing, x_casing = lay.x(span[0]), lay.x(span[0] + bearing)
+        # From the coupling end: the bare shaft, the bearing housing, the casing at the free end.
+        casing, stub = CASING_SHARE * length, SHAFT_STUB_SHARE * length
+        bearing = length - casing - stub
+        bearing_r = BEARING_RADIUS * radius
         solids: list[Solid] = [
-            Cylinder(lay.shaft(x_bearing), lay.along(), bearing, BEARING_RADIUS * radius),
-            Cylinder(lay.shaft(x_casing), lay.along(), casing, radius),
-            _feet(lay, lay.x(span[0] + bearing + casing / 2), casing, radius),
+            Cylinder(lay.shaft(lay.x(span[0])), lay.along(), stub, SHAFT_RADIUS * radius),
+            Cylinder(lay.shaft(lay.x(span[0] + stub)), lay.along(), bearing, bearing_r),
+            Cylinder(lay.shaft(lay.x(span[0] + stub + bearing)), lay.along(), casing, radius),
+            *_casing_feet(lay, lay.x(span[1] - casing / 2), casing, radius),
         ]
         anchors = {
-            "casing": lay.x(span[0] + bearing + casing / 2),
+            "casing": lay.x(span[1] - casing / 2),
             "free_end": lay.x(span[1]),
-            "seal": lay.x(span[0] + bearing),
-            "bearing": lay.x(span[0] + bearing / 2),
+            "seal": lay.x(span[0] + stub + bearing),
+            "bearing": lay.x(span[0] + stub + bearing / 2),
             "casing_length": casing,
             "bearing_length": bearing,
-            "bearing_radius": BEARING_RADIUS * radius,
+            "bearing_radius": bearing_r,
+            "guard_reach": stub,  # the coupling guard covers the bare shaft up to the housing
         }
     else:
         barrel = BARREL_SHARE * length
@@ -450,6 +479,50 @@ def _outward(lay: Layout, point: Vec3, on_casing: bool) -> Vec3:
     return UP
 
 
+def _inside(point: Vec3, solid: Solid) -> bool:
+    if isinstance(solid, Cylinder):
+        d = (point[0] - solid.start[0], point[1] - solid.start[1], point[2] - solid.start[2])
+        t = sum(d[i] * solid.axis[i] for i in range(3))
+        radial = sum(c * c for c in d) - t * t
+        return 0.0 <= t <= solid.length and radial <= solid.radius**2
+    if isinstance(solid, Box):
+        ux, uy, _ = solid.x_axis
+        dx, dy, dz = (point[i] - solid.centre[i] for i in range(3))
+        along, across = dx * ux + dy * uy, dy * ux - dx * uy
+        sx, sy, sz = solid.size
+        return abs(along) <= sx / 2 and abs(across) <= sy / 2 and abs(dz) <= sz / 2
+    return False
+
+
+def _under(point: Vec3, solid: Solid) -> float | None:
+    """The rise from a point up into a level cylinder (a casing) right over it, if there is one."""
+    if not isinstance(solid, Cylinder) or solid.axis[2]:
+        return None
+    ends = (solid.start[0], solid.start[0] + solid.axis[0] * solid.length)
+    across = point[1] - solid.start[1]
+    if not min(ends) <= point[0] <= max(ends) or abs(across) >= solid.radius:
+        return None
+    bottom = solid.start[2] - math.sqrt(solid.radius**2 - across**2)
+    return bottom - point[2] if bottom > point[2] else None
+
+
+def _run_back(
+    point: Vec3, axis: Vec3, bodies: list[Solid], over: list[Solid]
+) -> tuple[float, float] | None:
+    """How far a level neck runs back from its face before it meets a body (casing, pedestal,
+    base), and how far it then rises into a casing it passed under: a casing drain drawn from
+    the bottom of the casing to its valve at the base end, not a pipe off the base."""
+    for step in range(1, int(MAX_RUN_MM / RUN_STEP_MM) + 1):
+        back = step * RUN_STEP_MM
+        at = _plus(point, axis, -back)
+        if any(_inside(at, s) for s in bodies):
+            return back, 0.0
+        rise = next((r for s in over if (r := _under(at, s)) is not None), None)
+        if rise is not None:
+            return back, rise
+    return None
+
+
 def _beyond_base(lay: Layout, point: Vec3, axis: Vec3) -> float:
     """How far a flange facing out of the base stands beyond its outline: its neck reaches back
     to it (a drain past a valve), so it never hangs off the edge."""
@@ -477,7 +550,9 @@ def _body_radius(body: list[Solid], x: float) -> float:
     return max(radii, default=0.0)
 
 
-def _placed_part(eq: Equipment, lay: Layout, nozzle: Nozzle, body: list[Solid]) -> Part:
+def _placed_part(
+    eq: Equipment, lay: Layout, nozzle: Nozzle, body: list[Solid], bodies: list[Solid]
+) -> Part:
     """A connection at its table position: its neck runs from the machine body when it stands
     over it, else from a pipe rising off the base."""
     datum = _datum_x(eq)
@@ -497,6 +572,17 @@ def _placed_part(eq: Equipment, lay: Layout, nozzle: Nozzle, body: list[Solid]) 
         surface = math.sqrt(max(radius**2 - across**2, 0.0))
         length = max(abs(point[2] - lay.shaft_z) - surface + EMBED_MM, EMBED_MM)
         return _connection(nozzle, point, axis, placement, PLACED, length)
+    run = None if axis[2] else _run_back(point, axis, bodies, body)
+    if run is not None:
+        back, rise = run
+        if not rise:
+            return _connection(nozzle, point, axis, placement, PLACED, back + EMBED_MM)
+        part = _connection(nozzle, point, axis, placement, PLACED, back)
+        _, pipe, _, _ = nozzle_hardware(nozzle)
+        corner = _plus(point, axis, -back)  # the level run turns up into the casing over it
+        part.solids.insert(0, Cylinder(corner, UP, rise + EMBED_MM, pipe.outside_diameter / 2))
+        part.notes.append(INTO_CASING)
+        return part
     length = max(STANDOUT_MM, _beyond_base(lay, point, axis) + EMBED_MM)
     part = _connection(nozzle, point, axis, placement, PLACED, length)
     start = _plus(point, axis, -length)
@@ -644,14 +730,17 @@ def build_mechanical_parts(eq: Equipment) -> list[Part]:
     off = max(lay.driver_off, -spans["driver"][0])
     if off > 0:
         parts.append(_driver_foundation(lay, off))
+    machine, anchors = _machine(eq, lay, spans["machine"])
+    reach = anchors.get("guard_reach", 0.0)  # a pump's guard covers its bare shaft too
+    side = 2 * anchors["bearing_radius"] if reach else 0.0
+    geared = spans["gear"][1] > spans["gear"][0]
     train = [
         _driver(lay, spans["driver"], eq.equipment_type.value == "pump"),
-        _coupling(lay, spans["coupling"], "Coupling"),
+        _coupling(lay, spans["coupling"], "Coupling", 0.0 if geared else reach, side),
     ]
-    if spans["gear"][1] > spans["gear"][0]:
+    if geared:
         train.append(_gearbox(lay, spans["gear"]))
-        train.append(_coupling(lay, spans["coupling2"], "Coupling 2"))
-    machine, anchors = _machine(eq, lay, spans["machine"])
+        train.append(_coupling(lay, spans["coupling2"], "Coupling 2", reach, side))
     train.append(machine)
     if read:
         for part in train:
@@ -662,7 +751,8 @@ def build_mechanical_parts(eq: Equipment) -> list[Part]:
     template = _template_points(eq, lay, anchors, unplaced)
     for nozzle in connections:
         if _placed(nozzle):
-            parts.append(_placed_part(eq, lay, nozzle, machine.solids))
+            bodies = [s for part in parts if part.role != "nozzle" for s in part.solids]
+            parts.append(_placed_part(eq, lay, nozzle, machine.solids, bodies))
         elif _in_plan(eq, nozzle):
             parts.append(_plan_part(eq, lay, nozzle))
         else:

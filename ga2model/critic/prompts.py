@@ -70,6 +70,16 @@ have no shell, heads or support; they use package.* and connection coordinates:
   two it stays on a typical template, as if none were read. Complete them from the other views:
   a front view gives x and z, a plan or end view gives y; a flange drawn on the shaft centreline
   in a view is 0 across it there; what no dimension gives, measure (basis measured).
+- y is from the SHAFT centreline: a plan view often draws two (baseplate and pump/motor). A
+  connection on the baseplate centreline has y = -package.shaft_offset, not 0: check in the
+  plan view which line each connection sits on.
+- Seal-plan connections (API 682 plans: 11, 13, 52, 53, 72, 74, 75, 76...) belong to the seal.
+  Plan 11 / 13 piping runs from the casing to the seal chamber, between the casing and the
+  bearing housing. Plan 52 / 53 / 72 / 74 / 75 / 76 connections stand on that plan's panel or
+  pot, which the GA usually draws and labels on the base (a box marked "PLAN 72"): place each
+  there, measured from the labelled panel when it is drawn, inferred at the seal chamber when
+  it is not. Never leave a connection the drawing shows (or labels the place of) on the
+  template.
 FRAME OF A PACKAGE: X along the shaft from the end of the base drawn on the left of the front
 view; Y across it, centred on the base, +Y the side the plan view draws on top; Z up from the
 bottom of the base (the package.* sizes and heights). Connection x, y, z are offsets from the
