@@ -16,6 +16,7 @@ something else. What comes back is used three ways, and never as a value on its 
 
 from __future__ import annotations
 
+import re
 import time
 import urllib.error
 from concurrent.futures import ThreadPoolExecutor
@@ -41,6 +42,12 @@ MIN_WARNING_PRECISION = 0.3  # below it a disagreement is reported as info only
 WRITTEN_BONUS = 0.12  # model_grounded 0.7 -> 0.82, the score of a label
 VALUE_PATHS = {"elevation": "elevation", "orientation": "orientation", "size": "size_dn"}
 PARSERS = {"elevation": "elevation", "orientation": "orientation", "size": "size"}
+# What the text found on the page must show to be that kind of value.
+UNIT_MARK = {
+    "elevation": re.compile(r"\bEL|[+-]\s*\d"),
+    "orientation": re.compile(r"[°º]"),
+    "size": re.compile(r"\"|\bDN|\bNPS|INCH"),
+}
 PARALLEL = 1  # the model server answers 429 when busy, even at two requests at a time
 BUSY_WAIT_S = (10, 30, 60)  # more patience than a reading: the check can wait
 HTTP_BUSY = 429
@@ -233,8 +240,8 @@ def grounded_readings(eq: Equipment, check: DrawingCheck) -> list[Candidate]:
             continue
         path = f"nozzles.{m.mark}.{VALUE_PATHS[m.field]}"
         candidate = local_vlm.grounded_candidate(path, value, unit, m.page, m.tile, m.written)
-        if candidate is None:
-            continue
+        if candidate is None or not UNIT_MARK[m.field].search(normalize(candidate.source.raw_text)):
+            continue  # a bare number on the page (`260`) could be any field: not this value
         # Written on the drawing next to its mark: as strong as a label read by the rules,
         # above a direction or a height measured on the drawing lines.
         candidate.bonus = WRITTEN_BONUS

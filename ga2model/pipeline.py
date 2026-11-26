@@ -51,6 +51,7 @@ EQUIPMENT_FILE = "equipment.json"
 IFC_FILE = "model.ifc"
 TRACE_FILE = "trace.jsonl"
 DRAWING_CHECK_FILE = "drawing_check.json"
+MODEL_RETRY_WAIT_S = (5, 20)
 
 
 def extract_revision(
@@ -252,7 +253,12 @@ def verify_against_drawing(
     writes where it disagrees are found on the page and re-weighed with the other readings
     (one more reconciliation), every disagreement left becomes a finding, and the model is
     published again. None when no model answers: the rules' output stands."""
-    model = local_vlm.served_model()
+    model = None
+    for wait in (*MODEL_RETRY_WAIT_S, None):  # the server drops a request now and then
+        model = local_vlm.served_model()
+        if model is not None or wait is None:
+            break
+        time.sleep(wait)
     if model is None:
         print(f"  drawing check skipped: no vision model at {VLM_URL}")
         return None
