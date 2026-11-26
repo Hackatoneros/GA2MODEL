@@ -37,7 +37,7 @@ from ga2model.config import (
 from ga2model.extract.candidates import Candidate
 from ga2model.extract.layout import parse_field, phrases, rows, text_of
 from ga2model.extract.tables import CELL_PARSERS
-from ga2model.extract.units import normalize, numbers
+from ga2model.extract.units import normalize, numbers, parse_length
 from ga2model.extract.vocab import FIELDS, NOZZLE_MARK, clean_mark
 from ga2model.ingest import Page, Token, render_png, union_bbox
 from ga2model.schema import BBox, Equipment, Source, get_value
@@ -83,6 +83,20 @@ FIELD_HINTS = {
     "weights.empty": "empty / erection weight with unit",
     "weights.operating": "operating weight with unit",
     "weights.test": "hydrotest weight with unit",
+}
+# Machine packages (pump or compressor + driver on a baseplate): the layout the template needs.
+# Dimensions on these sheets carry no label next to the number, so a number found in the tile
+# the model read grounds the reading.
+PACKAGE_HINTS = {
+    "package.length": "length of the baseplate / base frame along the shaft, in mm",
+    "package.width": "width of the baseplate / base frame across the shaft, in mm",
+    "package.height": "overall height from the bottom of the baseplate to the top of the "
+    "tallest machine standing on it (usually the motor), in mm",
+    "package.base_height": "height of the baseplate / base frame itself, in mm",
+    "package.shaft_height": "height of the shaft centreline above the BOTTOM of the baseplate, "
+    "in mm (add the baseplate height when the drawing measures from its top)",
+    "package.driver_end": "where the driver (motor, turbine) stands in the front view: left or "
+    "right of the driven machine",
 }
 NOZZLE_KEYS = ("size", "rating", "facing", "service", "elevation", "orientation", "projection")
 
@@ -170,7 +184,7 @@ KEY_FIELDS = (
 
 def gaps(eq: Equipment) -> list[str]:
     out = []
-    for path in FIELD_HINTS:
+    for path in PACKAGE_HINTS if eq.mechanical else FIELD_HINTS:
         value = get_value(eq, path)
         weak = value is None or not value.known or value.confidence < REVIEW_THRESHOLD
         if weak:
@@ -205,16 +219,27 @@ def _schema(paths: list[str]) -> dict:
     }
 
 
-def _prompt(paths: list[str], want_nozzles: bool) -> str:
+def _prompt(paths: list[str], want_nozzles: bool, mechanical: bool = False) -> str:
+    subject = (
+        "machine packages (a pump or compressor with its driver on a baseplate)"
+        if mechanical
+        else "pressure vessels"
+    )
+    hints = {**FIELD_HINTS, **PACKAGE_HINTS}
     lines = [
-        "You read General Arrangement drawings of pressure vessels.",
+        f"You read General Arrangement drawings of {subject}.",
         "Copy values exactly as printed on the drawing, with their units. Never guess: if a",
         "value is not printed, leave it out.",
     ]
     if paths:
         lines.append("Fields to find (use these ids as `path`):")
-        lines += [f"- {p}: {FIELD_HINTS[p]}" for p in paths]
-    if want_nozzles:
+        lines += [f"- {p}: {hints[p]}" for p in paths]
+    if want_nozzles and mechanical:
+        lines.append(
+            "List every row of the connection schedule (nozzle / terminal point table): mark "
+            "(N1, Ns, Nd, TP900...), size, rating, facing, service, each copied exactly."
+        )
+    elif want_nozzles:
         lines.append(
             "List every row of the nozzle schedule: mark (N1, N2...), size, rating, facing, "
             "service, elevation, orientation (angle), projection, each copied exactly."
@@ -398,7 +423,8 @@ def _ground(
     enough on their own. Ungrounded readings keep the tile as a coarse region and a low score."""
     numeric = isinstance(value, int | float)
     for span in _spans(page, text, value):
-        if all(_in(t, tile) for t in span) and (not numeric or _context_ok(page, span, path)):
+        labelled = not numeric or path in PACKAGE_HINTS or _context_ok(page, span, path)
+        if all(_in(t, tile) for t in span) and labelled:
             return _located(page, span), True
     source = Source(
         document=page.document, page=page.number, bbox=tile, raw_text=text, method="model"
@@ -415,10 +441,14 @@ def _candidate(path: str, value, unit, page: Page, tile: BBox, text: str) -> Can
 def _read_answer(page: Page, tile: BBox, answer: dict) -> list[Candidate]:
     found = []
     for item in answer.get("fields", []):
-        spec = SPEC_BY_PATH.get(item.get("path", ""))
-        parsed = parse_field(spec, item["text"]) if spec else None
+        path = item.get("path", "")
+        spec = SPEC_BY_PATH.get(path)
+        if path in PACKAGE_HINTS:
+            parsed = _package_field(path, item["text"])
+        else:
+            parsed = parse_field(spec, item["text"]) if spec else None
         if parsed:
-            found.append(_candidate(spec.path, *parsed, page, tile, item["text"]))
+            found.append(_candidate(path, *parsed, page, tile, item["text"]))
     for row in answer.get("nozzles", []):
         mark = clean_mark(normalize(row.get("mark", "")))
         if not NOZZLE_MARK.match(mark):
@@ -432,13 +462,26 @@ def _read_answer(page: Page, tile: BBox, answer: dict) -> list[Candidate]:
     return found
 
 
+def _package_field(path: str, text: str) -> tuple[float | str, str | None] | None:
+    if path == "package.driver_end":
+        side = normalize(text)
+        end = "start" if "LEFT" in side else "end" if "RIGHT" in side else None
+        return None if end is None else (end, None)
+    value = parse_length(text)
+    return None if value is None else (value, "mm")
+
+
 def read_gaps(pages: list[Page], eq: Equipment, model: str) -> list[Candidate]:
-    """The model reads the key fields plus whatever the rules left missing or weak."""
-    paths = [*KEY_FIELDS, *(p for p in gaps(eq) if p not in KEY_FIELDS)]
+    """The model reads the key fields plus whatever the rules left missing or weak. A machine
+    package's layout is always asked: its dimensions carry no labels the rules can trust."""
+    if eq.mechanical:
+        paths = list(PACKAGE_HINTS)
+    else:
+        paths = [*KEY_FIELDS, *(p for p in gaps(eq) if p not in KEY_FIELDS)]
     want_nozzles = not eq.nozzles
     if not paths and not want_nozzles:
         return []
-    prompt, schema = _prompt(paths, want_nozzles), _schema(paths)
+    prompt, schema = _prompt(paths, want_nozzles, eq.mechanical), _schema(paths)
     found: list[Candidate] = []
     for page in pages:
         for tile in tiles(page):
