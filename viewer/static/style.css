@@ -726,7 +726,8 @@ details.why > summary { cursor: pointer; color: var(--accent); font-family: var(
 #view.with-drawing #scene, #view.with-drawing #labels { width: 38%; }
 #view.with-drawing #labels { right: auto; }
 #view.with-drawing #drawing { left: calc(38% + 6px); }
-#view.with-drawing #selection, #view.with-drawing #legend, #view.with-drawing #kindNote { display: none; }
+#view.with-drawing #selection, #view.with-drawing #legend, #view.with-drawing #kindNote,
+#view.with-drawing #viewDock { display: none; }
 /* The drawing needs the room: the chat column steps aside while it is open, and comes back after. */
 main:has(#view.with-drawing) #chatPanel { display: none; }
 
