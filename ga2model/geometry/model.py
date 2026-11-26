@@ -261,7 +261,7 @@ def _support(frame: Frame, eq: Equipment) -> Part:
             "Foundation", "support", [slab], paths, ["foundation shown as a simplified slab"]
         )
     if kind == "legs":
-        radius = frame.outer_radius - LEG_SIZE / 2
+        radius = frame.outer_radius  # welded on the shell: centred on its outer surface
         height = frame.support_height + LEG_OVERLAP
         legs = [
             Box(
