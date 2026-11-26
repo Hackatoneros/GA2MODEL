@@ -13,6 +13,7 @@ let an engineer trace the model back to the drawings it was read from.
 
 from __future__ import annotations
 
+import importlib.util
 import math
 import re
 import uuid
@@ -22,9 +23,19 @@ import ifcopenshell
 import ifcopenshell.guid
 
 from ga2model.geometry import Bend, Box, Cylinder, HeadSolid, Part
-from ga2model.schema import Change, Delta, DocumentRef, Equipment, Value, get_value, iter_values
+from ga2model.schema import (
+    Change,
+    Delta,
+    DocumentRef,
+    Equipment,
+    Value,
+    find_nozzle,
+    get_value,
+    iter_values,
+)
 
 HEAD_PROFILE_SEGMENTS = 16
+BLIND_COVER = "blind_flange"  # nozzle.cover when a blind flange closes the nozzle
 PART_CLASS = {"nozzle": "IfcPipeFitting"}
 DEFAULT_PART_CLASS = "IfcBuildingElementProxy"
 DATA_PSET = "Pset_GA2MODEL_Data"
@@ -38,6 +49,7 @@ APP_VERSION = "0.1.0"
 PERSON_NAME = "GA2MODEL draft"
 # Revision change marking: same palette as the viewer (one constant to align them).
 CHANGE_PSET = "Pset_GA2MODEL_Change"
+UNCHANGED_ACTIONS = {"NOTDEFINED", "NOCHANGE"}
 CHANGE_COLORS = {
     "added": (0.0, 0.65, 0.31),  # green
     "modified": (1.0, 0.55, 0.0),  # orange
@@ -65,14 +77,21 @@ EQUIPMENT_ENTITY = {
     "compressor": ("IfcCompressor", "NOTDEFINED"),
 }
 VESSEL_ENTITY = ("IfcTank", "PRESSUREVESSEL")
+# Atmospheric storage tanks (API 650, EN 14015) are IfcTank STORAGE, not pressure vessels.
+STORAGE_TYPES = {"tank": ("IfcTank", "STORAGE")}
+
+
+def _equipment_entity(eq: Equipment) -> tuple[str, str]:
+    kind = str(eq.equipment_type.value)
+    return EQUIPMENT_ENTITY.get(kind) or STORAGE_TYPES.get(kind) or VESSEL_ENTITY
 
 
 def _equipment_class(eq: Equipment) -> str:
-    return EQUIPMENT_ENTITY.get(str(eq.equipment_type.value), VESSEL_ENTITY)[0]
+    return _equipment_entity(eq)[0]
 
 
 def _equipment_predefined(eq: Equipment) -> str:
-    return EQUIPMENT_ENTITY.get(str(eq.equipment_type.value), VESSEL_ENTITY)[1]
+    return _equipment_entity(eq)[1]
 
 
 def file_revision(name: str) -> str | None:
@@ -311,6 +330,8 @@ class _Writer:
             # commits dedupe and `versioning status` reports clean on a clean re-run.
             # The real run time lives in the versioning log timestamps.
             CreationDate=0,
+            # IFC4 rule CorrectChangeAction: an ADDED / MODIFIED action needs its date.
+            LastModifiedDate=None if action in UNCHANGED_ACTIONS else 0,
         )
 
     def change_style(self, kind: str) -> object:
@@ -323,17 +344,16 @@ class _Writer:
             Transparency=0.0,
             ReflectanceMethod="NOTDEFINED",
         )
-        style = self.f.create_entity(
+        return self.f.create_entity(
             "IfcSurfaceStyle", Name=f"GA2MODEL {kind}", Side="BOTH", Styles=[rendering]
         )
-        return self.f.create_entity("IfcPresentationStyleAssignment", Styles=[style])
 
     def mark_change(self, shape, kind: str) -> None:
         """Colour every representation item of a part."""
-        assignment = self.change_style(kind)
+        style = self.change_style(kind)
         for representation in shape.Representations:
             for item in representation.Items:
-                self.f.create_entity("IfcStyledItem", Styles=[assignment], Item=item)
+                self.f.create_entity("IfcStyledItem", Styles=[style], Item=item)
 
     def documents(self, owner, documents: list[DocumentRef]) -> None:
         """Reference each source document from `owner`; the link id is stable per document kind."""
@@ -348,11 +368,11 @@ class _Writer:
                 Purpose=doc.kind,
                 Revision=file_revision(doc.name),
             )
+            # IFC4 rule WR1: a reference has a Name or a ReferencedDocument, not both.
             reference = self.f.create_entity(
                 "IfcDocumentReference",
                 Location=doc.name,
                 Identification=doc.kind,
-                Name=doc.name,
                 ReferencedDocument=info,
             )
             self.f.create_entity(
@@ -370,12 +390,13 @@ class _Writer:
             if getattr(entity, "OwnerHistory", None) is None:
                 entity.OwnerHistory = history
 
-    def nozzle_port(self, nozzle: object, part: Part, placement) -> object:
+    def nozzle_port(self, nozzle: object, part: Part, placement, blind: bool) -> object:
         """One IfcDistributionPort at the nozzle flange face, nested to the nozzle.
 
         SP3D / Tekla / Revit connect a pipe line to a port, not to the fitting: the port
-        sits at the flange face pointing outwards, so the line lands on the right point."""
-        flange = part.solids[-1]
+        sits at the flange face pointing outwards, so the line lands on the right point. A
+        blind flange bolted on the face is the last solid: the face is the one before it."""
+        flange = part.solids[-2] if blind else part.solids[-1]
         face = tuple(a + flange.length * b for a, b in zip(flange.start, flange.axis, strict=True))
         port_place = self.f.create_entity(
             "IfcLocalPlacement",
@@ -566,7 +587,9 @@ def write_ifc(
             w.mark_change(element.Representation, change["kind"])
         elements.append(element)
         if part.role == "nozzle":
-            port = w.nozzle_port(element, part, tank_place)
+            nozzle = find_nozzle(eq, part.name)
+            blind = nozzle is not None and nozzle.cover.value == BLIND_COVER
+            port = w.nozzle_port(element, part, tank_place, blind)
             port_paths = [
                 f"nozzles.{part.name}.{f}" for f in ("size_dn", "rating", "facing", "service")
             ]
@@ -695,9 +718,16 @@ def write_delta_ifc(eq: Equipment, parts: list[Part], delta: Delta, path: Path) 
 
 
 def validate_ifc(path: Path) -> list[str]:
-    """Schema validation messages (empty list = valid)."""
+    """Schema validation messages, the IFC4 EXPRESS WHERE rules included (empty list = valid).
+
+    IfcOpenShell evaluates those rules through pytest's assertion rewriting: without the dev
+    dependencies installed (`uv sync`) only the schema is checked, and the list says so."""
     import ifcopenshell.validate
 
+    express = importlib.util.find_spec("_pytest") is not None
     logger = ifcopenshell.validate.json_logger()
-    ifcopenshell.validate.validate(ifcopenshell.open(str(path)), logger)
-    return [str(s.get("message", s)) for s in logger.statements]
+    ifcopenshell.validate.validate(ifcopenshell.open(str(path)), logger, express_rules=express)
+    issues = [str(s.get("message", s)) for s in logger.statements]
+    if not express:
+        issues.append("EXPRESS rules not checked: pytest missing (run `uv sync`)")
+    return issues
