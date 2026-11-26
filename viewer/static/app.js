@@ -136,7 +136,7 @@ function evidenceBlock(title, value) {
 function showEvidence(path, value) {
   const box = $("evidence");
   state.evidencePath = path;
-  const checks = (value.checks || []).map((c) => `<span class="chip">${escapeHtml(c)}</span>`).join("");
+  const checks = (value.checks || []).map((c) => `<span class="chip">${escapeHtml(checkWords(c))}</span>`).join("");
   box.innerHTML = `<button class="close" onclick="this.parentElement.classList.add('hidden')">✕</button>
     <b title="${escapeHtml(path)}">${escapeHtml(valueName(path))}</b> ${confChip(value)} ${originChip(value)}
     <div>${checks}</div>${otherReadingNote(path)}${evidenceBlock("Value", value)}${valueAt(path) ? whyBox(path) + noteBox(path) : ""}`;
@@ -752,6 +752,37 @@ function revealGroup(key) {
   group.scrollIntoView({ block: "nearest", behavior: "smooth" });
   group.classList.add("flash");
   setTimeout(() => group.classList.remove("flash"), 1200);
+}
+
+// 3D -> list, on any tab: the object of the clicked part unfolds on the left and comes into view.
+function revealInList(key) {
+  const tab = document.querySelector("nav button.active")?.dataset.tab;
+  if (tab === "review") return revealGroup(key);
+  markSelectedGroup();
+  const flash = (el) => {
+    el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    el.classList.add("flash");
+    setTimeout(() => el.classList.remove("flash"), 1200);
+  };
+  if (tab === "data") {
+    const groups = [...$("tab-data").querySelectorAll("details.obj")];
+    const mine = groups.find((g) => [...g.querySelectorAll("tr.row")].some((tr) => objectKey(tr.dataset.path) === key));
+    if (!mine) return;
+    // One object open at a time, like Review, so the one just clicked is the one in sight.
+    groups.forEach((g) => (g.open = g === mine));
+    flash(mine);
+  } else if (tab === "delta") {
+    const groups = [...$("tab-delta").querySelectorAll("details.obj")];
+    const mine = groups.find((g) => g.dataset.key === key);
+    if (!mine) return;
+    groups.forEach((g) => (g.open = g === mine));
+    flash(mine);
+  } else if (tab === "findings") {
+    const card = [...$("tab-findings").querySelectorAll(".card.finding")].find((c) => objectKey(state.eq.findings[c.dataset.i].path) === key);
+    if (!card) return;
+    card.closest("details").open = true;
+    flash(card);
+  }
 }
 
 const readPaths = (pending) => pending.filter((p) => !isGuess(valueAt(p)));
@@ -1809,7 +1840,7 @@ canvas.addEventListener("click", (event) => {
   if (hit && model.children.includes(hit.object)) focusPart(hit.object);
   recolour();
   renderData();
-  if (state.selected && reviewTabOpen()) revealGroup(partKey(state.selected));
+  if (state.selected) revealInList(partKey(state.selected));
   else markSelectedGroup();
   renderSelection();
 });

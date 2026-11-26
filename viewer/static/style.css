@@ -604,3 +604,4 @@ main:has(#view.with-drawing) #chatPanel { display: none; }
 .keys-hint { margin: -4px 0 10px; font-size: var(--fs-xs); color: var(--muted); }
 kbd { font: inherit; border: 1px solid var(--border-strong); border-bottom-width: 2px; border-radius: var(--radius-xs); padding: 0 4px; background: var(--surface); color: var(--text); }
 pre.command { margin: 6px 0; padding: 8px 10px; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm); font: var(--fs-sm) var(--font-mono); white-space: pre-wrap; user-select: all; }
+.card.flash { animation: flash 1.2s ease-out; }
