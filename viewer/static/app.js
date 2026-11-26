@@ -141,6 +141,10 @@ function drawingBox() {
 }
 
 const closeDrawing = () => drawingBox().classList.add("hidden");
+// A click anywhere else (the list, the 3D, the tabs) closes the drawing. The value card it opens stays usable.
+document.addEventListener("pointerdown", (e) => {
+  if (drawingOpen() && !e.target.closest("#drawing, #evidence, .show-drawing")) closeDrawing();
+});
 const drawingOpen = () => !drawingBox().classList.contains("hidden");
 
 function openDrawing(name, paths) {
@@ -171,7 +175,11 @@ function renderDrawing() {
   } else {
     const q = new URLSearchParams({ tag: state.tag, doc: current.doc, page: current.page });
     const marks = current.marks
-      .map((m, i) => `<div class="mark" data-i="${i}" title="${escapeHtml(m.path)}: “${escapeHtml(m.raw)}”"><span>${escapeHtml(markLabel(m.path))}</span></div>`)
+      .map((m, i) => {
+        // A value read in many places (a diameter in every line of a table) is labelled once.
+        const first = current.marks.findIndex((o) => o.path === m.path) === i;
+        return `<div class="mark" data-i="${i}" title="${escapeHtml(markLabel(m.path))}: “${escapeHtml(m.raw)}”">${first ? `<span>${escapeHtml(markLabel(m.path))}</span>` : ""}</div>`;
+      })
       .join("");
     box.innerHTML = `${head}<div class="drawing-scroll"><div class="drawing-stage"><img alt="drawing" src="/api/drawing?${q}">${marks}</div></div>
       <div class="muted drawing-hint">Click a box to see the value · wheel to zoom · drag to move</div>`;
@@ -1061,8 +1069,7 @@ function renderSelection() {
   panel.classList.remove("hidden");
   const showOnDrawing = () => openDrawing(state.selected.name, state.selected.paths);
   panel.querySelector(".show-drawing").addEventListener("click", showOnDrawing);
-  // Follow the data: with the drawing open, picking another part moves the drawing to it.
-  if (drawingOpen()) showOnDrawing();
+
   panel.querySelectorAll("tr.row").forEach((tr) => tr.addEventListener("click", () => showEvidence(tr.dataset.path, valueAt(tr.dataset.path))));
   panel.querySelectorAll(".change-row").forEach((div) => div.addEventListener("click", () => showChangeEvidence(changes[div.dataset.i])));
 }
