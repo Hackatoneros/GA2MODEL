@@ -467,19 +467,25 @@ function renderData() {
       <td>${confChip(v)}</td></tr>`;
   };
   $("tab-data").innerHTML = [...groups].map(([group, groupRows]) =>
-    `<details class="obj" data-group="${escapeHtml(group)}"${openDataGroups.has(group) ? " open" : ""}>
+    `<details class="obj" data-group="${escapeHtml(group)}" data-path="${escapeHtml(groupRows[0].path)}"${openDataGroups.has(group) ? " open" : ""}>
       <summary><span class="obj-name">${escapeHtml(group === "design" ? "Design data" : cap(group))}</span><span class="obj-count muted">${groupRows.length} value${groupRows.length > 1 ? "s" : ""}</span></summary>
       <table>${groupRows.map(renderRow).join("")}</table></details>`,
   ).join("");
   $("tab-data").querySelectorAll("tr.row").forEach((tr) =>
-    tr.addEventListener("click", () => showEvidence(tr.dataset.path, valueAt(tr.dataset.path))),
+    tr.addEventListener("click", () => {
+      showObject(tr.dataset.path);
+      showEvidence(tr.dataset.path, valueAt(tr.dataset.path));
+    }),
   );
-  $("tab-data").querySelectorAll("details.obj").forEach((group) =>
+  $("tab-data").querySelectorAll("details.obj").forEach((group) => {
     group.addEventListener("toggle", () => {
       if (group.open) openDataGroups.add(group.dataset.group);
       else openDataGroups.delete(group.dataset.group);
-    }),
-  );
+    });
+    group.querySelector("summary").addEventListener("click", () => {
+      if (!group.open) showObject(group.dataset.path);
+    });
+  });
 }
 
 // ---------- review by object ----------
@@ -801,6 +807,9 @@ function renderReview() {
     });
   });
   $("tab-review").querySelectorAll(".card[data-path]").forEach((card) => {
+    card.addEventListener("click", (e) => {
+      if (!e.target.closest("button, input, summary, img")) showObject(card.dataset.path);
+    });
     card.querySelectorAll("button[data-act]").forEach((btn) =>
       btn.addEventListener("click", () => {
         const value = card.querySelector("input").value.trim();
@@ -937,6 +946,7 @@ function renderFindings() {
   $("tab-findings").querySelectorAll(".card").forEach((card) =>
     card.addEventListener("click", (e) => {
       const x = all[card.dataset.i];
+      showObject(x.f.path);
       if (e.target.closest(".see-both")) return openCompare(x.f, x.sides);
       const use = e.target.closest(".use-this");
       if (use) return chooseSide(x.f, x.sides, use.dataset.side);
@@ -1513,6 +1523,19 @@ function partForPath(path) {
   const all = [...model.children, ...ghosts.children.filter((g) => g.visible)];
   return all.find((m) => covers(partKey(m.userData), path)) ?? null;
 }
+// Any click on something that belongs to an object (a Data group or row, a Finding, a part in 3D)
+// brings that object in front of the camera. One with no 3D part shows the whole equipment.
+function showObject(path) {
+  const mesh = partForPath(objectKey(path));
+  if (mesh) focusPart(mesh);
+  else {
+    state.selected = null;
+    recolour();
+    flyHome();
+  }
+  if (!mesh || !$("selection").classList.contains("hidden")) renderSelection();
+  markSelectedGroup();
+}
 const FOCUS_RISE = 0.35; // look slightly down on the part
 const FOCUS_TURN = 1; // how far round the vessel axis from straight out (1 = 45 deg)
 const FOCUS_REACH = 0.85; // aim this far out along a nozzle, from the vessel axis to its flange
@@ -1588,13 +1611,19 @@ function flyHome() {
 }
 
 const raycaster = new THREE.Raycaster();
+// Turning the view ends in a click too: only a press and release on the same spot picks a part.
+const CLICK_SLOP_PX = 5;
+let pressedAt = null;
+canvas.addEventListener("pointerdown", (e) => (pressedAt = { x: e.clientX, y: e.clientY }));
 canvas.addEventListener("click", (event) => {
+  if (pressedAt && Math.hypot(event.clientX - pressedAt.x, event.clientY - pressedAt.y) > CLICK_SLOP_PX) return;
   const rect = canvas.getBoundingClientRect();
   const pointer = new THREE.Vector2(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
   raycaster.setFromCamera(pointer, camera);
   const targets = [...model.children, ...ghosts.children.filter((g) => g.visible)];
   const hit = raycaster.intersectObjects(targets)[0];
   state.selected = hit ? hit.object.userData : null;
+  if (hit && model.children.includes(hit.object)) focusPart(hit.object);
   recolour();
   renderData();
   if (state.selected && reviewTabOpen()) revealGroup(partKey(state.selected));
