@@ -30,6 +30,7 @@ const state = {
   openGroups: new Set(),
   saving: new Map(),
   reviewErrors: new Map(),
+  meshKeys: null, // partKey() of every 3D part drawn; null until the meshes of this revision arrive
 };
 const $ = (id) => document.getElementById(id);
 const css = (name) => getComputedStyle(document.body).getPropertyValue(name).trim();
@@ -148,10 +149,50 @@ function reviewObjects() {
   return keys.map((key) => ({ key, pending: state.queue.filter((p) => objectKey(p) === key) }));
 }
 
-function reviewCard(path) {
-  const v = valueAt(path);
+// Nobody read it: either missing, or a default the pipeline assumed. There is nothing to approve,
+// only a value to fill in.
+const isGuess = (v) => !v || v.value === null || v.value === undefined || v.sources[0]?.method === "default";
+
+function guessCard(path, v, off) {
+  const assumed = v?.value !== null && v?.value !== undefined;
+  const why = v?.sources[0]?.raw_text;
+  const required = REQUIRED.includes(path) ? `<span class="chip needed">needed for the 3D model</span>` : "";
+  const text = assumed
+    ? `Not read from the drawing: the model assumes <b>${escapeHtml(fmt(v))}</b>${why ? ` (${escapeHtml(why)})` : ""}.`
+    : "Not read from the drawing.";
+  return `<h3>${escapeHtml(path)} <span class="chip missing">missing, fill it in</span>${required}</h3>
+      <div class="muted">${text}</div>
+      <div class="actions">
+        <input type="text" placeholder="${assumed ? `assumed ${escapeHtml(fmt(v))}` : "value"}"${off}>
+        <button data-act="correct"${off}>Fill in</button>
+      </div>`;
+}
+
+function readCard(path, v, off) {
   const s = v.sources[0];
   const url = evidenceUrl(s);
+  const derived = s?.method === "derived" ? `<div class="muted">Derived from other values: approve it if they are right.</div>` : "";
+  return `<h3>${escapeHtml(path)} <span class="conf" style="background:${confColour(v.confidence)}">${v.confidence.toFixed(2)}</span></h3>
+      <div>${escapeHtml(fmt(v))} <span class="src">${escapeHtml(sourceText(s))} “${escapeHtml(s?.raw_text ?? "")}”</span></div>
+      ${derived}${url ? `<img src="${url}" alt="evidence" loading="lazy">` : ""}
+      <div class="actions">
+        <button data-act="approve"${off}>Approve</button>
+        <input type="text" placeholder="corrected value" value="${escapeHtml(v.value ?? "")}"${off}>
+        <button class="secondary" data-act="correct"${off}>Correct</button>
+      </div>`;
+}
+
+// Why an object has no mesh: data with no part, a nozzle the drawing deletes or a sensor (both left out
+// of the model on purpose), or a nozzle the geometry could not place.
+function noPartReason(key) {
+  if (!key.startsWith("nozzles.")) return "no 3D part";
+  if (valueAt(`${key}.state`)?.value === "deleted") return "deleted: not drawn";
+  if (valueAt(`${key}.kind`)?.value === "surface_sensor") return "sensor: not drawn";
+  return "not placed in 3D";
+}
+
+function reviewCard(path) {
+  const v = valueAt(path);
   const busy = state.saving.get(path);
   const off = busy ? " disabled" : "";
   const note = busy
@@ -159,15 +200,8 @@ function reviewCard(path) {
     : state.reviewErrors.has(path)
       ? `<div class="error-note">Not saved: ${escapeHtml(state.reviewErrors.get(path))}</div>`
       : "";
-  return `<div class="card${busy ? " saving" : ""}" data-path="${path}">
-      <h3>${escapeHtml(path)} <span class="conf" style="background:${confColour(v.confidence)}">${v.confidence.toFixed(2)}</span></h3>
-      <div>${escapeHtml(fmt(v))} <span class="src">${escapeHtml(sourceText(s))} “${escapeHtml(s?.raw_text ?? "")}”</span></div>
-      ${url ? `<img src="${url}" alt="evidence" loading="lazy">` : ""}
-      <div class="actions">
-        <button data-act="approve"${off}>Approve</button>
-        <input type="text" placeholder="corrected value" value="${escapeHtml(v.value ?? "")}"${off}>
-        <button class="secondary" data-act="correct"${off}>Correct</button>
-      </div>${note}</div>`;
+  const body = isGuess(v) ? guessCard(path, v, off) : readCard(path, v, off);
+  return `<div class="card${busy ? " saving" : ""}${isGuess(v) ? " guess" : ""}" data-path="${path}">${body}${note}</div>`;
 }
 
 // Decisions go to the server one at a time: each one rewrites review.json and the outputs, so two
@@ -207,9 +241,11 @@ function renderReview() {
   const open = objects.filter((o) => o.pending.length).length;
   const groups = objects.map(({ key, pending }) => {
     const status = pending.length ? `<span class="obj-state draft">draft</span>` : `<span class="obj-state done">no pending</span>`;
-    const count = pending.length ? `${pending.length} pending` : "";
+    const missing = pending.filter((p) => isGuess(valueAt(p))).length;
+    const count = pending.length ? `${pending.length} pending${missing ? ` · ${missing} missing` : ""}` : "";
+    const noPart = state.meshKeys && !state.meshKeys.has(key) ? `<span class="obj-flag">${noPartReason(key)}</span>` : "";
     return `<details class="obj" data-key="${key}"${state.openGroups.has(key) && pending.length ? " open" : ""}>
-      <summary><span class="obj-name">${escapeHtml(objectLabel(key))}</span><span class="obj-count muted">${count}</span>${status}</summary>
+      <summary><span class="obj-name">${escapeHtml(objectLabel(key))}</span>${noPart}<span class="obj-count muted">${count}</span>${status}</summary>
       ${pending.map(reviewCard).join("")}</details>`;
   });
   const summary = state.queue.length
@@ -224,7 +260,14 @@ function renderReview() {
   );
   $("tab-review").querySelectorAll(".card").forEach((card) => {
     card.querySelectorAll("button").forEach((btn) =>
-      btn.addEventListener("click", () => decide(card.dataset.path, btn.dataset.act, card.querySelector("input").value)),
+      btn.addEventListener("click", () => {
+        const value = card.querySelector("input").value.trim();
+        if (btn.dataset.act === "correct" && !value) {
+          state.reviewErrors.set(card.dataset.path, "type a value first");
+          return renderReview();
+        }
+        decide(card.dataset.path, btn.dataset.act, value);
+      }),
     );
   });
 }
@@ -476,6 +519,8 @@ async function loadMeshes() {
     model.add(makeMesh(m, material));
   }
   await loadGhosts();
+  state.meshKeys = new Set(model.children.map((m) => partKey(m.userData)));
+  renderReview(); // the "no 3D part" flags need the meshes
   renderEmpty(meshes.length > 0);
   recolour();
   if (!keepView && meshes.length) frame();
@@ -571,6 +616,7 @@ async function loadRevision() {
   state.openGroups.clear();
   state.saving.clear();
   state.reviewErrors.clear();
+  state.meshKeys = null;
   $("selection").classList.add("hidden");
   $("evidence").classList.add("hidden");
   await applyEquipment(await api(`/api/${state.tag}/${state.rev}/equipment`));
