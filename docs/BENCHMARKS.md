@@ -7,14 +7,15 @@ va marcado **supuesto** y con su fuente.
 Medido el **2026-11-26** en la rama `adrian`, commit `798367c`, con el dataset TR completo
 (`data/tr`: 16 equipos, 25 revisiones, 36 PDF y 126 MB).
 
-Dos pasadas seguidas en la misma máquina dan ±15 % (el portátil es Windows/WSL2 y comparte CPU):
+Dos pasadas seguidas en la misma máquina dan ±15 % (la mediana por revisión salió 6,39 s
+las dos veces; el delta, 4,39 y 4,58) (el portátil es Windows/WSL2 y comparte CPU):
 las cifras son orden de magnitud, no cronómetro de laboratorio.
 
 ## 0. Lo que va a las diapositivas
 
 | Qué | Número | De dónde |
 |---|---|---|
-| Leer un equipo y una revisión (GA + HDM + VESOR → JSON + IFC) | **6,4 s** mediana · 9,5 s p90 · 65 s el peor (PDF de 19,6 MB) | `eval/bench.py`, 25 revisiones reales, reglas, sin modelo, offline |
+| Leer un equipo y una revisión (GA + HDM + VESOR → JSON + IFC) | **6,4 s** mediana · 9,5 s p90 · 64–65 s el peor (PDF de 19,6 MB) | `eval/bench.py`, 25 revisiones reales, reglas, sin modelo, offline |
 | Comparar rev1 → rev2 (valores, texto del plano, IFC y **informe PDF**) | **4,4 s** | `eval/bench.py`, 11 pares |
 | Todo el dataset TR de una pasada, un comando | **4 min 15 s** (16 equipos, 25 revisiones, 11 deltas) | `/usr/bin/time uv run python -m ga2model.pipeline --all` |
 | Con el modelo de visión encendido | **~76 s** por revisión (8 llamadas × ~8,7 s) y **0 s** después (caché en disco) | `eval/bench.py --vlm-probe` + `local_vlm.VLM_TILES` |
@@ -100,9 +101,9 @@ Los extremos tienen causa conocida, no son ruido:
 
 ## 4. Delta rev1 → rev2
 
-11 pares, mediana **4,4 s**, mínimo 1,3 s, máximo 7,4 s. Incluye: comparar los dos JSON, diff
-del texto de los dos planos, delta IFC autocontenido y el **informe de cambios en PDF** (21
-páginas en BF-C-0003) que el ingeniero se lleva a la reunión.
+11 pares, mediana **4,4–4,6 s** (dos pasadas: 4,39 y 4,58), mínimo 1,3 s, máximo 7,3 s. Incluye:
+comparar los dos JSON, diff del texto de los dos planos, delta IFC autocontenido y el **informe
+de cambios en PDF** (21 páginas en BF-C-0003) que el ingeniero se lleva a la reunión.
 
 Es la parte que en el proceso manual no existe: no hay que volver a modelar, solo leer qué
 cambió.
