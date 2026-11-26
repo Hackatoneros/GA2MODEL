@@ -46,6 +46,10 @@ HEAD_DEPTH_RATIO = {
 DEFAULT_HEAD_KIND = "ellipsoidal_2_1"
 DEFAULT_EQUIPMENT_TYPE = "vertical_vessel"
 DEFAULT_SHELL_THICKNESS_MM = 12.0
+# Placeholders of last resort: the geometry cannot be built without them, so a missing
+# reading becomes a flagged low-confidence default the engineer corrects in review (#61).
+PLACEHOLDER_INNER_DIAMETER_MM = 1000.0
+PLACEHOLDER_TANGENT_LENGTH_MM = 5000.0
 DEFAULT_SUPPORT_HEIGHT_MM = 2000.0
 DEFAULT_SADDLE_CLEARANCE_MM = 600.0  # base of the saddles to the bottom of the shell
 DEFAULT_SADDLE_SPACING_RATIO = 0.6  # of TL-TL: saddles about 0.2 L in from each tangent line
@@ -242,6 +246,8 @@ def _derive_support(eq: Equipment) -> None:
 def _derive(eq: Equipment) -> None:
     _derive_type(eq)
     _fill(eq, "shell.thickness", _default(DEFAULT_SHELL_THICKNESS_MM, "mm", "not found"))
+    _fill(eq, "shell.inner_diameter", _default(PLACEHOLDER_INNER_DIAMETER_MM, "mm", "placeholder"))
+    _fill(eq, "shell.tangent_length", _default(PLACEHOLDER_TANGENT_LENGTH_MM, "mm", "placeholder"))
     _derive_support(eq)
     diameter = eq.shell.inner_diameter
     for position in ("top", "bottom"):
