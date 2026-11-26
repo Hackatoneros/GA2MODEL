@@ -98,8 +98,9 @@ function sourceText(s) {
   const where = s.cell || (s.page ? `page ${s.page}` : "");
   return `${docKind(s.document)} ${where} · ${METHOD_WORDS[s.method] ?? s.method}`;
 }
+const confWord = (c) => (c >= REVIEW_THRESHOLD ? "high" : c >= 0.5 ? "medium" : "low");
 const confChip = (v) =>
-  `<span class="conf" style="background:${confColour(v.confidence)}" title="How sure the reading is: ${v.confidence.toFixed(2)} out of 1. Below ${REVIEW_THRESHOLD} it goes to Review.">${Math.round(v.confidence * 100)}%</span>`;
+  `<span class="conf" style="background:${confColour(v.confidence)}" title="How sure the reading is: ${v.confidence.toFixed(2)} out of 1. Below ${REVIEW_THRESHOLD} it goes to Review.">${Math.round(v.confidence * 100)}% ${confWord(v.confidence)}</span>`;
 // Read on a document, calculated from other values, assumed by the model, or typed by the engineer.
 function origin(v) {
   const s = v?.sources?.[0];
@@ -478,8 +479,13 @@ function renderData() {
   $("tab-data").innerHTML = [...groups].map(([group, groupRows]) =>
     `<details class="obj" data-group="${escapeHtml(group)}" data-path="${escapeHtml(groupRows[0].path)}"${openDataGroups.has(group) ? " open" : ""}>
       <summary><span class="obj-name">${escapeHtml(group === "design" ? "Design data" : cap(group))}</span><span class="obj-count muted">${groupRows.length} value${groupRows.length > 1 ? "s" : ""}</span></summary>
-      <table>${groupRows.map(renderRow).join("")}</table></details>`,
+      <table><tr><th>Value</th><th>What was read</th><th>Confidence</th></tr>${groupRows.map(renderRow).join("")}</table></details>`,
   ).join("");
+  const key = (c, text) => `<span><span class="swatch" style="background:${confColour(c)}"></span>${text}</span>`;
+  $("tab-data").insertAdjacentHTML(
+    "afterbegin",
+    `<div class="data-legend"><b>Confidence</b>${key(1, `high: ${REVIEW_THRESHOLD * 100}% or more`)}${key(0.6, `medium: 50 to ${REVIEW_THRESHOLD * 100}%, goes to Review`)}${key(0, "low: under 50%, or assumed")}</div>`,
+  );
   $("tab-data").querySelectorAll("tr.row").forEach((tr) =>
     tr.addEventListener("click", () => {
       showObject(tr.dataset.path);
@@ -861,7 +867,8 @@ function reviewSummary(objects) {
   }
   if (state.queue.length) {
     const open = objects.filter((o) => o.pending.length).length;
-    return `<p class="obj-summary"><b>${open} of ${objects.length} objects</b> still have values to check (${state.queue.length} values).</p>`;
+    return `<p class="obj-summary"><b>${open} of ${objects.length} objects</b> still have values to check (${state.queue.length} values).</p>
+      <p class="keys-hint">Keyboard: <kbd>←</kbd> <kbd>→</kbd> previous / next object · <kbd>A</kbd> confirm · <kbd>C</kbd> correct</p>`;
   }
   const rest = valuesOf(state.eq).filter(({ v }) => v && v.value !== null && v.value !== undefined && v.review === "draft").length;
   const marked = Object.entries(state.decisions).filter(([, d]) => d.action === "flag").map(([path]) => objectLabel(objectKey(path)));
@@ -1472,6 +1479,7 @@ function recolour() {
   }
   refreshLabels();
   renderLegend();
+  syncUrl();
 }
 
 // ---------- names on the 3D ----------
@@ -1923,7 +1931,8 @@ async function applyEquipment(res) {
   renderProgress();
   renderKindNote();
   $("queueCount").textContent = state.queue.length;
-  $("counts").textContent = `${state.eq.nozzles.length} nozzles`;
+  const kind = state.eq.equipment_type?.value;
+  $("counts").textContent = `${kind ? `${cap(String(kind).replaceAll("_", " "))} · ` : ""}${state.eq.nozzles.length} nozzles`;
   $("download").href = `/api/${state.tag}/${state.rev}/model.ifc`;
   renderData();
   renderReview();
@@ -1947,7 +1956,7 @@ function renderProgress() {
   $("progressText").textContent = approved
     ? `Signed: all ${known.length} values approved`
     : left
-      ? `${checked} value${checked === 1 ? "" : "s"} checked · ${left} left to check`
+      ? `${checked} of ${checked + left} checked (${Math.round((checked / Math.max(checked + left, 1)) * 100)}%) · ${left} left`
       : "Nothing left to check: ready to sign in Review";
 }
 // Pumps and compressors only get a box of their overall size: say so, or it reads as a real model.
@@ -1993,10 +2002,51 @@ window.addEventListener("ga2model:reload", async () => {
   await loadRevision();
 });
 
+// One line under the tabs: what this tab is for and what to do in it.
+const TAB_HINTS = {
+  data: "Every value the program read, grouped by part. Click a row to see where it was read.",
+  review: "The values the program is not sure about. Confirm, correct or fill in each one, then sign off.",
+  findings: "Places where two readings disagree. Compare them and choose the right one.",
+  delta: "What changed between the two revisions of the drawing, part by part.",
+  history: "Who read, checked and signed what, and when.",
+};
+// The address always says what is on screen (equipment, revision, tab and selected part), so a
+// copied link opens the same view: #tag=BF-C-0003&rev=rev2&tab=review&path=nozzles.B1
+function syncUrl() {
+  if (!state.tag || !state.eq) return;
+  const tab = document.querySelector("nav button.active")?.dataset.tab ?? "data";
+  const path = state.selected ? `&path=${encodeURIComponent(partKey(state.selected))}` : "";
+  const hash = `#tag=${encodeURIComponent(state.tag)}&rev=${encodeURIComponent(state.rev)}&tab=${tab}${path}`;
+  if (location.hash !== hash) window.history.replaceState(null, "", hash);
+}
+// Review by keyboard: ← → move between the objects with something to check, A confirms the first
+// value of the open one, C puts the cursor in its box to correct it.
+document.addEventListener("keydown", (e) => {
+  if (!reviewTabOpen() || e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.("input, textarea, select, dialog")) return;
+  const groups = [...$("tab-review").querySelectorAll("details.obj")].filter((g) => g.querySelector(".card[data-path]"));
+  const at = groups.findIndex((g) => g.open);
+  if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+    const next = groups[at < 0 ? 0 : Math.min(Math.max(at + (e.key === "ArrowRight" ? 1 : -1), 0), groups.length - 1)];
+    if (next && !next.open) next.querySelector("summary").click();
+    next?.scrollIntoView({ block: "nearest" });
+    return e.preventDefault();
+  }
+  const card = groups[at]?.querySelector(".card[data-path]");
+  const key = e.key.toLowerCase();
+  if (!card || (key !== "a" && key !== "c")) return;
+  e.preventDefault();
+  if (key === "a") card.querySelector('button[data-act="confirm"]')?.click();
+  else {
+    card.querySelector(".actions input")?.focus();
+    card.querySelector(".actions input")?.select();
+  }
+});
+
 async function init() {
   const tags = await api("/api/tags");
   if (!tags.length) {
-    $("tab-data").innerHTML = `<p class="muted">No outputs yet: run the pipeline first.</p>`;
+    $("tab-data").innerHTML = `<p class="muted">There is nothing to show yet. Read the documents first, then reload this page:</p>
+      <pre class="command">uv run python -m ga2model.pipeline --all --data data/tr --out outputs/tr</pre>`;
     return;
   }
   $("tag").innerHTML = tags.map((t) => `<option>${t.tag}</option>`).join("");
@@ -2026,9 +2076,11 @@ async function init() {
     document.querySelectorAll("nav button, .tab").forEach((el) => el.classList.remove("active"));
     document.querySelector(`nav button[data-tab="${name}"]`).classList.add("active");
     $(`tab-${name}`).classList.add("active");
+    $("tabHint").textContent = TAB_HINTS[name] ?? "";
     closeDrawing();
     recolour();
   };
+  $("tabHint").textContent = TAB_HINTS.data;
   document.querySelectorAll("nav button").forEach((btn) => btn.addEventListener("click", () => showTab(btn.dataset.tab)));
   // Deep links for the demo: #tag=<TAG>&rev=<rev>&tab=<data|review|findings|delta>
   // A link to an equipment or revision that is not here opens the nearest thing and says so.
@@ -2047,6 +2099,12 @@ async function init() {
   $("linkNote").classList.toggle("hidden", !wrong.length);
   await loadRevision();
   if (document.querySelector(`nav button[data-tab="${CSS.escape(link.get("tab") ?? "")}"]`)) showTab(link.get("tab"));
+  // A link to a part opens on it: in front of the camera, and unfolded when the tab is Review.
+  if (link.get("path") && !wrong.length) {
+    showObject(link.get("path"));
+    renderSelection();
+    if (reviewTabOpen()) revealGroup(objectKey(link.get("path")));
+  }
 }
 
 init().catch((err) => {

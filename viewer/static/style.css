@@ -592,3 +592,15 @@ details.why > summary { cursor: pointer; color: var(--accent); font-family: var(
 #view.with-drawing #selection, #view.with-drawing #legend, #view.with-drawing #kindNote { display: none; }
 /* The drawing needs the room: the chat column steps aside while it is open, and comes back after. */
 main:has(#view.with-drawing) #chatPanel { display: none; }
+
+/* ---------- Tab hint, Data legend, keyboard hint, empty state ---------- */
+.tab-hint { margin: 0; padding: 6px 12px; font-size: var(--fs-sm); color: var(--muted); background: var(--surface-2); border-bottom: 1px solid var(--border); }
+.tab-hint:empty { display: none; }
+.data-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; font-size: var(--fs-xs); color: var(--muted); margin: 2px 0 10px; }
+.data-legend b { color: var(--text-strong); font-weight: var(--fw-semibold); }
+.data-legend .swatch { margin-right: 4px; }
+#tab-data details.obj th { text-align: left; font-size: var(--fs-xs); font-weight: var(--fw-semibold); letter-spacing: var(--tracking-caps); text-transform: uppercase; color: var(--muted); padding: 4px 6px; }
+.conf { white-space: nowrap; }
+.keys-hint { margin: -4px 0 10px; font-size: var(--fs-xs); color: var(--muted); }
+kbd { font: inherit; border: 1px solid var(--border-strong); border-bottom-width: 2px; border-radius: var(--radius-xs); padding: 0 4px; background: var(--surface); color: var(--text); }
+pre.command { margin: 6px 0; padding: 8px 10px; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm); font: var(--fs-sm) var(--font-mono); white-space: pre-wrap; user-select: all; }
