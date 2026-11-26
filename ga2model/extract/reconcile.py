@@ -373,6 +373,11 @@ def _derive_nozzles(eq: Equipment) -> None:
             else:
                 _fill(eq, f"{base}.location", _default("shell", None, "no elevation"))
         location = nozzle.location.value
+        if location == "shell" and elevation is None and tls:
+            # Never a silent drop (#65): a shell nozzle without an elevation sits at half
+            # the TL-TL as a flagged placeholder the engineer corrects in review.
+            mid = round((tls[0] + tls[1]) / 2, 1)
+            _fill(eq, f"{base}.elevation", _default(mid, "mm", "no elevation read: half the shell"))
         if location == "shell" and radius_out is not None:
             projection = round(radius_out + DEFAULT_PROJECTION_OUTSIDE_MM, 1)
             _fill(eq, f"{base}.projection", _default(projection, "mm", "shell OD/2 + 200"))
