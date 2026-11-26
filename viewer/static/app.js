@@ -93,10 +93,35 @@ function valuesOf(eq) {
 }
 const valueAt = (path) => valuesOf(state.eq).find((x) => x.path === path)?.v;
 
-function confColour(c) {
-  if (c >= REVIEW_THRESHOLD) return getComputedStyle(document.body).getPropertyValue("--ok");
-  if (c >= 0.5) return getComputedStyle(document.body).getPropertyValue("--warn");
-  return getComputedStyle(document.body).getPropertyValue("--bad");
+// Confidence colours: red when nobody read the value (the model assumed it), orange when the reading
+// is very weak, and from orange to green as the confidence rises from VERY_LOW_CONFIDENCE to 100%.
+// The blend goes round the hue, so the middle passes through yellow tones instead of brown.
+const VERY_LOW_CONFIDENCE = 0.5;
+// Yellow is bright: the middle of the scale moves this much lightness away from the chip's text so
+// it stays readable (WCAG AA, like the other status colours).
+const MID_SCALE_SHIFT = 0.04;
+function confColour(c, assumed = false) {
+  if (assumed) return css("--bad");
+  const t = Math.min(1, Math.max(0, (c - VERY_LOW_CONFIDENCE) / (1 - VERY_LOW_CONFIDENCE)));
+  const colour = new THREE.Color(css("--warn")).lerpHSL(new THREE.Color(css("--ok")), t);
+  const away = new THREE.Color(css("--on-status")).getHSL({}).l > 0.5 ? -1 : 1;
+  colour.offsetHSL(0, 0, away * MID_SCALE_SHIFT * Math.sin(Math.PI * t));
+  return `#${colour.getHexString()}`;
+}
+const isAssumed = (v) => origin(v).key === "assumed";
+const valueColour = (v) => confColour(v.confidence, isAssumed(v));
+// The orange-to-green scale as a CSS gradient, in steps so it shows the same tones as the parts.
+const confScale = () =>
+  `linear-gradient(90deg, ${[0, 0.25, 0.5, 0.75, 1].map((t) => confColour(VERY_LOW_CONFIDENCE + t * (1 - VERY_LOW_CONFIDENCE))).join(", ")})`;
+// The colour key, shown over the Data table (`span` items) and over the 3D view (`div` items).
+function confKey(wrap) {
+  const item = (bg, text, cls = "swatch") => `<${wrap}><span class="${cls}" style="background:${bg}"></span>${text}</${wrap}>`;
+  const pct = (c) => `${Math.round(c * 100)}%`;
+  return (
+    item(confScale(), `${pct(VERY_LOW_CONFIDENCE)} → 100%, under ${pct(REVIEW_THRESHOLD)} goes to Review`, "swatch scale") +
+    item(confColour(0), `very low: under ${pct(VERY_LOW_CONFIDENCE)}`) +
+    item(confColour(0, true), "assumed, not read")
+  );
 }
 const fmt = (v) => (v.value === null || v.value === undefined ? "–" : `${v.value}${v.unit ? " " + v.unit : ""}`);
 // Where a value comes from, in plain words: the document kind, the page and how it was read.
@@ -117,7 +142,7 @@ function sourceText(s) {
 }
 const confWord = (c) => (c >= REVIEW_THRESHOLD ? "high" : c >= 0.5 ? "medium" : "low");
 const confChip = (v) =>
-  `<span class="conf" style="background:${confColour(v.confidence)}" title="How sure the reading is: ${v.confidence.toFixed(2)} out of 1. Below ${REVIEW_THRESHOLD} it goes to Review.">${Math.round(v.confidence * 100)}% ${confWord(v.confidence)}</span>`;
+  `<span class="conf" style="background:${valueColour(v)}" title="How sure the reading is: ${v.confidence.toFixed(2)} out of 1. Below ${REVIEW_THRESHOLD} it goes to Review.">${Math.round(v.confidence * 100)}% ${confWord(v.confidence)}</span>`;
 // Read on a document, calculated from other values, assumed by the model, or typed by the engineer.
 function origin(v) {
   const s = v?.sources?.[0];
@@ -544,10 +569,9 @@ function renderData() {
       <summary><span class="obj-name">${escapeHtml(group === "design" ? "Design data" : cap(group))}</span><span class="obj-count muted">${groupRows.length} value${groupRows.length > 1 ? "s" : ""}</span></summary>
       <table><tr><th>Value</th><th>What was read</th><th>Confidence</th></tr>${groupRows.map(renderRow).join("")}</table></details>`,
   ).join("");
-  const key = (c, text) => `<span><span class="swatch" style="background:${confColour(c)}"></span>${text}</span>`;
   $("tab-data").insertAdjacentHTML(
     "afterbegin",
-    `${rows.length ? "" : `<p class="muted">Nothing matches the search.</p>`}<div class="data-legend"><b>Confidence</b>${key(1, `high: ${REVIEW_THRESHOLD * 100}% or more`)}${key(0.6, `medium: 50 to ${REVIEW_THRESHOLD * 100}%, goes to Review`)}${key(0, "low: under 50%, or assumed")}</div>`,
+    `${rows.length ? "" : `<p class="muted">Nothing matches the search.</p>`}<div class="data-legend"><b>Confidence</b>${confKey("span")}</div>`,
   );
   $("tab-data").querySelectorAll("tr.row").forEach((tr) =>
     tr.addEventListener("click", () => {
@@ -1443,9 +1467,11 @@ renderer.setAnimationLoop(() => {
   placeScale();
 });
 
-function partConfidence(paths) {
-  const confs = paths.map((p) => valueAt(p)).filter((v) => v && v.value !== null).map((v) => v.confidence);
-  return confs.length ? Math.min(...confs) : 0;
+// A part is as weak as its weakest value, and red when a value behind it was assumed or none was read.
+function partColour(paths) {
+  const values = paths.map((p) => valueAt(p)).filter((v) => v && v.value !== null);
+  if (!values.length || values.some(isAssumed)) return confColour(0, true);
+  return confColour(Math.min(...values.map((v) => v.confidence)));
 }
 // The value group a part stands for: a change there highlights the part on the Delta tab.
 function partKey(m) {
@@ -1564,7 +1590,7 @@ function recolour() {
     const part = mesh.userData;
     let colour = new THREE.Color(ROLE_COLOURS[part.object_type] ?? 0x999999);
     let opacity = 1;
-    if (byConf) colour = new THREE.Color(confColour(partConfidence(part.paths || [])).trim());
+    if (byConf) colour = new THREE.Color(partColour(part.paths || []));
     else if (review) {
       if (partFlagged(part)) colour = new THREE.Color(css("--bad"));
       else if (hasPending(part)) {
@@ -1723,10 +1749,7 @@ function renderLegend() {
         <div class="muted">Click a part to see its values</div>`;
       return box.classList.remove("hidden");
     }
-    box.innerHTML = `<b>Confidence of the values behind each part</b>
-      ${swatch(confColour(1), `≥ ${REVIEW_THRESHOLD * 100}%: reliable`)}
-      ${swatch(confColour(0.6), `50 – ${REVIEW_THRESHOLD * 100}%: to review`)}
-      ${swatch(confColour(0), "< 50%: weak, or assumed by the model")}`;
+    box.innerHTML = `<b>Confidence of the values behind each part</b>${confKey("div")}`;
     return box.classList.remove("hidden");
   }
   const counts = { added: new Set(), modified: new Set(), removed: new Set() };

@@ -356,6 +356,7 @@ tr.row.highlight td:first-child { box-shadow: inset 3px 0 var(--accent); }
 #legend { right: 12px; top: 12px; max-width: 300px; font-size: var(--fs-base); }
 #legend > b { font-family: var(--font-display); font-weight: var(--fw-regular); color: var(--text-strong); }
 .swatch { display: inline-block; width: 12px; height: 12px; border-radius: var(--radius-xs); margin-right: 6px; vertical-align: -1px; }
+.swatch.scale { width: 40px; } /* the orange-to-green confidence scale */
 #legend .ghost { opacity: 0.45; outline: 1px dashed var(--muted); }
 #legend .swatch.ring { background: transparent; border: 2px solid; }
 #legend .swatch.ring.dashed { border-style: dashed; }
