@@ -20,6 +20,7 @@ import argparse
 import json
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from ga2model.config import DATA_DIR, OUTPUTS_DIR, VLM_URL
@@ -60,7 +61,12 @@ def extract_revision(
     documents = [DocumentRef(kind="GA", name=ga_path.name, pages=len(ga_pages))]
     hdm = docs.hdm_for(revision)
     if hdm:
-        candidates += read_hdm(hdm)
+        hdm_readings = read_hdm(hdm)
+        if revision not in docs.hdm_revisions and revision != docs.revisions[0]:
+            # One data sheet for every revision was issued with the first GA: where this
+            # later GA says otherwise, the drawing changed since (reported, not a doubt).
+            hdm_readings = [replace(c, superseded=True) for c in hdm_readings]
+        candidates += hdm_readings
         documents.append(DocumentRef(kind="HDM", name=hdm.name))
     if docs.vesor:
         vesor_pages = load_pages(docs.vesor)
