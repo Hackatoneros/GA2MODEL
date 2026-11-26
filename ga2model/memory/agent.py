@@ -36,7 +36,7 @@ from ga2model.memory.contract import (
     answer_schema,
 )
 from ga2model.memory.episodes import Directive, Scope
-from ga2model.memory.session import ChatTurn, Proposal, Session, build_preview
+from ga2model.memory.session import ChatTurn, Proposal, Session, build_preview, preview_dir
 from ga2model.memory.wiki import Evidence, Rejected, WikiEntry, check_form, check_grounded
 from ga2model.schema import Equipment, Nozzle, get_value, iter_values
 
@@ -246,7 +246,10 @@ def _added(card: Card, eq: Equipment) -> tuple[float, str | None]:
         if card.unit not in TO_MM or unit not in TO_MM:
             raise Rejected(f"cannot add {card.unit} to a value in {unit}")
         amount = amount * TO_MM[card.unit] / TO_MM[unit]
-    return round(current.number + amount, 6), unit
+    result = round(current.number + amount, 6)
+    if unit in TO_MM and result <= 0:
+        raise Rejected(f"{card.key} would be {result} {unit}: a length must stay positive")
+    return result, unit
 
 
 def _directive(card: Card, session: Session, eq: Equipment, rev_dir: Path) -> Proposal:
@@ -343,11 +346,31 @@ def _preview_text(session: Session, rev_dir: Path, publish) -> str:
     return f"\n\nVista previa:\n{lines or '· ningún valor cambia'}"
 
 
+def _working(session: Session, rev_dir: Path) -> Equipment:
+    """The equipment the engineer is looking at: the preview while changes are pending (so a
+    second "súmale" adds to the first), else the saved revision."""
+    preview = preview_dir(rev_dir, session) / EQUIPMENT_FILE
+    shown = preview if session.pending and preview.exists() else rev_dir / EQUIPMENT_FILE
+    return Equipment.model_validate_json(shown.read_text())
+
+
+def _replace(session: Session, proposal: Proposal) -> None:
+    """A new directive on a field replaces the pending one on the same field: the preview
+    already carries the old one, so its value is folded into the new one."""
+    if proposal.directive:
+        session.pending = [
+            p
+            for p in session.pending
+            if not p.directive or p.directive.path != proposal.directive.path
+        ]
+    session.pending.append(proposal)
+
+
 def reply(session: Session, rev_dir: Path, text: str, publish, client=None) -> str:
     """One engineer message in, the answer out; accepted cards land on the session as pending
     proposals. `client` is unused (kept for callers of the previous interpreter)."""
     session.turns.append(ChatTurn(role="engineer", text=text))
-    eq = Equipment.model_validate_json((rev_dir / EQUIPMENT_FILE).read_text())
+    eq = _working(session, rev_dir)
     history = [
         {"role": "user" if t.role == "engineer" else "assistant", "content": t.text}
         for t in session.turns[-MAX_HISTORY_TURNS:]
@@ -363,7 +386,7 @@ def reply(session: Session, rev_dir: Path, text: str, publish, client=None) -> s
     if not interpretation.question:
         for card in interpretation.cards:
             try:
-                session.pending.append(_accept(card, session, eq, rev_dir))
+                _replace(session, _accept(card, session, eq, rev_dir))
             except (Rejected, ValueError) as err:
                 rejected.append(f"· {card.type} {card.key}: {err}")
     answer = interpretation.question or interpretation.reply
