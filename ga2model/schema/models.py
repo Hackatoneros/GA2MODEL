@@ -77,11 +77,22 @@ class Value(BaseModel):
         return self.value is not None
 
 
+class Course(BaseModel):
+    """One ring of plates of the shell or the skirt. Courses are listed from the bottom (the
+    bottom tangent line for the shell, the base for the skirt) and stack one on the other, so
+    each starts where the previous one ends. Path: `shell.courses.1.thickness`."""
+
+    length: Value = Field(default_factory=Value)
+    thickness: Value = Field(default_factory=Value)
+    material: Value = Field(default_factory=Value)
+
+
 class Shell(BaseModel):
     inner_diameter: Value = Field(default_factory=Value)
     thickness: Value = Field(default_factory=Value)
     tangent_length: Value = Field(default_factory=Value)
     length_kind: Value = Field(default_factory=Value)
+    courses: list[Course] = Field(default_factory=list)  # empty: one course, `thickness`
 
 
 class Head(BaseModel):
@@ -116,6 +127,7 @@ class Support(BaseModel):
     kind: Value = Field(default_factory=Value)
     height: Value = Field(default_factory=Value)
     spacing: Value = Field(default_factory=Value)  # saddles: centre-to-centre distance
+    courses: list[Course] = Field(default_factory=list)  # skirt courses, from the base up
 
 
 class Package(BaseModel):

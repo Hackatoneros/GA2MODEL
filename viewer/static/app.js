@@ -53,7 +53,12 @@ function valuesOf(eq) {
   const push = (path, v, group) => out.push({ path, v, group });
   push("tag", eq.tag, "general");
   push("equipment_type", eq.equipment_type, "general");
-  for (const g of GROUPS) for (const [k, v] of Object.entries(eq[g] ?? {})) push(`${g}.${k}`, v, g);
+  for (const g of GROUPS) for (const [k, v] of Object.entries(eq[g] ?? {})) if (k !== "courses") push(`${g}.${k}`, v, g);
+  // Shell and skirt courses, numbered from the bottom like their schema paths.
+  for (const g of ["shell", "support"])
+    (eq[g]?.courses || []).forEach((c, i) => {
+      for (const [k, v] of Object.entries(c)) push(`${g}.courses.${i + 1}.${k}`, v, `${g} course ${i + 1}`);
+    });
   for (const h of eq.heads) for (const [k, v] of Object.entries(h)) if (k !== "position") push(`heads.${h.position}.${k}`, v, "heads");
   for (const n of eq.nozzles) for (const [k, v] of Object.entries(n)) if (k !== "mark") push(`nozzles.${n.mark}.${k}`, v, `nozzle ${n.mark}`);
   return out;
