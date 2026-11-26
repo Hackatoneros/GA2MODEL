@@ -27,18 +27,25 @@ FLANGE_TYPES: tuple[tuple[str, str], ...] = (
 FACINGS = r"(?:RF|FF|RTJ)?"
 SCHEDULE_NUMBERS = {5, 10, 20, 30, 40, 60, 80, 100, 120, 140, 160}
 MIN_WALL_MM, MAX_WALL_MM = 1.0, 150.0
+# `Thk. 26` / `Esp. 26` under a `SCH. / THK.` header: a wall thickness without decimals or unit.
+WALL_WORD = re.compile(r"\b(?:THK|THICK(?:NESS)?|ESP(?:ESOR)?|WALL)\b")
+# `Serie B` is how Spanish schedules write B16.47 Series B.
 STANDARDS: tuple[tuple[str, str], ...] = (
-    ("ASME B16.47B", r"B16\.?47.*\bB\b|SERIES\s*B|API\s*605"),
-    ("ASME B16.47A", r"B16\.?47|SERIES\s*A|MSS\s*SP-?44"),
+    ("ASME B16.47B", r"B16\.?47.*\bB\b|SERIES?\s*B\b|API\s*605"),
+    ("ASME B16.47A", r"B16\.?47|SERIES?\s*A\b|MSS\s*SP-?44"),
     ("ASME B16.5", r"B16\.?5\b"),
     ("EN 1092-1", r"EN\s*-?\s*1092"),
     ("DIN", r"\bDIN\b"),
+)
+# A standard written inside a type cell (`WN RF Serie B`, `WNRF B16.5`) qualifies the type.
+STANDARD_WORDS = re.compile(
+    r"\b(?:ASME|ANSI)\b|B16\.?\d+[AB]?|SERIES?\s*[AB]\b|API\s*605|MSS\s*SP-?44|EN\s*-?\s*1092(?:-1)?"
 )
 COVERS = r"BLIND|CIEGA|CIEGO"
 
 
 def _compact(text: str) -> str:
-    return re.sub(r"[\s.]", "", normalize(text))
+    return re.sub(r"[\s.]", "", STANDARD_WORDS.sub(" ", normalize(text)))
 
 
 def parse_flange_type(text: str) -> str | None:
@@ -50,7 +57,7 @@ def parse_flange_type(text: str) -> str | None:
 
 
 def facing_in_type(text: str) -> str | None:
-    """The facing of a combined type cell: `WN RF`, `WNRF`, `L.W.N.R.F.` -> RF."""
+    """The facing of a combined type cell: `WN RF`, `WNRF`, `L.W.N.R.F.`, `WN RF Serie B` -> RF."""
     compact = _compact(text)
     for _code, pattern in FLANGE_TYPES:
         if match := re.fullmatch(rf"(?:{pattern})(RF|FF|RTJ)", compact):
@@ -62,8 +69,8 @@ def parse_schedule(text: str) -> str | None:
     """`Sch 80` -> SCH80, `STD` / `XS` / `XXS`; `40S` (stainless) -> SCH40. A plain integer that is
     a schedule number reads as one; a decimal is a wall thickness, not a schedule."""
     compact = _compact(text)
-    if re.fullmatch(r"STD|XS|XXS", compact):
-        return compact
+    if weight := re.fullmatch(r"(?:SCH(?:ED(?:ULE)?)?)?(STD|XS|XXS)", compact):
+        return weight.group(1)
     match = re.fullmatch(r"(?:SCH(?:ED(?:ULE)?)?)?(\d{1,3})S?", compact)
     if match and int(match.group(1)) in SCHEDULE_NUMBERS:
         return f"SCH{int(match.group(1))}"
@@ -71,8 +78,9 @@ def parse_schedule(text: str) -> str | None:
 
 
 def parse_wall(text: str) -> float | None:
-    """A wall thickness written as a number (`16,6`, `15.9 mm`)."""
-    if not re.search(r"\d[.,]\d|MM", normalize(text)):
+    """A wall thickness written as a number (`16,6`, `15.9 mm`, `Thk. 26`)."""
+    norm = normalize(text)
+    if not (re.search(r"\d[.,]\d|MM", norm) or WALL_WORD.search(norm)):
         return None
     value = parse_length(text)
     return value if value is not None and MIN_WALL_MM <= value <= MAX_WALL_MM else None

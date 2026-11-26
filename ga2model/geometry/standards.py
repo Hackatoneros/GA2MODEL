@@ -48,6 +48,13 @@ PIPE_WALL = {
     24: (9.53, 12.70, 17.48, 30.96, 59.54, None),
 }
 WALL_COLUMNS = ("STD", "XS", "SCH40", "SCH80", "SCH160", "XXS")
+# Schedules defined only from some size up (B36.10): NPS -> wall, mm.
+PARTIAL_SCHEDULES = {
+    "SCH60": {8: 10.31, 10: 12.70, 12: 14.27, 14: 15.09, 16: 16.66, 18: 19.05, 20: 20.62,
+              24: 24.61},
+    "SCH120": {4: 11.13, 5: 12.70, 6: 14.27, 8: 18.26, 10: 21.44, 12: 25.40, 14: 27.79,
+               16: 30.96, 18: 34.93, 20: 38.10, 24: 46.02},
+}  # fmt: skip
 LARGE_PIPE_WALL = {"STD": 9.53, "XS": 12.70}  # NPS 26 and up
 
 # B16.5 raised face diameter by NPS, the same for every class.
@@ -125,8 +132,23 @@ B16_47A = {
     600: {26: (1015, 108.0, 222), 28: (1075, 111.3, 235), 30: (1130, 114.3, 248),
           32: (1195, 117.5, 260), 34: (1245, 120.7, 270), 36: (1315, 124.0, 283)},
 }  # fmt: skip
-LARGE_FACE_RATIO = 0.82  # raised face diameter / flange OD, B16.47 sizes
-LARGE_HUB_RATIO = 1.08  # hub base diameter / pipe OD, B16.47 sizes
+# B16.47 Series B (API 605) weld-neck flanges, NPS 26-36: (outside diameter, thickness, length
+# through hub Y, hub diameter at the base, raised face diameter). Thickness and Y as tabulated,
+# raised face included (1.6 mm at class 150/300, 6.4 mm at 600).
+B16_47B = {
+    150: {26: (785, 41.4, 88.6, 684, 711), 28: (835, 44.6, 95.6, 735, 762),
+          30: (885, 44.6, 99.6, 787, 813), 32: (940, 46.2, 107.6, 840, 864),
+          34: (1005, 49.3, 110.6, 892, 921), 36: (1055, 52.5, 117.6, 945, 972)},
+    300: {26: (865, 89.0, 169.6, 702, 737), 28: (920, 89.0, 149.6, 756, 787),
+          30: (990, 93.7, 157.6, 813, 845), 32: (1055, 103.2, 168.6, 864, 902),
+          34: (1110, 103.2, 172.6, 918, 953), 36: (1170, 103.2, 180.6, 965, 1010)},
+    600: {26: (890, 117.6, 187.4, 698, 727), 28: (950, 122.3, 196.4, 752, 784),
+          30: (1020, 131.9, 211.4, 806, 841), 32: (1085, 136.6, 222.4, 860, 895),
+          34: (1160, 147.7, 239.4, 914, 953), 36: (1215, 152.5, 249.4, 968, 1010)},
+}  # fmt: skip
+SERIES_B = "ASME B16.47B"
+LARGE_FACE_RATIO = 0.82  # raised face diameter / flange OD, B16.47 Series A sizes
+LARGE_HUB_RATIO = 1.08  # hub base diameter / pipe OD, B16.47 Series A sizes
 
 # PN ratings (EN 1092-1) mapped to the B16.5 class closest in pressure capacity.
 PN_TO_CLASS = {6: 150, 10: 150, 16: 150, 25: 300, 40: 300, 63: 600, 100: 600, 160: 900}
@@ -174,12 +196,25 @@ def class_of(rating: str | None) -> tuple[int, list[str]]:
     return DEFAULT_CLASS, [f"{note}: drawn as class {DEFAULT_CLASS}"]
 
 
-def flange(dn: float, rating: str | None) -> Flange:
+def _series_b(nps: float, pressure_class: int, face_height: float, notes: list[str]) -> Flange:
+    table = B16_47B.get(pressure_class) or B16_47B[max(B16_47B)]
+    size = min(table, key=lambda n: abs(n - nps))
+    if size != nps or pressure_class not in B16_47B:
+        notes.append(f'{nps:g}" class {pressure_class} drawn from B16.47B {size:g}"')
+    od, thickness, hub_y, hub_x, face = table[size]
+    return Flange(od, thickness, hub_y - thickness, hub_x, face, face_height, tuple(notes))
+
+
+def flange(dn: float, rating: str | None, standard: str | None = None) -> Flange:
+    """Weld-neck flange of a size and rating; above NPS 24 the B16.47 series the schedule
+    names (Series A when it names none)."""
     nps = nps_of(dn)
     pressure_class, notes = class_of(rating)
     face_height = RAISED_FACE_HEIGHT.get(pressure_class, HIGH_CLASS_FACE_HEIGHT)
     pipe_od = PIPE_OD[min(PIPE_OD, key=lambda n: abs(n - nps))]
     if nps > max(B16_5[pressure_class]):
+        if standard == SERIES_B:
+            return _series_b(nps, pressure_class, face_height, notes)
         table = B16_47A.get(pressure_class) or B16_47A[max(B16_47A)]
         size = min(table, key=lambda n: abs(n - nps))
         od, thickness, hub_y = table[size]
@@ -201,6 +236,8 @@ def flange(dn: float, rating: str | None) -> Flange:
 def schedule_wall(nps: float, schedule: str) -> float | None:
     if nps in PIPE_WALL and schedule in WALL_COLUMNS:
         return PIPE_WALL[nps][WALL_COLUMNS.index(schedule)]
+    if schedule in PARTIAL_SCHEDULES:
+        return PARTIAL_SCHEDULES[schedule].get(nps)
     if nps > max(PIPE_WALL):
         return LARGE_PIPE_WALL.get(schedule)
     return None
