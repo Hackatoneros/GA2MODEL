@@ -15,7 +15,8 @@
 4. `sw.js` (a service worker) answers the viewer's `api/...` calls from those files and runs the
    review in the browser: approve, correct, mark, undo, validate, save progress and sign.
    Decisions stay in the visitor's browser. A correction does not rebuild the 3D or the IFC.
-5. `synthetic` only: refuses to finish if any file of the site names a TR equipment.
+5. `--video FILE`: the demo video, at 720p, on its own page (video.html).
+6. `synthetic` only: refuses to finish if any file of the site names a TR equipment.
 """
 
 from __future__ import annotations
@@ -247,6 +248,20 @@ def copy_viewer(site: Path) -> None:
     (site / ".nojekyll").write_text("", encoding="utf-8")  # serve files as they are
 
 
+def add_video(site: Path, source: Path) -> None:
+    """The demo video at 720p, small enough to serve whole, and the page that plays it."""
+    folder = site / "video"
+    folder.mkdir()
+    mp4, poster = folder / "ga2model-demo.mp4", folder / "poster.jpg"
+    encode = ["-vf", "scale=1280:-2", "-c:v", "libx264", "-preset", "slow", "-crf", "28"]
+    encode += ["-pix_fmt", "yuv420p", "-movflags", "+faststart", "-c:a", "aac", "-b:a", "96k"]
+    ffmpeg = ["ffmpeg", "-y", "-v", "error"]
+    subprocess.run([*ffmpeg, "-i", str(source), *encode, str(mp4)], check=True)
+    subprocess.run([*ffmpeg, "-ss", "2", "-i", str(mp4), "-frames:v", "1", str(poster)], check=True)
+    shutil.copy(DEMO / "video.html", site / "video.html")
+    print(f"video: {mp4.stat().st_size / 1e6:.1f} MB")
+
+
 def check_confidential(site: Path) -> None:
     hits = [
         f"{file.relative_to(site)}: {match.group(0)}"
@@ -265,6 +280,7 @@ def main() -> None:
     parser.add_argument("--source", choices=("tr", "synthetic"), default="synthetic")
     parser.add_argument("--data", type=Path, default=TR_DATA, help="the TR dataset (--source tr)")
     parser.add_argument("--out", type=Path, help=f"default: {DEFAULT_OUT}/<source>")
+    parser.add_argument("--video", type=Path, help="the demo video (any format ffmpeg reads)")
     parser.add_argument("--serve", action="store_true", help=f"serve the site on :{PORT}")
     args = parser.parse_args()
     synthetic = args.source == "synthetic"
@@ -276,6 +292,8 @@ def main() -> None:
     run_pipeline(work, data, synthetic)
     snapshot_api(site, work, data)
     copy_viewer(site)
+    if args.video:
+        add_video(site, args.video.resolve())
     if synthetic:
         check_confidential(site)
     size = sum(f.stat().st_size for f in site.rglob("*") if f.is_file()) / 1e6

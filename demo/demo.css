@@ -20,7 +20,8 @@
   box-shadow: 0 4px 18px rgb(0 0 0 / 0.12);
 }
 .demo-note b { white-space: nowrap; color: var(--accent, #2f7cf6); }
-.demo-note button {
+.demo-note button,
+.demo-note a {
   font: inherit;
   padding: 0.2rem 0.55rem;
   border: 1px solid var(--border, #d6dae3);
@@ -29,7 +30,9 @@
   color: inherit;
   cursor: pointer;
 }
-.demo-note button:hover { border-color: var(--accent, #2f7cf6); color: var(--accent, #2f7cf6); }
+.demo-note a { text-decoration: none; white-space: nowrap; }
+.demo-note button:hover,
+.demo-note a:hover { border-color: var(--accent, #2f7cf6); color: var(--accent, #2f7cf6); }
 .demo-note [data-close] { border: 0; font-size: 16px; padding: 0 0.3rem; }
 
 /* Uploading documents and running the pipeline need the full app: no "New equipment" here. */

@@ -341,6 +341,39 @@ async function tags() {
   return list;
 }
 
+// ---------- the record: viewer/versioning_api.py activity() ----------
+const GROUP_GAP_MS = 3_000;
+const CONFIRM_GAP_MS = 10 * 60_000; // confirmations one after another read as one sitting
+
+function decisionEvents(tag) {
+  const decisions = Object.entries(state.log[tag] || {})
+    .flatMap(([rev, log]) => log.map((d) => ({ ...d, rev, when: Date.parse(d.at) })))
+    .sort((a, b) => a.when - b.when);
+  const events = [];
+  for (const d of decisions) {
+    const last = events.at(-1);
+    const signing = !!d.signing;
+    const same = last && last.action === d.action && last.by === (d.by ?? null) && last.rev === d.rev && last.signing === signing;
+    const gap = d.action === "approve" ? CONFIRM_GAP_MS : GROUP_GAP_MS;
+    let event = last;
+    if (same && d.when - last.endMs <= gap) last.endMs = d.when;
+    else events.push((event = { kind: "decision", action: d.action, by: d.by ?? null, rev: d.rev, signing, startMs: d.when, endMs: d.when, values: [] }));
+    event.values.push({ path: d.path, value: d.value ?? null, note: d.note ?? null, was: d.before?.value ?? null, undid: d.undid ?? null });
+  }
+  return events;
+}
+async function activity(tag) {
+  const runs = await (await saved(`api/${tag}/activity`)).json();
+  const record = recordOf(tag);
+  const signed = new Set(record.filter((e) => e.kind === "signoff").map((e) => e.rev));
+  const iso = (ms) => new Date(ms).toISOString().replace("Z", "+00:00");
+  const events = decisionEvents(tag)
+    .filter((e) => !(e.signing && signed.has(e.rev)))
+    .map(({ startMs, endMs, ...e }) => ({ ...e, start: iso(startMs), end: iso(endMs) }));
+  const points = record.map((e) => ({ ...e, start: e.at, end: e.at }));
+  return [...events, ...points, ...runs].sort((a, b) => Date.parse(b.end) - Date.parse(a.end));
+}
+
 const POSTS = { review, "review/validate": validate, "review/checkpoint": checkpoint, "review/sign": sign };
 
 async function handle(request, url) {
@@ -359,6 +392,7 @@ async function handle(request, url) {
   }
   if (request.method !== "GET") fail(405, NOT_IN_DEMO);
   if (path === "api/tags") return reply(200, await tags());
+  if (parts.length === 3 && parts[2] === "activity") return reply(200, await activity(parts[1]));
   if (parts.length === 4 && parts[3] === "equipment") return reply(200, await equipmentAnswer(parts[1], parts[2]));
   return saved(keyOf(url));
 }

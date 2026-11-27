@@ -6,22 +6,24 @@
 
 **The AI writes the draft. The engineer knows where to look.**
 
-<a href="https://hackatoneros.github.io/ga2model-demo/"><img alt="Try the live demo" src="https://img.shields.io/badge/%E2%96%B6%20Try%20the%20live%20demo-2f7cf6?style=for-the-badge"></a>
-&nbsp;
-<a href="#demo-video"><img alt="Watch the demo video" src="https://img.shields.io/badge/Watch%20the%20video-1d2433?style=for-the-badge"></a>
+<p><a href="https://hackatoneros.github.io/ga2model-demo/"><img alt="Try the live demo" src="https://img.shields.io/badge/%E2%96%B6%20Try%20the%20live%20demo-2f7cf6?style=for-the-badge"></a>&nbsp;&nbsp;<a href="https://hackatoneros.github.io/ga2model-demo/video.html"><img alt="Watch the demo video" src="https://img.shields.io/badge/Watch%20the%20video-1d2433?style=for-the-badge"></a></p>
 
 <sub>Built in three days at <b>IndesIAHack 2026</b> (ETSIT-UPM, Madrid) for the engineering challenge set by <b>Técnicas Reunidas</b>.</sub>
 
 <br><br>
 
-<img src="docs/img/orbit.gif" alt="A vessel generated from its drawings: parts changed between revisions in orange, the new nozzle in green" width="420">
+<table>
+  <tr>
+    <td align="center"><img src="docs/img/hero.gif" alt="A vertical vessel modelled from its vendor drawings, turning in the viewer" height="430"></td>
+    <td align="center"><img src="docs/img/modes.gif" alt="The same vessel in the viewer's modes: 3D model, confidence, review and rev1 to rev2 changes" height="430"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>A vertical vessel, built from its GA drawing and data sheet</sub></td>
+    <td align="center"><sub>The same vessel: confidence, review, and what changed in rev2</sub></td>
+  </tr>
+</table>
 
 </div>
-
-<p align="center">
-  <img src="docs/img/review.png" alt="The review: a value read at 60 % confidence, the drawing crop it was read from, and the part highlighted in 3D" width="900">
-  <br><sub>Every value carries its source. Here the drawing and the data sheet disagree on the skirt height, so it goes to the engineer, with the crop of the drawing where it was read.</sub>
-</p>
 
 ---
 
@@ -69,6 +71,49 @@ GA2MODEL reads the drawings and produces, in seconds to minutes per revision:
   always looks at them.
 - **The engineer signs.** Every decision is recorded (who, when, what it was before), versioned,
   and carried over to the next revision when the drawing still says the same thing.
+
+## See it in action
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <b>Every number shows where it came from</b><br>
+      <sub>Nozzle A1 was read at 78 % confidence, under the 80 % review threshold, so it is in the queue: the crop of the drawing it was read from sits next to the value, and the nozzle lights up in 3D.</sub><br><br>
+      <img src="docs/img/review.png" alt="A review card with the drawing crop of nozzle A1 and the nozzle highlighted in 3D">
+    </td>
+    <td width="50%" valign="top">
+      <b>One click opens the drawing at the exact box</b><br>
+      <sub>The full page of the vendor drawing, zoomed to the value, with every box the reader used marked on it.</sub><br><br>
+      <img src="docs/img/drawing.png" alt="The vendor drawing opened at the box where the elevation of nozzle A1 was read">
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <b>The 3D coloured by confidence</b><br>
+      <sub>Green parts rest on values read with high confidence; red ones on values that were assumed. The engineer sees at a glance where to look first.</sub><br><br>
+      <img src="docs/img/confidence.png" alt="The vessel coloured by the confidence of the values behind each part">
+    </td>
+    <td width="50%" valign="top">
+      <b>What changed between revisions</b><br>
+      <sub>Rev1 → rev2 part by part: modified parts in orange over a see-through ghost of the previous revision, grouped by discipline.</sub><br><br>
+      <img src="docs/img/delta.png" alt="The delta between rev1 and rev2: modified nozzles and support in orange over a ghost of rev1">
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <b>When the drawing and the data sheet disagree</b><br>
+      <sub>Both documents side by side, each zoomed to its reading. The engineer picks the right one with one click.</sub><br><br>
+      <img src="docs/img/compare.png" alt="The GA drawing and the data sheet side by side, disagreeing on the state of nozzle S1">
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <b>A record of who decided what, and every version</b><br>
+      <sub>Each approval, correction and sign-off with its author and time, and every output version saved and comparable line by line.</sub><br><br>
+      <img src="docs/img/record.png" alt="The review record with the engineer's decisions and the version history">
+    </td>
+  </tr>
+</table>
 
 ## How it works
 
@@ -162,10 +207,6 @@ equipment that has both an answer key and a reference model. Most drawings in th
 vector PDFs; drawings with text drawn as lines need the vision model; pumps and compressors are
 only partly supported.</sub>
 
-<p align="center">
-  <img src="docs/img/delta.png" alt="Delta view: rev1 to rev2, six nozzle elevations follow the support change, N3 moves 200 mm more, one nozzle added" width="900">
-  <br><sub>The delta explains changes instead of listing them: six nozzles moved +150 mm <i>because</i> the support grew, and N3 moved 200 mm more on its own.</sub>
-</p>
 
 ## Impact
 
@@ -204,7 +245,10 @@ dataset, the agents, the evaluation, how we worked) is in the
 
 ## Demo video
 
-<!-- Link to the published demo video goes here. -->
+<p align="center">
+  <a href="https://hackatoneros.github.io/ga2model-demo/video.html"><img src="docs/img/video-teaser.gif" alt="Demo video: click to watch it whole" width="560"></a>
+  <br><a href="https://hackatoneros.github.io/ga2model-demo/video.html"><b>▶ Watch the full demo video</b></a> <sub>(1:48, captions in Spanish)</sub>
+</p>
 
 ## Stack
 

@@ -15,6 +15,7 @@
     note.className = "demo-note";
     note.innerHTML = `<b>Live demo</b>
       <span>Outputs precomputed by the pipeline with rules only (no AI model). Your decisions stay in this browser; a correction does not rebuild the 3D.</span>
+      <a href="video.html" title="The demo video">Video</a>
       <button type="button" data-reset title="Forget every decision taken in this demo">Reset</button>
       <button type="button" data-close title="Hide" aria-label="Hide">×</button>`;
     note.querySelector("[data-reset]").addEventListener("click", async () => {
