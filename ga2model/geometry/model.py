@@ -349,7 +349,7 @@ def _head_depth(frame: Frame, head: Head) -> float:
     return (head.depth.number or 0.0) + thickness
 
 
-def _meridian(kind: str, r: float, d: float) -> list[tuple[float, float]]:
+def meridian(kind: str, r: float, d: float) -> list[tuple[float, float]]:
     """Points of a head's outline from the tangent line (r, 0) to its crown (0, d)."""
     if kind == "conical":
         return [(r, 0.0), (0.0, d)]
@@ -369,10 +369,10 @@ def head_profile(solid: HeadSolid) -> list[tuple[float, float]]:
     if solid.kind == "flat" or d <= 0:
         top = max(d, 1.0)
         return [(0.0, 0.0), (r, 0.0), (r, top), (0.0, top)]
-    outer = _meridian(solid.kind, r, d)
+    outer = meridian(solid.kind, r, d)
     if solid.wall <= 0 or solid.wall >= min(r, d):
         return [(0.0, 0.0), *outer]
-    inner = _meridian(solid.kind, r - solid.wall, d - solid.wall)
+    inner = meridian(solid.kind, r - solid.wall, d - solid.wall)
     return [*outer, *reversed(inner)]
 
 
@@ -512,6 +512,12 @@ def _flange_stack(flange: standards.Flange, kind: str) -> float:
     """Length from the start of the flange (hub included) to its raised face."""
     hub = flange.hub_length if kind not in FORGED_NECKS else 0.0
     return hub + flange.thickness + flange.face_height
+
+
+def min_nozzle_length(nozzle: Nozzle) -> float:
+    """The shortest neck-and-flange that keeps the flange face where it is drawn."""
+    flange, _, kind, _ = nozzle_hardware(nozzle)
+    return _flange_stack(flange, kind) + MIN_NECK_OUTSIDE
 
 
 def flanged_nozzle(
@@ -659,17 +665,32 @@ def build_parts(eq: Equipment) -> list[Part]:
         # Imported here: the package template builds on this module's parts and nozzles.
         from ga2model.geometry.mechanical import build_mechanical_parts
 
-        return build_mechanical_parts(eq)
-    frame = _frame(eq)
-    parts = [_shell(frame, eq)]
-    parts += [_head(frame, head) for head in eq.heads]
-    parts.append(_support(frame, eq))
-    parts += [
-        _nozzle(frame, eq, n) if drawable(n) else _unplaced(n)
-        for n in eq.nozzles
-        if n.state.value != "deleted" and n.kind.value != "surface_sensor"
-    ]
+        parts = build_mechanical_parts(eq)
+    else:
+        frame = _frame(eq)
+        parts = [_shell(frame, eq)]
+        parts += [_head(frame, head) for head in eq.heads]
+        parts.append(_support(frame, eq))
+        parts += [
+            _nozzle(frame, eq, n) if drawable(n) else _unplaced(n)
+            for n in eq.nozzles
+            if n.state.value != "deleted" and n.kind.value != "surface_sensor"
+        ]
+    _flag_clashes(eq, parts)
     return parts
+
+
+def _flag_clashes(eq: Equipment, parts: list[Part]) -> None:
+    """A nozzle hidden in a body, run into one or overlapping another says so, pointing at its
+    position: the readings behind it are what to check (geometry never moves them)."""
+    from ga2model.geometry.clash import clashes  # it builds on this module's solids
+
+    position = "x" if eq.mechanical else "elevation"
+    by_name = {p.name: p for p in parts if p.role == "nozzle"}
+    for name, problems in clashes(parts).items():
+        part = by_name[name]
+        part.notes += problems
+        part.paths.append(f"nozzles.{name}.{position}")
 
 
 def _unplaced(nozzle: Nozzle) -> Part:
@@ -689,9 +710,10 @@ def placed(value: Value) -> bool:
 
 
 def drawable(nozzle: Nozzle) -> bool:
-    """Drawn in the model: a shell nozzle needs its elevation read, a head nozzle its head (its
-    elevation may then default to a standout above the head). The others stay in the IFC as
-    elements without geometry, listed for review, never drawn at an invented spot."""
+    """Drawn in the model: a shell nozzle needs its elevation read (or measured / inferred by
+    the agents, for review), a head nozzle its head (its elevation may then default to a
+    standout above the head). The others stay in the IFC as elements without geometry, listed
+    for review, never drawn at an invented spot: placeholders drawn there pile on each other."""
     if placed(nozzle.elevation):
         return True
     return nozzle.location.value in HEAD_LOCATIONS and placed(nozzle.location)

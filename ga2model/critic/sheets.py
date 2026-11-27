@@ -23,6 +23,13 @@ ZOOM_PX = 1568
 ZOOM_MAX_DPI = 450
 POINTS_PER_INCH = 72
 PDF_SUFFIX = ".pdf"
+# Grid ticks over a zoom, to point at things in grid units: at most MAX_TICKS lines per side.
+TICK_STEPS = (1, 2, 5, 10, 20, 25, 50, 100)
+MAX_TICKS = 12
+TICK_LINE = (0.0, 0.65, 0.85)
+TICK_LABEL = (0.85, 0.0, 0.3)
+TICK_FONT_SHARE = 60  # label size: the zoom's side over this
+TICK_WIDTH_SHARE = 1500
 
 
 @dataclass(frozen=True)
@@ -108,8 +115,9 @@ class Sheet:
             if (page is None or line.page == page) and regex.search(line.text)
         ]
 
-    def render(self, page: int, box: list[float] | None = None) -> bytes:
-        """PNG of a whole page, or of a grid box drawn sharp."""
+    def render(self, page: int, box: list[float] | None = None, ticks: bool = False) -> bytes:
+        """PNG of a whole page, or of a grid box drawn sharp; `ticks` draws the page grid over
+        the box, labelled, so a point can be given in grid units (to measure it)."""
         width, height = self.sizes[page - 1]
         if box is None:
             return render_png(
@@ -118,7 +126,34 @@ class Sheet:
         clip = self.view_points(page, box)
         side = max(clip[2] - clip[0], clip[3] - clip[1], 1.0)
         dpi = min(ZOOM_MAX_DPI, round(ZOOM_PX / side * POINTS_PER_INCH))
-        return render_png(self.path, page, clip=clip, dpi=dpi)
+        if not ticks:
+            return render_png(self.path, page, clip=clip, dpi=dpi)
+        with pymupdf.open(self.path) as source:
+            # Drawn on an in-memory copy (a scan cannot be drawn on): the file is untouched.
+            doc = source if source.is_pdf else pymupdf.open("pdf", source.convert_to_pdf())
+            self._draw_ticks(doc[page - 1], page, box, side)
+            unturned = pymupdf.Rect(clip) * self.unturns[page - 1]
+            return doc[page - 1].get_pixmap(dpi=dpi, clip=unturned).tobytes("png")
+
+    def _draw_ticks(self, target: pymupdf.Page, page: int, box: list[float], side: float) -> None:
+        x0, y0, x1, y1 = box
+        step = next((s for s in TICK_STEPS if max(x1 - x0, y1 - y0) / s <= MAX_TICKS), 200)
+        unturn = self.unturns[page - 1]
+        shape = target.new_shape()
+        size = side / TICK_FONT_SHARE
+
+        def tick(segment: list[float], label: str, offset: tuple[float, float]) -> None:
+            ax, ay, bx, by = self.view_points(page, segment)
+            shape.draw_line(pymupdf.Point(ax, ay) * unturn, pymupdf.Point(bx, by) * unturn)
+            at = pymupdf.Point(ax + offset[0], ay + offset[1]) * unturn
+            shape.insert_text(at, label, fontsize=size, color=TICK_LABEL)
+
+        for g in range(int(x0 // step + 1) * step, int(x1) + 1, step):
+            tick([g, y0, g, y1], str(g), (size / 4, size))
+        for g in range(int(y0 // step + 1) * step, int(y1) + 1, step):
+            tick([x0, g, x1, g], str(g), (size / 4, -size / 4))
+        shape.finish(color=TICK_LINE, width=side / TICK_WIDTH_SHARE)
+        shape.commit()
 
 
 def sheets_for(docs: TagDocuments, revision: str) -> list[Sheet]:

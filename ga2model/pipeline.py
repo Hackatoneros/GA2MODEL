@@ -9,9 +9,10 @@ JSON and the final IFC. `--critic auto` (default) runs the agents when the Datab
 there (`databricks auth login -p hack`), else publishes the rules' model, saying so; `on` requires
 them, `off` skips them. Their proposals and verdicts go to `<rev>/critic.json` and into the trace.
 
-Reader `rules` (default): rules only (fast, free, deterministic: what eval.check compares).
-`auto`: rules + the vision model filling gaps when it is reachable (Databricks Opus 5.5 by
-default, token from the `databricks` CLI), else rules only, saying so; `rules+local` requires it.
+Reader `auto` (default): rules + the vision model filling gaps when it is reachable (Databricks
+Opus 5.5 by default, token from the `databricks` CLI), else rules only, saying so; the agents then
+check both. `rules`: rules only (fast, free, deterministic: what eval.check compares).
+`rules+local` requires the vision model.
 `rules+words` (opt-in, docs/HYBRID_READER.md): the model reads every text page as located
 words and answers with word ids, a second reading of every field next to the rules.
 
@@ -336,7 +337,7 @@ def main(argv: list[str] | None = None) -> int:
     target.add_argument("--tag", help="equipment TAG as in the file names")
     target.add_argument("--all", action="store_true", help="every TAG found in the data folder")
     parser.add_argument("--rev", default="all", help="rev1, rev2, ... or all (default)")
-    parser.add_argument("--reader", choices=READERS, default="rules")
+    parser.add_argument("--reader", choices=READERS, default="auto")
     parser.add_argument("--critic", choices=CRITIC_MODES, default="auto")
     parser.add_argument("--data", type=Path, default=DATA_DIR)
     parser.add_argument("--out", type=Path, default=OUTPUTS_DIR)
