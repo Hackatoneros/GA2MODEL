@@ -813,7 +813,9 @@ header #tag { max-width: 250px; }
 .theme-toggle:hover { border-color: var(--accent); color: var(--accent); background: var(--surface); }
 
 /* The start screen picks the equipment: here its name is only read, not a list to open. */
-header #tag.as-text { appearance: none; pointer-events: none; border: 0; padding: 0; background: none; max-width: none; font-size: var(--fs-lg); font-weight: var(--fw-semibold); }
+/* The name gives way before the header does: it asks for little room when the row is laid out,
+   takes what is left up to its own length, and ends in "…" when the screen is narrow. */
+header #tag.as-text { appearance: none; pointer-events: none; border: 0; padding: 0; background: none; flex: 1000 1 120px; min-width: 0; max-width: max-content; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-lg); font-weight: var(--fw-semibold); }
 /* A crop of the drawing opens the whole drawing at that place. */
 #tab-review .card[data-path] img, #evidence.can-open img { cursor: zoom-in; }
 /* Language and theme look the same here as on the start screen: a soft grey track, the choice on a
@@ -822,8 +824,11 @@ header .seg { border: 0; border-radius: 11px; background: color-mix(in srgb, var
 header .seg .thumb { border: 0; border-radius: 9px; background: var(--surface); box-shadow: 0 1px 3px rgb(42 42 48 / 0.16); }
 header .seg button { min-height: 26px; padding: 3px 12px; border-radius: 9px; font-size: var(--fs-sm); }
 /* On a narrow screen the name and the switches give a little back, so the header stays one row. */
+@media (max-width: 1500px) {
+  header #reviewer { width: 96px; }
+}
 @media (max-width: 1320px) {
-  header #tag.as-text { font-size: var(--fs-md); max-width: 215px; overflow: hidden; text-overflow: ellipsis; }
+  header #tag.as-text { font-size: var(--fs-md); }
   header .seg button { padding: 3px 8px; }
   header h1 { margin-right: var(--space-1); }
 }

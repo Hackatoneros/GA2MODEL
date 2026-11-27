@@ -19,7 +19,7 @@ const ES = {
   Signed: "Firmado",
   "Reading the documents…": "Leyendo los documentos…",
   "Waiting for its turn…": "Esperando su turno…",
-  "It could not be shown": "No se ha podido mostrar",
+  "The documents could not be read": "No se han podido leer los documentos",
   "The equipment could not be shown. Reload the page to try again.": "No se han podido mostrar los equipos. Recarga la página para volver a intentarlo.",
   "The documents could not be sent. Check them and try again.": "No se han podido enviar los documentos. Revísalos y vuelve a intentarlo.",
   "Add revision": "Añadir revisión",
@@ -47,7 +47,7 @@ const ES = {
   new: "nuevo",
   "already here": "ya está aquí",
   "is for another equipment": "es de otro equipo",
-  "other files left out (not drawings or data sheets)": "archivos más que no se usan (no son planos ni hojas de datos)",
+  "other files left out (not drawings or data sheets)": "archivo(s) más que no se usan (no son planos ni hojas de datos)",
   "could not be opened": "no se pudo abrir",
   "Write the TAG of every file (letters, digits, dots and dashes).": "Escribe el TAG de cada archivo (letras, números, puntos y guiones).",
   "has no drawing (GA): the data sheet alone is not enough.": "no tiene plano (GA): la hoja de datos sola no basta.",
@@ -165,7 +165,7 @@ function viewerLink(card, tab) {
 function stateLine(card) {
   if (card.run?.state === "queued") return `<span class="tile-state queued">${t("Waiting for its turn…")}</span>`;
   if (card.run?.state === "running") return `<span class="tile-state running">${t("Reading the documents…")}</span>`;
-  if (card.run?.state === "failed") return `<span class="tile-state failed">${t("It could not be shown")}</span>`;
+  if (card.run?.state === "failed") return `<span class="tile-state failed">${t("The documents could not be read")}</span>`;
   if (card.status === "APPROVED") return `<span class="tile-state signed">${t("Signed")}</span>`;
   return `<span class="tile-state pending">${card.pending} ${t("to check")}</span>`;
 }
@@ -181,7 +181,13 @@ function tile(card) {
   const name = card.revisions.length ? `<a class="open" href="${viewerLink(card)}">${tag}</a>` : tag;
   const add = busy ? "" : `<button class="tile-add" data-add="${tag}" title="${t("Drop the next revision of the drawing")}">+ ${t("Add revision")}</button>`;
   const revs = card.revisions.map((r) => `<span class="tile-rev">${escapeHtml(r)}</span>`).join("");
-  const progress = card.run?.state === "running" ? `<div class="tile-progress"><i></i></div><div class="tile-last">${escapeHtml(card.run.last)}</div>` : "";
+  const progress =
+    card.run?.state === "running"
+      ? `<div class="tile-progress"><i></i></div><div class="tile-last">${escapeHtml(card.run.last)}</div>`
+      : // A failed read says the last thing the program wrote about it: the whole line on hover.
+        card.run?.state === "failed" && card.run.last
+        ? `<div class="tile-last" title="${escapeHtml(card.run.last)}">${escapeHtml(card.run.last)}</div>`
+        : "";
   return `<div class="tile">
     <div class="tile-shot" data-shot="${tag}">${shot ? `<img src="${shot}" alt="">` : icon(card.type)}</div>${add}
     <div class="tile-kind">${escapeHtml(typeName(card.type))}</div>
