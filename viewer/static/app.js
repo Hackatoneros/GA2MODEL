@@ -195,15 +195,16 @@ function evidenceUrl(s) {
   const q = new URLSearchParams({ tag: state.tag, doc: s.document, page: s.page, bbox: s.bbox.join(",") });
   return `/api/evidence?${q}`;
 }
-function evidenceBlock(title, value) {
+function evidenceBlock(title, value, source = null) {
   if (!value) return `<div><b>${title}</b><div class="muted">—</div></div>`;
-  const s = value.sources?.[0];
+  const s = source ?? value.sources?.[0];
   const url = evidenceUrl(s);
   const raw = s ? `“${escapeHtml(s.raw_text)}”` : "";
   const img = url ? `<img src="${url}" alt="evidence">` : `<div class="muted">${s?.cell ? "Excel cell " + s.cell : "no region"}</div>`;
   return `<div><b>${title}</b>: ${escapeHtml(fmt(value))} <span class="src">${escapeHtml(sourceText(s))} ${raw}</span>${img}</div>`;
 }
-function showEvidence(path, value) {
+// `source`: the reading to show when the value was read in several places (default: the first).
+function showEvidence(path, value, source = null) {
   const box = $("evidence");
   state.evidencePath = path;
   const checks = (value.checks || [])
@@ -212,9 +213,12 @@ function showEvidence(path, value) {
     .join("");
   box.innerHTML = `<button class="close" onclick="this.parentElement.classList.add('hidden')">✕</button>
     <b title="${escapeHtml(path)}">${escapeHtml(valueName(path))}</b> ${confChip(value)} ${originChip(value)}
-    <div>${checks}</div>${otherReadingNote(path)}${evidenceBlock("Value", value)}${valueAt(path) ? whyBox(path) + noteBox(path) : ""}`;
+    <div>${checks}</div>${otherReadingNote(path)}${evidenceBlock("Value", value, source)}${valueAt(path) ? whyBox(path) + noteBox(path) : ""}`;
   wireNotes(box);
   wireWhy(box);
+  // The crop opens the whole drawing at that place, like the pictures of the Review cards.
+  if (valueAt(path)) box.querySelector("img")?.addEventListener("click", () => openDrawing(valueName(path), [path], source ?? value.sources?.[0]));
+  box.classList.toggle("can-open", Boolean(valueAt(path)));
   box.classList.remove("hidden");
 }
 function showChangeEvidence(change) {
@@ -223,6 +227,12 @@ function showChangeEvidence(change) {
   box.innerHTML = `<button class="close" onclick="this.parentElement.classList.add('hidden')">✕</button>
     <b>${escapeHtml(change.summary)}</b>
     <div class="evidence-pair">${evidenceBlock("Before", change.old)}${evidenceBlock("After", change.new)}</div>`;
+  // Each crop opens its own drawing: the earlier revision's for Before, this one's for After.
+  box.querySelectorAll(".evidence-pair > div").forEach((side, i) => {
+    const value = i ? change.new : change.old;
+    side.querySelector("img")?.addEventListener("click", () => openDrawing(change.summary, [change.path], value.sources[0], value));
+  });
+  box.classList.toggle("can-open", Boolean(box.querySelector("img")));
   box.classList.remove("hidden");
 }
 
@@ -278,7 +288,7 @@ const cap = (t) => (t ? t[0].toUpperCase() + t.slice(1) : t);
 // -> "Course 2 · wall thickness". The JSON path stays in the tooltip.
 function fieldLabel(path) {
   const parts = path.split(".");
-  const name = parts.at(-1) === "location" ? "position" : fieldName(path);
+  const name = parts.at(-1) === "location" ? "located on" : fieldName(path);
   return cap(parts[1] === "courses" ? `course ${parts[2]} · ${name}` : name);
 }
 // With its object in front, for places that show one value alone: "Nozzle B1 · Size".
@@ -346,11 +356,21 @@ document.addEventListener("keydown", (e) => {
   else $("selection").classList.add("hidden");
 });
 
-function openDrawing(name, paths) {
+// `at`: the source whose crop was clicked. The drawing then opens on that page, centred on that box
+// (a value read in several places would otherwise open on all of them at once).
+// `value`: whose reading `at` is, when it is not this revision's (the Before of a change).
+function openDrawing(name, paths, at = null, value = null) {
   closeEvidence();
   $("view").classList.add("with-drawing");
   drawing.pages = drawingPages(paths);
-  drawing.index = 0;
+  const sameBox = (m) => m.bbox.join() === at?.bbox?.join();
+  let page = drawing.pages.findIndex((pg) => pg.doc === at?.document && pg.page === at?.page && pg.marks.some(sameBox));
+  if (page < 0 && at?.page && at?.bbox) {
+    drawing.pages.unshift({ doc: at.document, page: at.page, marks: [{ path: paths[0], bbox: at.bbox, raw: at.raw_text, value }] });
+    page = 0;
+  }
+  drawing.index = Math.max(page, 0);
+  drawing.focus = page < 0 ? null : drawing.pages[page].marks.findIndex(sameBox);
   drawing.title = name;
   renderDrawing();
 }
@@ -402,12 +422,20 @@ function renderDrawing() {
       placeMark(el, current.marks[el.dataset.i].bbox, img);
       el.addEventListener("click", (e) => {
         e.stopPropagation();
-        const { path } = current.marks[el.dataset.i];
-        showEvidence(path, valueAt(path));
+        const mark = current.marks[el.dataset.i];
+        const value = mark.value ?? valueAt(mark.path);
+        const source = value.sources?.find((s) => s.document === current.doc && s.page === current.page && s.bbox?.join() === mark.bbox.join());
+        showEvidence(mark.path, value, source);
       });
     });
     staggerMarks(stage, current.marks);
-    fitDrawing(scroll, stage, img, current);
+    // Opened from a crop: that box only, in front and marked. Asked once: the page tabs show it all.
+    const focus = stage.querySelector(`.mark[data-i="${drawing.focus}"]`);
+    drawing.focus = null;
+    if (!focus) return fitDrawing(scroll, stage, img, current);
+    fitDrawing(scroll, stage, img, { marks: [current.marks[focus.dataset.i]] });
+    focus.classList.add("active", "flash");
+    if (!focus.querySelector("span")) focus.insertAdjacentHTML("beforeend", `<span>${escapeHtml(markTag(current.marks[focus.dataset.i].path))}</span>`);
   });
   // One button per value: zoom to where it was read and flash its box; read in several places, each
   // click goes to the next one.
@@ -576,6 +604,67 @@ function showFilterCount(tab, shown, total) {
   if (activeTab() === tab) $("filterCount").textContent = filterActive(tab) ? `${shown} of ${total}` : "";
 }
 
+// ---------- one block per object inside a section ----------
+// "Nozzles" holds every nozzle and "Heads" both heads: inside, each object gets its own block to open,
+// named by what it is (N1 · FEED · DN 200), so thirty nozzles are thirty lines and not one long list.
+// The blocks left open are remembered: the tabs are drawn again after every decision.
+const openSubs = new Set();
+// The block of a value: its object, or its course when the shell or the skirt is read course by course.
+function subKey(path) {
+  const parts = path.split(".");
+  return parts[1] === "courses" ? parts.slice(0, 3).join(".") : objectKey(path);
+}
+function subLabel(key) {
+  if (key.includes(".courses.")) return `Course ${key.split(".")[2]}`;
+  if (!key.startsWith("nozzles.")) return objectLabel(key);
+  const service = valueAt(`${key}.service`)?.value;
+  const size = valueAt(`${key}.size_dn`)?.value;
+  return [key.split(".")[1], service, size ? `DN ${size}` : null].filter(Boolean).join(" · ");
+}
+// items -> blocks by object. One object only: no block, the section is already that object.
+// autoOpen: with none open, the first one is (Review: the next thing to check is in sight).
+function subgroups(scope, items, pathOf, body, count, { openAll = false, autoOpen = false } = {}) {
+  const by = new Map();
+  for (const item of items) {
+    const key = subKey(pathOf(item));
+    if (!by.has(key)) by.set(key, []);
+    by.get(key).push(item);
+  }
+  if (by.size <= 1) return body(items);
+  const keys = [...by.keys()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const first = autoOpen && !keys.some((key) => openSubs.has(`${scope}:${key}`)) ? keys[0] : null;
+  return keys
+    .map((key) => {
+      const mine = by.get(key);
+      const open = openAll || key === first || openSubs.has(`${scope}:${key}`);
+      return `<details class="sub" data-sub="${escapeHtml(`${scope}:${key}`)}" data-path="${escapeHtml(pathOf(mine[0]))}"${open ? " open" : ""}>
+        <summary><span class="obj-name">${escapeHtml(subLabel(key))}</span><span class="obj-count muted">${count(mine)}</span></summary>${body(mine)}</details>`;
+    })
+    .join("");
+}
+function wireSubgroups(root) {
+  root.querySelectorAll("details.sub").forEach((block) => {
+    block.addEventListener("toggle", () => (block.open ? openSubs.add(block.dataset.sub) : openSubs.delete(block.dataset.sub)));
+    // Opening a block turns the 3D to its object, as opening a section does.
+    // One block open at a time, like the sections: the one before closes with what it had open.
+    block.querySelector("summary").addEventListener("click", () => {
+      if (block.open) return;
+      block.parentElement.querySelectorAll(":scope > details.sub[open]").forEach((other) => (other.open = false));
+      showObject(block.dataset.path);
+    });
+  });
+}
+// A block the 3D or a link asks for: open, with its section, and in sight.
+function openSubgroup(root, scope, key) {
+  const block = root.querySelector(`details.sub[data-sub="${CSS.escape(`${scope}:${key}`)}"]`);
+  if (!block) return null;
+  for (const other of [...openSubs]) if (other.startsWith(`${scope}:`)) openSubs.delete(other);
+  root.closest(".tab").querySelectorAll("details.sub[open]").forEach((other) => (other.open = other === block));
+  openSubs.add(block.dataset.sub);
+  block.open = true;
+  return block;
+}
+
 // ---------- tabs ----------
 function renderData() {
   // One collapsible group per object (like the Review tab), instead of one endless table.
@@ -597,11 +686,13 @@ function renderData() {
       <td>${escapeHtml(plainValue(v))} ${originChip(v)}${otherReading(path) ? `<span class="warn-mark" title="Another reading says ${escapeHtml(otherReading(path).value)}: see Findings">⚠</span>` : ""}${noteMark(path)}</td>
       <td>${confChip(v)}</td></tr>`;
   };
+  const dataTable = (mine) => `<table><tr><th>Value</th><th>What was read</th><th>Confidence</th></tr>${mine.map(renderRow).join("")}</table>`;
   $("tab-data").innerHTML = ordered.map(([group, groupRows]) =>
     `<details class="obj" data-group="${escapeHtml(group)}" data-path="${escapeHtml(groupRows[0].path)}"${filtering || openDataGroups.has(group) ? " open" : ""}>
       <summary><span class="obj-name">${escapeHtml(sectionLabel(group))}</span><span class="obj-count muted">${groupRows.length} value${groupRows.length > 1 ? "s" : ""}</span></summary>
-      <table><tr><th>Value</th><th>What was read</th><th>Confidence</th></tr>${groupRows.map(renderRow).join("")}</table></details>`,
+      ${subgroups("data", groupRows, (row) => row.path, dataTable, (mine) => `${mine.length} value${mine.length > 1 ? "s" : ""}`, { openAll: filtering })}</details>`,
   ).join("");
+  wireSubgroups($("tab-data"));
   // Centred, one line, and only the ranges: the words "high / medium / low" were three ways of
   // saying what the colour already says.
   const key = (c, label, why) => `<span class="conf-key" title="${why}"><i style="background:${c}"></i>${label}</span>`;
@@ -910,8 +1001,12 @@ function revealGroup(objectKeyOrSection) {
   const key = sectionOfKey(objectKeyOrSection);
   state.openGroups.clear();
   state.openGroups.add(key);
+  if (objectKeyOrSection !== key) {
+    for (const other of [...openSubs]) if (other.startsWith("review:")) openSubs.delete(other);
+    openSubs.add(`review:${objectKeyOrSection}`);
+  }
   renderReview();
-  const group = reviewGroup(key);
+  const group = (objectKeyOrSection !== key && openSubgroup($("tab-review"), "review", objectKeyOrSection)) || reviewGroup(key);
   if (!group) return;
   group.scrollIntoView({ block: "nearest", behavior: "smooth" });
   group.classList.add("flash");
@@ -971,7 +1066,7 @@ function revealInList(key) {
     if (!mine) return;
     // One object open at a time, like Review, so the one just clicked is the one in sight.
     groups.forEach((g) => (g.open = g === mine));
-    flash(mine);
+    flash(openSubgroup(mine, "data", key) ?? mine);
   } else if (tab === "delta") {
     const groups = [...$("tab-delta").querySelectorAll("details.obj")];
     const mine = groups.find((g) => g.dataset.key === key);
@@ -981,7 +1076,7 @@ function revealInList(key) {
   } else if (tab === "findings") {
     const card = [...$("tab-findings").querySelectorAll(".card.finding")].find((c) => objectKey(state.eq.findings[c.dataset.i].path) === key);
     if (!card) return;
-    card.closest("details").open = true;
+    for (let box = card.closest("details"); box; box = box.parentElement.closest("details")) box.open = true;
     flash(card);
   }
 }
@@ -1002,6 +1097,10 @@ function validateBar(key, pending, missing) {
 
 const dateTime = (at) => new Date(at).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
 // What the engineer has decided in this revision, counted: for the sign-off and the saved points.
+const toCheck = (pending) => {
+  const missing = pending.filter((p) => isGuess(valueAt(p))).length;
+  return `${pending.length} to check${missing ? ` · ${missing} to fill in` : ""}`;
+};
 function reviewCounts(since = "") {
   const mine = Object.values(state.decisions).filter((d) => !d.signing && d.at > since);
   const count = (action) => mine.filter((d) => d.action === action).length;
@@ -1132,16 +1231,17 @@ function renderReview() {
         ? `<span class="dot draft" title="values still to review"></span>`
         : `<span class="obj-state done">${checked ? "✓ checked" : "nothing to check"}</span>`;
     const missing = pending.filter((p) => isGuess(valueAt(p))).length;
-    const count = pending.length ? `${pending.length} to check${missing ? ` · ${missing} to fill in` : ""}` : "";
+    const count = pending.length ? toCheck(pending) : "";
     const noPart = state.meshKeys && !sectionIn3D(key) ? `<span class="obj-flag">${noPartReason(key)}</span>` : "";
     return `<details class="obj" data-key="${escapeHtml(key)}"${filtering || state.openGroups.has(key) ? " open" : ""}>
       <summary><span class="obj-name">${escapeHtml(sectionLabel(key))}</span>${noPart}<span class="obj-count muted">${count}</span>${status}</summary>
-      ${validateBar(key, pending, missing)}${pending.map(reviewCard).join("")}
+      ${validateBar(key, pending, missing)}${subgroups("review", pending, (path) => path, (mine) => mine.map(reviewCard).join(""), toCheck, { openAll: filtering, autoOpen: true })}
       ${keySectionNote(key)}</details>`;
   });
   showFilterCount("review", shownCount, state.queue.length);
   const summary = reviewSummary(objects) + (filtering && !shownCount ? `<p class="muted">Nothing matches the search.</p>` : "");
   $("tab-review").innerHTML = summary + groups.join("");
+  wireSubgroups($("tab-review"));
   $("tab-review").querySelectorAll("details.obj").forEach((group) => {
     group.addEventListener("toggle", () => {
       oneOpenAtATime(group, state.openGroups, group.dataset.key, "#tab-review");
@@ -1191,7 +1291,11 @@ function renderReview() {
   });
   $("tab-review").querySelectorAll(".card[data-path]").forEach((card) => {
     card.addEventListener("click", (e) => {
-      if (!e.target.closest("button, input, summary, img")) showObject(card.dataset.path);
+      // The picture is a tight crop: a click opens the whole drawing beside the 3D, centred on where
+      // the value was read with the drawing around it, and the card stays here to confirm it.
+      if (e.target.closest("img")) leavePrevious(card.dataset.path);
+      if (e.target.closest("img")) return openDrawing(valueName(card.dataset.path), [card.dataset.path], valueAt(card.dataset.path)?.sources[0]);
+      if (!e.target.closest("button, input, summary")) showObject(card.dataset.path);
     });
     card.querySelector(".actions input")?.addEventListener("input", (e) => typedNote(card, numberProblem(card.dataset.path, e.target.value.trim())));
     card.querySelectorAll("button[data-act]").forEach((btn) =>
@@ -1322,7 +1426,7 @@ function renderFindings() {
     `<div class="card finding sev-${f.severity}" data-i="${i}"><b>${escapeHtml(findingName(f.path))}</b><div>${escapeHtml(f.message.replace(/^geometry: /, ""))}</div></div>`;
   const group = (title, hint, items, card, open) =>
     items.length
-      ? `<details class="findings-group"${open ? " open" : ""}><summary><b>${title}</b> · ${items.length}</summary><p class="muted">${hint}</p>${items.map(card).join("")}</details>`
+      ? `<details class="findings-group"${open ? " open" : ""}><summary><b>${title}</b> · ${items.length}</summary><p class="muted">${hint}</p>${subgroups(`findings ${title}`, items, (x) => x.f.path, (mine) => mine.map(card).join(""), (mine) => mine.length)}</details>`
       : "";
   $("tab-findings").innerHTML = all.length
     ? group("GA drawing and data sheet disagree", "The same value says one thing in one document and another in the other. Press See both to compare them, and Use this on the one that is right.", between, conflictCard, true) +
@@ -1330,6 +1434,7 @@ function renderFindings() {
       group("How the 3D was drawn", "What was missing and how the 3D model filled it in.", others, otherCard, false) +
       group("Settled by you", "You chose which value to use. Press Use this on the other one to change your mind.", resolved, conflictCard, false)
     : `<p class="muted">No conflicts or failed checks.</p>`;
+  wireSubgroups($("tab-findings"));
   $("tab-findings").querySelectorAll(".card").forEach((card) =>
     card.addEventListener("click", (e) => {
       const x = all[card.dataset.i];
@@ -1438,6 +1543,7 @@ function renderDelta() {
         </div></details>`;
   }
   $("tab-delta").innerHTML = html;
+  wireSubgroups($("tab-delta"));
   $("tab-delta").querySelectorAll("details.obj").forEach((group) => {
     group.addEventListener("toggle", () => {
       oneOpenAtATime(group, openDeltaGroups, group.dataset.key, "#tab-delta");
@@ -1465,7 +1571,7 @@ function deltaRow(d, di, { c }, inFirstGroup = false) {
     ? c.kind === "added"
       ? `New in ${d.to_revision}`
       : `Removed in ${d.to_revision}`
-    : `<span class="delta-field">${escapeHtml(fieldName(c.path))}</span> ${escapeHtml(deltaValue(c.old))} → <b>${escapeHtml(deltaValue(c.new))}</b>`;
+    : `<span class="delta-field">${escapeHtml(rowLabel(c.path))}</span> ${escapeHtml(deltaValue(c.old))} → <b>${escapeHtml(deltaValue(c.new))}</b>`;
   const step = typeof c.delta === "number" && c.delta ? ` <span class="muted">(${c.delta > 0 ? "+" : "−"}${Math.abs(c.delta)}${c.unit ? " " + escapeHtml(c.unit) : ""})</span>` : "";
   const first = !inFirstGroup && firstStated(c) ? ` <span class="chip" title="Not read in ${d.from_revision}: check before treating it as a design change">first stated</span>` : "";
   // Reviewed in the earlier revision and different now: it is back in the Review queue.
@@ -1478,13 +1584,16 @@ function deltaGroup(d, di, key, items) {
   const label = { added: "new", removed: "removed", modified: `${items.length} change${items.length === 1 ? "" : "s"}` }[kind];
   const firsts = items.filter(({ c }) => firstStated(c)).length;
   const disciplines = [...new Set(items.flatMap(({ c }) => c.disciplines))];
+  // One clear button per object: the 3D keeps only that object, as it was and as it is, and the
+  // list its values in both revisions. A click on the empty background brings every change back.
+  const compareAndRows = (mine) =>
+    `<button class="compare-revs" data-d="${di}" data-open="${escapeHtml(mine[0].c.path)}">Compare ${d.from_revision} and ${d.to_revision}</button>${mine.map((it) => deltaRow(d, di, it)).join("")}`;
   return `<details class="obj delta-obj" data-key="${escapeHtml(key)}"${openDeltaGroups.has(key) ? " open" : ""}>
     <summary><span class="swatch" style="background:${css(STATUS_VAR[kind])}"></span><span class="obj-name">${escapeHtml(sectionLabel(key))}</span>
       <span class="obj-count muted">${label}${firsts && kind === "modified" ? ` · ${firsts} first stated` : ""}</span></summary>
     <div class="delta-body">
-      ${items.map((it) => deltaRow(d, di, it)).join("")}
-      <div class="delta-foot">${disciplines.length ? `<span class="muted">Affects:</span> ${disciplines.map((x) => `<span class="chip">${escapeHtml(x)}</span>`).join("")}` : ""}
-        <button class="secondary" data-d="${di}" data-open="${escapeHtml(key)}">Compare ${d.from_revision} and ${d.to_revision}</button></div>
+      ${subgroups(`delta ${di}`, items, (it) => it.c.path, compareAndRows, (mine) => `${mine.length} change${mine.length === 1 ? "" : "s"}`)}
+      <div class="delta-foot">${disciplines.length ? `<span class="muted">Affects:</span> ${disciplines.map((x) => `<span class="chip">${escapeHtml(x)}</span>`).join("")}` : ""}</div>
     </div></details>`;
 }
 // What the change view (changes.js) reads from here; it isolates the object in 3D and shows
@@ -1492,6 +1601,8 @@ function deltaGroup(d, di, key, items) {
 const changeContext = () => ({
   state, api, valuesOf, objectKey, objectLabel, sectionKey, sectionLabel, fmt, escapeHtml, partKey, fieldLabel, plainValue, valueName,
   evidenceUrl, sourceText, noPartReason,
+  // The changed objects in the order of the list: by section, then by name.
+  objectRank: (key) => sectionRank(sectionOfKey(key)),
   scene, camera, controls, model, ghosts, canvas,
   container: $("tab-delta"),
   onClose: renderDelta,
@@ -1506,6 +1617,9 @@ scene.background = new THREE.Color(getComputedStyle(document.body).getPropertyVa
 const camera = new THREE.PerspectiveCamera(40, 1, 10, 500000);
 camera.up.set(0, 0, 1);
 const controls = new OrbitControls(camera, canvas);
+// The camera never goes under the floor: turning stops just above the level of what it looks at.
+const MAX_POLAR = THREE.MathUtils.degToRad(88);
+controls.maxPolarAngle = MAX_POLAR;
 scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 1.6));
 const sun = new THREE.DirectionalLight(0xffffff, 1.4);
 sun.position.set(8000, -12000, 20000);
@@ -1587,13 +1701,31 @@ function restoreView() {
   recolour();
 }
 controls.addEventListener("start", () => (flight = null));
+// Where the camera stands around its target: distance, tilt from straight above, and turn round Z.
+function aroundTarget(position, target) {
+  const v = position.clone().sub(target);
+  const r = Math.max(v.length(), 1e-6);
+  return { r, tilt: Math.acos(THREE.MathUtils.clamp(v.z / r, -1, 1)), turn: Math.atan2(v.y, v.x) };
+}
 renderer.setAnimationLoop(() => {
   if (flight && !model.visible) flight = null; // the change view (changes.js) has taken the camera
   if (flight) {
     const t = Math.min(1, (performance.now() - flight.start) / FLIGHT_MS);
     const k = t * t * (3 - 2 * t);
-    camera.position.lerpVectors(flight.from, flight.to, k);
+    // The camera goes round what it looks at (angle and distance each ease on their own) instead of
+    // in a straight line, which cut through the equipment and dipped under the floor on the way.
+    const a = aroundTarget(flight.from, flight.fromTarget);
+    const b = aroundTarget(flight.to, flight.toTarget);
+    b.tilt = Math.min(b.tilt, MAX_POLAR);
+    // Looking straight down has no side: take the side of the other end, so it does not spin.
+    if (a.tilt < 0.02) a.turn = b.turn;
+    if (b.tilt < 0.02) b.turn = a.turn;
+    const sweep = Math.atan2(Math.sin(b.turn - a.turn), Math.cos(b.turn - a.turn)); // the short way round
+    const r = a.r + (b.r - a.r) * k;
+    const tilt = a.tilt + (b.tilt - a.tilt) * k;
+    const turn = a.turn + sweep * k;
     controls.target.lerpVectors(flight.fromTarget, flight.toTarget, k);
+    camera.position.set(Math.sin(tilt) * Math.cos(turn), Math.sin(tilt) * Math.sin(turn), Math.cos(tilt)).multiplyScalar(r).add(controls.target);
     if (t === 1) flight = null;
   }
   controls.update();
@@ -2018,6 +2150,7 @@ function partForPath(path) {
 // A section with one part flies to it; one with several (all nozzles, both heads) frames them all and
 // singles out none, because there is no single part to point at.
 function focusSection(key) {
+  leavePrevious(`section ${key}`);
   const meshes = model.children.filter((m) => covers(partKey(m.userData), key));
   if (!meshes.length) {
     state.selected = null;
@@ -2034,12 +2167,23 @@ function focusSection(key) {
   rememberView();
   state.selected = null;
   recolour();
-  flyTo(centre.clone().add(direction.multiplyScalar(reach * 1.25)), centre);
+  flyTo(centre.clone().add(direction.multiplyScalar(Math.max(reach * 1.25, fitDistance(box, direction)))), centre);
 }
 
 // Any click on something that belongs to an object (a Data group or row, a Finding, a part in 3D)
 // brings that object in front of the camera. One with no 3D part shows the whole equipment.
+// Picking something else puts away what belonged to the one before: the card of its value with the
+// picture, and its drawing. `what` names the thing picked (a value, a section, a part); picking the
+// same one again closes nothing. A part picked in the 3D keeps the drawing: it changes to that part.
+function leavePrevious(what, keepDrawing = false) {
+  if (state.picked === what) return;
+  state.picked = what;
+  closeEvidence();
+  state.evidencePath = null;
+  if (!keepDrawing && drawingOpen()) closeDrawing();
+}
 function showObject(path) {
+  leavePrevious(path);
   const mesh = partForPath(objectKey(path));
   if (mesh) focusPart(mesh);
   else {
@@ -2073,8 +2217,12 @@ function focusPart(mesh) {
   const radial = (v) => v.clone().sub(axis.clone().multiplyScalar(v.dot(axis)));
   let aim = part.getCenter(new THREE.Vector3());
   const out = radial(aim.clone().sub(axisPoint));
-  if (out.length() < diameter * 0.1) {
+  // A part on the axis keeps the side it is seen from: with the turn below added on every click, each
+  // click on the shell or a head sent the camera another 45 degrees round, without end.
+  const onAxis = out.length() < diameter * 0.1;
+  if (onAxis) {
     out.copy(radial(camera.position.clone().sub(controls.target)));
+    if (out.lengthSq() < 1e-6) out.set(...HOME_FROM).copy(radial(out)); // looking along the axis: the usual side
   } else {
     // A nozzle is drawn from the vessel axis outwards, so the middle of its box can be inside the
     // shell: aim near its outer end, the flange, instead.
@@ -2092,8 +2240,12 @@ function focusPart(mesh) {
   const round = axis.clone().cross(out).normalize().multiplyScalar(FOCUS_TURN);
   const up = new THREE.Vector3(0, 0, 1);
   const rise = up.sub(out.clone().multiplyScalar(up.dot(out))).multiplyScalar(FOCUS_RISE);
-  const direction = out.clone().add(round).add(rise).normalize();
-  const distance = Math.max(part.getSize(new THREE.Vector3()).length() * FOCUS_SIZES, diameter * FOCUS_DIAMETERS);
+  // On the axis the camera only comes nearer, along the line it already looks: the turn and the rise
+  // are for nozzles, and added on every click they walked the view round and up without end.
+  const current = camera.position.clone().sub(controls.target);
+  const direction = onAxis && current.lengthSq() > 1e-6 ? current.normalize() : out.clone().add(round).add(rise).normalize();
+  // Far enough to see the whole part in this panel, tall or narrow (the 3D shrinks beside the drawing).
+  const distance = Math.max(part.getSize(new THREE.Vector3()).length() * FOCUS_SIZES, diameter * FOCUS_DIAMETERS, fitDistance(part, direction));
   rememberView();
   flyTo(aim.clone().add(direction.multiplyScalar(distance)), aim);
 }
@@ -2107,6 +2259,7 @@ function focusPackagePart(part) {
   const whole = home.position.distanceTo(home.target);
   const distance = THREE.MathUtils.clamp(fitDistance(part, direction) * PACKAGE_FOCUS_ROOM, whole * PACKAGE_FOCUS_MIN, whole);
   const aim = part.getCenter(new THREE.Vector3());
+  rememberView();
   flight = {
     from: camera.position.clone(),
     to: aim.clone().addScaledVector(direction, distance),
@@ -2191,6 +2344,17 @@ function flyHome() {
 }
 
 const raycaster = new THREE.Raycaster();
+// The part whose label is under the pointer, shaped like a raycaster hit.
+function labelHit(event) {
+  if (!$("showLabels").checked || !model.visible) return null;
+  const under = labels.find(({ el, part }) => {
+    if (!part) return false;
+    const r = el.getBoundingClientRect();
+    return event.clientX >= r.left && event.clientX <= r.right && event.clientY >= r.top && event.clientY <= r.bottom;
+  });
+  const object = under && model.children.find((m) => m.userData === under.part);
+  return object ? { object } : null;
+}
 // Turning the view ends in a click too: only a press and release on the same spot picks a part.
 const CLICK_SLOP_PX = 5;
 let pressedAt = null;
@@ -2201,8 +2365,19 @@ canvas.addEventListener("click", (event) => {
   const pointer = new THREE.Vector2(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
   raycaster.setFromCamera(pointer, camera);
   const targets = [...model.children, ...ghosts.children.filter((g) => g.visible)];
-  const hit = raycaster.intersectObjects(targets)[0];
+  // A label lets the click through to the canvas: on a nozzle's mark it picks that nozzle.
+  const hit = raycaster.intersectObjects(targets)[0] ?? labelHit(event);
   state.selected = hit ? hit.object.userData : null;
+  // A click on the empty background puts away what is open over the 3D: the card of a value with its
+  // picture, and the drawing beside the model. Turning the model (a drag) closes nothing.
+  if (!hit) {
+    hidePartPanels();
+    if (drawingOpen()) closeDrawing();
+    state.picked = null;
+    // ...and the camera goes back to the whole equipment, from the usual corner.
+    viewBefore = null;
+    flyHome();
+  } else leavePrevious(partKey(hit.object.userData), true);
   if (hit && model.children.includes(hit.object)) focusPart(hit.object);
   recolour();
   renderData();
@@ -2440,6 +2615,8 @@ async function loadRevisionData() {
   $("selection").classList.add("hidden");
   $("evidence").classList.add("hidden");
   state.evidencePath = null;
+  state.picked = null;
+  viewBefore = null; // the camera of the previous model is not a place in this one
   closeDrawing(); // its page belongs to the previous drawing
   await applyEquipment(await api(`/api/${state.tag}/${state.rev}/equipment`));
   state.deltas = await api(`/api/${state.tag}/deltas`);
@@ -2488,7 +2665,8 @@ document.addEventListener("keydown", (e) => {
     next?.scrollIntoView({ block: "nearest" });
     return e.preventDefault();
   }
-  const card = groups[at]?.querySelector(".card[data-path]");
+  // The first card in sight: one inside a closed block is not what the engineer is looking at.
+  const card = [...(groups[at]?.querySelectorAll(".card[data-path]") ?? [])].find((c) => !c.closest("details:not([open])"));
   const key = e.key.toLowerCase();
   if (!card || (key !== "a" && key !== "c")) return;
   e.preventDefault();
@@ -2538,6 +2716,9 @@ async function init() {
     $(`tab-${name}`).classList.add("active");
     renderFilterBar();
     if (state.eq && FILTER_KINDS[name]) (name === "data" ? renderData : renderReview)();
+    closeEvidence();
+    state.evidencePath = null;
+    state.picked = null;
     closeDrawing();
     recolour();
   };

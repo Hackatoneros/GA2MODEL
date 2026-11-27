@@ -812,3 +812,41 @@ header #tag { max-width: 250px; }
 .theme-toggle { width: 30px; min-height: 26px; padding: 0; border-radius: var(--radius-pill); background: var(--surface); color: var(--text-strong); border: 1px solid var(--border-strong); font-size: 13px; line-height: 1; }
 .theme-toggle:hover { border-color: var(--accent); color: var(--accent); background: var(--surface); }
 
+/* The start screen picks the equipment: here its name is only read, not a list to open. */
+/* The name gives way before the header does: it asks for little room when the row is laid out,
+   takes what is left up to its own length, and ends in "…" when the screen is narrow. */
+header #tag.as-text { appearance: none; pointer-events: none; border: 0; padding: 0; background: none; flex: 1000 1 120px; min-width: 0; max-width: max-content; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-lg); font-weight: var(--fw-semibold); }
+/* A crop of the drawing opens the whole drawing at that place. */
+#tab-review .card[data-path] img, #evidence.can-open img { cursor: zoom-in; }
+/* Language and theme look the same here as on the start screen: a soft grey track, the choice on a
+   white chip, the theme button a round chip beside it. */
+header .seg { border: 0; border-radius: 11px; background: color-mix(in srgb, var(--text) 8%, transparent); }
+header .seg .thumb { border: 0; border-radius: 9px; background: var(--surface); box-shadow: 0 1px 3px rgb(42 42 48 / 0.16); }
+header .seg button { min-height: 26px; padding: 3px 12px; border-radius: 9px; font-size: var(--fs-sm); }
+/* On a narrow screen the name and the switches give a little back, so the header stays one row. */
+@media (max-width: 1500px) {
+  header #reviewer { width: 96px; }
+}
+@media (max-width: 1320px) {
+  header #tag.as-text { font-size: var(--fs-md); }
+  header .seg button { padding: 3px 8px; }
+  header h1 { margin-right: var(--space-1); }
+}
+/* One block per object inside a section (each nozzle in Nozzles, each head in Heads): a lighter
+   row than the one of the section, indented under it. */
+details.sub { margin: 4px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); }
+details.sub > summary { display: flex; align-items: center; gap: 8px; padding: 6px 10px; cursor: pointer; list-style: none; font-size: var(--fs-base); color: var(--text-strong); }
+details.sub > summary::-webkit-details-marker { display: none; }
+details.sub > summary::before { content: ""; width: 5px; height: 5px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(-45deg); transition: transform var(--ease); flex: none; }
+details.sub[open] > summary::before { transform: rotate(45deg); }
+details.sub > summary:hover { background: var(--surface-2); }
+details.sub > summary .obj-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+details.sub[open] > summary { border-bottom: 1px solid var(--border); background: var(--surface-2); }
+details.sub > .card { margin: 8px; }
+details.sub > table { margin: 6px 10px 8px; width: calc(100% - 20px); }
+details.sub.flash { animation: flash 1.2s ease-out; }
+/* The summary of the picked part: a softer card than the square panels around it. */
+#selection { border-radius: 14px; }
+/* Delta: the way into the comparison of one object, easy to see and to hit. */
+.compare-revs { display: block; width: calc(100% - 16px); margin: 8px; min-height: 34px; font-size: var(--fs-md); }
+.delta-body > .compare-revs { width: 100%; margin: 6px 0 8px; }
