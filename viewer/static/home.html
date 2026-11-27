@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GA2MODEL</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/home.css">
+  <script>
+    // Before the first paint: the same theme choice as the viewer.
+    const saved = localStorage.getItem("ga2model.theme");
+    document.documentElement.dataset.theme =
+      saved === "light" || saved === "dark" ? saved : matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  </script>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/static/vendor/three/three.module.min.js",
+        "three/addons/": "/static/vendor/three/addons/"
+      }
+    }
+  </script>
+</head>
+<body class="home">
+  <div class="home-bar">
+    <span class="home-brand">GA2MODEL</span>
+    <span class="spacer"></span>
+    <button type="button" id="theme" class="theme-toggle"></button>
+    <span class="segmented" id="lang">
+      <button data-lang="en">EN</button>
+      <button data-lang="es">ES</button>
+    </span>
+  </div>
+  <div class="home-wrap">
+    <h2 id="title"></h2>
+    <p id="summary" class="muted"></p>
+    <div class="home-tools">
+      <div class="segmented" id="types"></div>
+      <span class="spacer"></span>
+      <input type="search" id="search" autocomplete="off">
+    </div>
+    <div id="grid"></div>
+  </div>
+  <dialog id="sheet">
+    <h3 id="sheetTitle"></h3>
+    <div id="drop">
+      <b id="dropTitle"></b>
+      <span id="dropHelp"></span>
+      <span class="drop-choose">
+        <button class="secondary" id="chooseFolder"></button>
+        <button class="secondary" id="chooseFiles"></button>
+      </span>
+      <input type="file" id="pick" multiple hidden accept=".zip,.pdf,.xlsx,.xlsm,.png,.jpg,.jpeg,.tif,.tiff">
+      <input type="file" id="pickFolder" webkitdirectory hidden>
+    </div>
+    <div id="files"></div>
+    <div class="sheet-foot">
+      <span id="sheetNote" class="muted"></span>
+      <span class="spacer"></span>
+      <button class="secondary" id="sheetCancel"></button>
+      <button id="sheetGo"></button>
+    </div>
+  </dialog>
+  <script type="module" src="/static/home.js"></script>
+</body>
+</html>

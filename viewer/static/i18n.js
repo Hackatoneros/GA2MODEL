@@ -3,7 +3,7 @@
 // about languages. Texts read from the documents (services, codes, quoted readings) are left as they
 // are: only the viewer's own words change. Unknown texts stay in English.
 const LANG_KEY = "ga2model.lang";
-export const lang = localStorage.getItem(LANG_KEY) === "es" ? "es" : "en";
+export let lang = localStorage.getItem(LANG_KEY) === "es" ? "es" : "en";
 
 // Whole texts, as they reach the page (a sentence broken by a <b> arrives in pieces).
 const EXACT = {
@@ -23,6 +23,20 @@ const EXACT = {
   Findings: "Avisos",
   Delta: "Cambios",
   Record: "Registro",
+  "← Home": "← Inicio",
+  "Back to all the equipment":"Volver a todos los equipos",
+  "What changed between the two revisions, part by part": "Qué ha cambiado entre las dos revisiones, pieza a pieza",
+  "Who extracted, checked and signed what, and when": "Quién extrajo, revisó y firmó cada cosa, y cuándo",
+  "Read with confidence 80% or more": "Leído con confianza del 80% o más",
+  "Between 50 and 80%: it goes to Review": "Entre 50 y 80%: pasa a Revisión",
+  "Under 50%: weak": "Menos del 50%: floja",
+  "Nobody read it: the model assumed the value": "Nadie lo leyó: el modelo supuso el valor",
+  "Approved by the engineer": "Aprobado por el ingeniero",
+  "Approved by the engineer in rev1":"Aprobado por el ingeniero en rev1",
+  "values still to review": "valores pendientes de revisar",
+  "Values still to review": "Valores pendientes de revisar",
+  value: "valor",
+  values: "valores",
   "Save progress": "Guardar avance",
   "✓ Saved": "✓ Guardado",
   "✓ Progress saved on the record": "✓ Avance guardado en el registro",
@@ -60,6 +74,7 @@ const EXACT = {
   Rating: "Clase",
   Facing: "Cara",
   Position: "Posición",
+  "Located on": "Situada en",
   Elevation: "Elevación",
   Angle: "Ángulo",
   Standout: "Proyección",
@@ -155,6 +170,7 @@ const EXACT = {
   "read by the vision model": "leído por el modelo de visión",
   "calculated from other values": "calculado a partir de otros valores",
   "GA drawing": "Plano general",
+  "data sheet": "hoja de datos",
   "Data sheet": "Hoja de datos",
   "Vendor drawing": "Plano del proveedor",
   Structure: "Estructura",
@@ -264,8 +280,8 @@ const EXACT = {
   removed: "eliminado",
   changed: "cambiado",
   Change: "Cambio",
-  "Click a row to see where each revision read it · ◀ ▶ or the arrow keys move between changed objects · Esc goes back to the list":
-    "Pulsa una fila para ver dónde lo leyó cada revisión · ◀ ▶ o las flechas pasan de un objeto cambiado a otro · Esc vuelve a la lista",
+  "Click a row to see where each revision read it · ◀ ▶ or the arrow keys move between changed objects · Esc or a click on the empty background goes back to all the changes":
+    "Pulsa una fila para ver dónde lo leyó cada revisión · ◀ ▶ o las flechas pasan de un objeto cambiado a otro · Esc o un clic en el fondo vacío vuelve a todos los cambios",
   "not in this revision": "no está en esta revisión",
   "unchanged (faded)": "sin cambios (atenuado)",
   // legends
@@ -547,6 +563,8 @@ const PATTERNS = [
   [/^The program did not find this value in the documents\.(?: The model uses (.+) so that the 3D can be drawn\.)?$/,
     (v) => `El programa no encontró este valor en los documentos.${v ? ` El modelo usa ${reason(v)} para poder dibujar el 3D.` : ""}`],
 
+  [/^From (\S+) to (\S+)$/, (a, b) => `De ${a} a ${b}`],
+  [/^corrected by the critic loop: (.+)$/s, (what) => `corregido por el revisor automático: ${what}`],
   [/^Equipment “(.+)” was not found: showing (.+)\.$/, (a, b) => `No se encontró el equipo «${a}»: se muestra ${b}.`],
   [/^(.+) has no (\S+): showing (\S+)\.$/, (a, b, c) => `${a} no tiene ${b}: se muestra ${c}.`],
   [/^(\d+) approved, (\d+) corrected, (\d+) flagged$/, (a, c, f) => `${a} aprobados, ${c} corregidos, ${f} marcados`],
@@ -575,10 +593,10 @@ function piece(core) {
 }
 // A whole text: as it is, or in the pieces its " · " or ", " separators make ("Nozzle B1 · Size").
 function t(core) {
-  const quoted = core.match(/^(.*?)(\s*“.*)$/s);
-  if (quoted && quoted[1]) return t(quoted[1]) + quoted[2];
   const whole = piece(core);
   if (whole !== undefined) return whole;
+  const quoted = core.match(/^(.*?)(\s*“.*)$/s);
+  if (quoted && quoted[1]) return t(quoted[1]) + quoted[2];
   for (const separator of [" · ", ", "]) {
     if (!core.includes(separator)) continue;
     const parts = core.split(separator);
@@ -595,18 +613,28 @@ const translate = (text) => {
 // What is not the viewer's own words: readings, code, typed text, the chat's answers.
 const SKIP = "script, style, pre, code, textarea, .dline, .msg, .part-label.nozzle, #rev";
 const ATTRIBUTES = ["title", "placeholder"];
+// What each translated text said in English, so the switch can go back without loading the page
+// again: kept per text node and per attribute, with the Spanish put in its place.
+const spoken = new WeakMap();
+const spokenAttributes = new WeakMap();
 function translateNode(node) {
+  if (lang !== "es") return;
   if (node.nodeType === Node.TEXT_NODE) {
     if (node.parentElement?.closest(SKIP)) return;
     const said = translate(node.nodeValue);
-    if (said !== node.nodeValue) node.nodeValue = said;
+    if (said !== node.nodeValue) {
+      spoken.set(node, { en: node.nodeValue, es: said });
+      node.nodeValue = said;
+    }
     return;
   }
   if (node.nodeType !== Node.ELEMENT_NODE || node.closest(SKIP)) return;
   for (const el of [node, ...node.querySelectorAll("[title], [placeholder]")])
     for (const name of ATTRIBUTES) {
       const value = el.getAttribute?.(name);
-      if (value && translate(value) !== value) el.setAttribute(name, translate(value));
+      if (!value || translate(value) === value) continue;
+      spokenAttributes.set(el, { ...spokenAttributes.get(el), [name]: { en: value, es: translate(value) } });
+      el.setAttribute(name, translate(value));
     }
   const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
   const texts = [];
@@ -630,14 +658,20 @@ function addSwitch() {
     btn.addEventListener("click", () => {
       if (btn.dataset.lang === lang) return;
       localStorage.setItem(LANG_KEY, btn.dataset.lang);
-      location.reload();
+      lang = btn.dataset.lang;
+      seg.dataset.lang = lang;
+      seg.querySelectorAll("button").forEach((b) => {
+        b.classList.toggle("on", b.dataset.lang === lang);
+        b.setAttribute("aria-pressed", String(b.dataset.lang === lang));
+      });
+      speak();
     }),
   );
   document.querySelector("header .spacer").before(seg);
 }
 
 // For the search box: the words of the screen as they are shown.
-window.ga2modelSay = lang === "es" ? t : (text) => text;
+window.ga2modelSay = (text) => (lang === "es" ? t(text) : text);
 // Light or dark, next to the language: symbols, because the header has no room for two more words.
 const THEME_KEY = "ga2model.theme";
 // One button, two states: the icon is the theme you are in, the title is what a click does.
@@ -670,13 +704,29 @@ function addThemeSwitch() {
 
 addSwitch();
 addThemeSwitch();
-document.documentElement.lang = lang;
-if (lang === "es") {
-  translateNode(document.body);
-  new MutationObserver((changes) => {
-    for (const change of changes) {
-      if (change.type === "attributes") translateNode(change.target);
-      else change.addedNodes.forEach(translateNode);
-    }
-  }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ATTRIBUTES });
+// Back to English: every text still showing the Spanish we put there gets its English again (one the
+// page has rewritten since is already English and is left alone).
+function untranslate() {
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const was = spoken.get(walker.currentNode);
+    if (was && walker.currentNode.nodeValue === was.es) walker.currentNode.nodeValue = was.en;
+  }
+  for (const el of document.body.querySelectorAll("[title], [placeholder]"))
+    for (const [name, was] of Object.entries(spokenAttributes.get(el) ?? {}))
+      if (el.getAttribute(name) === was.es) el.setAttribute(name, was.en);
 }
+// The page in the chosen language, now and for every text that reaches it later (in English the
+// observer has nothing to do: translateNode returns at once).
+function speak() {
+  document.documentElement.lang = lang;
+  if (lang === "es") translateNode(document.body);
+  else untranslate();
+}
+speak();
+new MutationObserver((changes) => {
+  for (const change of changes) {
+    if (change.type === "attributes") translateNode(change.target);
+    else change.addedNodes.forEach(translateNode);
+  }
+}).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ATTRIBUTES });

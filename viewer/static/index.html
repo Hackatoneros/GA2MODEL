@@ -9,6 +9,8 @@
   <link rel="stylesheet" href="/static/versioning.css">
   <link rel="stylesheet" href="/static/chat.css">
   <script>
+    // The start screen is the front door: only a link to an equipment (#tag=...) opens the viewer.
+    if (!new URLSearchParams(location.hash.slice(1)).get("tag")) location.replace("/home");
     // Before the first paint: the theme is a choice, and the system's is only the default.
     const saved = localStorage.getItem("ga2model.theme");
     document.documentElement.dataset.theme =
@@ -25,8 +27,9 @@
 </head>
 <body>
   <header>
+    <a class="button" href="/home" title="Back to all the equipment">← Home</a>
     <h1>GA2MODEL</h1>
-    <label>Equipment <select id="tag"></select></label>
+    <select id="tag" class="as-text" tabindex="-1" aria-label="Equipment"></select>
     <label>Revision <select id="rev"></select></label>
     <span id="status" class="badge"></span>
     <span id="counts" class="muted"></span>
