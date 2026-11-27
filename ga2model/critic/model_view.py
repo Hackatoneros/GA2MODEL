@@ -1,6 +1,6 @@
 """The 3D model as the agents see it: a front view over a plan view of the parts, to scale and
 in the model's frame, so they can hold it against the drawing's own views and see what is
-misplaced, missing or still standing on a typical template."""
+misplaced, missing or flagged by the 3D check."""
 
 from __future__ import annotations
 
@@ -19,11 +19,11 @@ LABEL_PT = 9.0
 DPI = 110
 BODY = (0.62, 0.63, 0.68)
 READ = (0.1, 0.35, 0.9)  # a connection where the documents place it
-TEMPLATE = (1.0, 0.5, 0.0)  # a connection the 3D placed by service: position not read
+FLAGGED = (1.0, 0.5, 0.0)  # a connection the 3D check flags: hidden, run into, overlapping
 OUTLINE = (0.15, 0.15, 0.2)
 SCALE_BAR_MM = 1000.0
 MIN_WIDTH = 900.0  # room for the titles and the legend beside a tall vessel
-TEMPLATE_WORDS = ("template", "not read from the drawing")
+FLAG_ENDINGS = ("check its position", "check both positions")  # the 3D check's flags
 
 Bounds = tuple[tuple[float, float, float], tuple[float, float, float]]
 
@@ -71,8 +71,8 @@ def _spread(points: list[tuple], radius: float) -> Bounds:
 def _colour(part: Part) -> tuple[float, float, float]:
     if part.role != "nozzle":
         return BODY
-    on_template = any(w in note for note in part.notes for w in TEMPLATE_WORDS)
-    return TEMPLATE if on_template else READ
+    flagged = any(note.endswith(FLAG_ENDINGS) for note in part.notes)
+    return FLAGGED if flagged else READ
 
 
 def render_model(eq: Equipment) -> bytes:
@@ -114,7 +114,9 @@ def render_model(eq: Equipment) -> bytes:
     page.insert_text((MARGIN, front_bottom + GAP - 10), "PLAN VIEW (X right, +Y up)", fontsize=12)
     bar = (MARGIN, plan_bottom + 30)
     page.draw_line(bar, (bar[0] + SCALE_BAR_MM * scale, bar[1]), color=OUTLINE, width=2)
-    page.insert_text((bar[0], bar[1] + 14), f"{SCALE_BAR_MM:.0f} mm.  Grey: bodies (shapes "
-                     "typical unless read). Blue: connections where the documents place them. "
-                     "Orange: on a typical template, position not read.", fontsize=9)  # fmt: skip
+    legend = (
+        f"{SCALE_BAR_MM:.0f} mm.  Grey: bodies (shapes typical unless read). Blue: "
+        "connections where the documents place them. Orange: flagged by the 3D check."
+    )
+    page.insert_text((bar[0], bar[1] + 14), legend, fontsize=9)
     return page.get_pixmap(dpi=DPI).tobytes("png")

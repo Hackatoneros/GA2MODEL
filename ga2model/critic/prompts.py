@@ -67,7 +67,7 @@ have no shell, heads or support; they use package.* and connection coordinates:
   bottom of the base under a 900 shaft is -750. A height you read from the bottom of the base:
   give it as original_value with datum base, the tool converts it.
   The 3D places a connection where the drawing puts it only when all three are set; with one or
-  two it stays on a typical template, as if none were read. Complete them from the other views:
+  two it is not drawn at all. Complete them from the other views:
   a front view gives x and z, a plan or end view gives y; a flange drawn on the shaft centreline
   in a view is 0 across it there; what no dimension gives, measure (basis measured).
 - y is from the SHAFT centreline: a plan view often draws two (baseplate and pump/motor). A
@@ -78,8 +78,7 @@ have no shell, heads or support; they use package.* and connection coordinates:
   bearing housing. Plan 52 / 53 / 72 / 74 / 75 / 76 connections stand on that plan's panel or
   pot, which the GA usually draws and labels on the base (a box marked "PLAN 72"): place each
   there, measured from the labelled panel when it is drawn, inferred at the seal chamber when
-  it is not. Never leave a connection the drawing shows (or labels the place of) on the
-  template.
+  it is not. Never leave a connection the drawing shows (or labels the place of) undrawn.
 - DETAIL SKETCHES are evidence of where a connection is: an isometric of a seal plan (a box
   titled "PLAN-11" with bubbles N1, RO, N3, N2 on its piping), a section or a detail shows which
   part each mark is on (the discharge flange, the seal gland where the shaft leaves the casing,
@@ -152,8 +151,9 @@ WHAT TO DO, in this order
    the plan view, values that contradict the drawing's own notes, and the main dimensions the
    3D model is built from.
 5. Before you finish: view_model, and hold it against the GA's front, plan and end views. Every
-   connection the drawing shows must stand where it shows it (orange ones are on a template:
-   read, measure or infer their position); bodies, sizes and the shaft line must match too.
+   connection the drawing shows must stand where it shows it (one not drawn has no position
+   yet: read, measure or infer it; one the 3D check flags has a reading to re-check); bodies,
+   sizes and the shaft line must match too.
 Do not re-read values you have no reason to doubt; do not stop before the queue is settled.
 Text values (service, material, code) exactly as printed: never translate, correct or add to
 them.
@@ -192,7 +192,7 @@ BASIS of every set (field basis):
   plan connection at the seal chamber, a casing drain at the bottom of the casing). Say why.
 Measured and inferred values are estimates: their confidence is capped and they always go to the
 engineer's review. Give them whenever they bring the model closer to the drawing (a drawn
-connection left on the template is worse than a measured one); an estimate never replaces a
+connection left undrawn is worse than a measured one); an estimate never replaces a
 value that was read. A plan view gives orientations, never elevations: the order bubbles are
 stacked in says nothing about height. A guess with no reason behind it is not an inference.
 

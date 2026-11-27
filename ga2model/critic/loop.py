@@ -31,6 +31,7 @@ from ga2model.critic.prompts import CRITIC, REVIEWER
 from ga2model.critic.sheets import GRID, Sheet
 from ga2model.critic.tools import GRID_BOX, document_tools
 from ga2model.extract.reconcile import refresh_derived
+from ga2model.geometry import build_parts
 from ga2model.review import review_queue
 from ga2model.schema import Equipment, Finding, Source, Value, get_value
 from ga2model.schema.models import Course, Head, Nozzle
@@ -86,6 +87,7 @@ FOCUS = {
     ),
 }
 
+CLASH_ENDINGS = ("check its position", "check both positions")  # the geometry's own flags
 # Connection X is measured from it: the critic that reads the one sets the other.
 DATUM_PATH = "package.datum_x"
 # The points connection x and y are measured from: the critic that reads them owns them.
@@ -105,8 +107,8 @@ POSITION_AXES = ("x", "y", "z")
 
 
 def position_gaps(eq: Equipment, proposed: set[str], marks: set[str] | None = None) -> list[str]:
-    """Package connections the 3D keeps on its service template, with the coordinates they
-    lack: it places one from the drawing only when x, y and z are all set (in the model or
+    """Package connections the 3D cannot draw yet, with the coordinates they lack: it draws
+    one only when x, y and z are all set (in the model or
     among `proposed` paths). `marks` limits it to those connections."""
     if not eq.mechanical:
         return []
@@ -266,6 +268,17 @@ def listing(eq: Equipment) -> str:
     return "\n".join(rows)
 
 
+def clash_lines(eq: Equipment) -> list[str]:
+    """What the 3D built from the model shows wrong (hidden, run into a body, overlapping):
+    each is a reading to check; the geometry never moves values to hide it."""
+    try:
+        parts = build_parts(eq)
+    except ValueError:  # a model missing a main size builds no 3D yet
+        return []
+    return [f"{p.name}: {note}" for p in parts if p.role == "nozzle" for note in p.notes
+            if note.endswith(CLASH_ENDINGS)]  # fmt: skip
+
+
 def frame_note(eq: Equipment) -> str:
     """Where the tangent lines sit in the model, so agents can tell a converted elevation from a
     copied drawing number."""
@@ -292,6 +305,7 @@ def _initial_task(eq: Equipment, sheets: list[Sheet], focus: str) -> list[dict]:
         if f.severity != "info"
     ][:MAX_FINDINGS_LISTED]
     gaps = position_gaps(eq, set()) if focus == "nozzles" else []
+    clash = clash_lines(eq) if focus == "nozzles" else []
     text = (
         f"{FOCUS[focus]}\n\n"
         f"Equipment {eq.tag.value}, {eq.revision}. Documents: "
@@ -299,11 +313,16 @@ def _initial_task(eq: Equipment, sheets: list[Sheet], focus: str) -> list[dict]:
         + f"\n{frame_note(eq)}"
         + f"\n\nEngineer's queue: {', '.join(review_queue(eq)) or 'empty'}"
         + (
-            f"\n\nOn the 3D template (coordinates lacking: read, measure or infer them): "
+            f"\n\nNot drawn in the 3D (coordinates lacking: read, measure or infer them): "
             f"{'; '.join(gaps)}"
             if gaps
             else ""
         )
+        + (
+            f"\n\n3D check (re-read these; the 3D never moves a value): {'; '.join(clash)}"
+            if clash
+            else ""
+        )  # fmt: skip
         + "\n\nFindings:\n"
         + ("\n".join(findings) or "none")
         + "\n\nThe model (path = value unit | confidence | source document, page, raw text):\n"
@@ -440,7 +459,7 @@ def _propose_tool(
         standing = {p.path for p in proposals if p.action != "clear" and p.verdict != "reject"}
         gaps = position_gaps(eq, standing, touched) if touched else []
         if gaps:
-            text += f"\nstill on the 3D template, lacking: {'; '.join(gaps)}"
+            text += f"\nstill not drawn in the 3D, lacking: {'; '.join(gaps)}"
         return Result(text)
 
     fix = {
@@ -488,8 +507,8 @@ def _propose_tool(
 
 MODEL_VIEW_NOTE = (
     "The 3D built from the model with the proposals so far (rejected ones left out). Hold it "
-    "against the drawing's views: a connection, body or size that differs, or a connection the "
-    "drawing shows that is still orange (on the template), needs a fix."
+    "against the drawing's views: a connection, body or size that differs, a connection the "
+    "drawing shows that is not drawn (no position yet), or one the 3D check flags, needs a fix."
 )
 
 
@@ -504,8 +523,10 @@ def _model_tool(eq: Equipment, proposals: list[Proposal], lock: threading.Lock) 
                     apply(draft, p)
         image = render_model(refresh_derived(draft))
         gaps = position_gaps(draft, set())
-        orange = f"\nOn the template, lacking: {'; '.join(gaps)}" if gaps else ""
-        return Result(MODEL_VIEW_NOTE + orange, [image])
+        text = MODEL_VIEW_NOTE + (f"\nNot drawn, lacking: {'; '.join(gaps)}" if gaps else "")
+        clash = clash_lines(draft)
+        text += f"\n3D check: {'; '.join(clash)}" if clash else ""
+        return Result(text, [image])
 
     return Tool(
         "view_model",
