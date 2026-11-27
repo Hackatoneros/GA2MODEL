@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GA2MODEL · live demo</title>
+  <style>
+    html { color-scheme: light dark; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; font: 15px/1.5 system-ui, sans-serif; }
+    main { max-width: 34rem; padding: 2rem; text-align: center; }
+    .bar { height: 3px; width: 10rem; margin: 1.2rem auto 0; background: linear-gradient(90deg, transparent, #2f7cf6, transparent); background-size: 200% 100%; animation: slide 1.2s linear infinite; }
+    @keyframes slide { to { background-position: -200% 0; } }
+    .muted { opacity: .7; }
+  </style>
+</head>
+<body>
+  <main>
+    <strong>GA2MODEL</strong>
+    <p id="say" class="muted">Loading the demo…</p>
+    <div class="bar" id="bar"></div>
+  </main>
+  <script>
+    // The demo's backend is a service worker (sw.js): start it, then open the page asked for.
+    const next = new URLSearchParams(location.search).get("next");
+    const target = next && /^(home|viewer)\.html/.test(next) ? next : "home.html";
+    const say = (text) => {
+      document.getElementById("say").textContent = text;
+      document.getElementById("bar").remove();
+    };
+    if (!("serviceWorker" in navigator)) {
+      say("This browser cannot run the demo here (no service workers: a private window in some browsers). Try a normal window of Chrome, Edge, Firefox or Safari.");
+    } else {
+      navigator.serviceWorker
+        .register("sw.js")
+        .then(() => navigator.serviceWorker.ready)
+        .then(() => location.replace(target))
+        .catch((error) => say(`The demo could not start: ${error.message}`));
+    }
+  </script>
+</body>
+</html>
