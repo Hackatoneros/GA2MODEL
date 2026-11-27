@@ -1,14 +1,17 @@
 """Post-mortem: learn from what engineers decided, after the fact. Never part of the pipeline.
 
-Starts when an engineer saves a decision in the viewer (in the background, one run at a time),
-or by hand. With no engineer decisions it finds nothing and calls nothing. It reads every
-`review_log.jsonl` (approve = the reading was right, correct = it was wrong) and writes, without
-changing any code or output:
+Starts when an engineer saves a decision in the viewer or confirms changes in the chat (in the
+background, one run at a time), or by hand. With no engineer decisions it finds nothing and
+calls nothing. It reads every `review_log.jsonl` (approve = the reading was right, correct = it
+was wrong) and writes, without changing any code or output:
 
 1. confidence calibration per reading method: stated confidence vs how often it was right;
 2. failure groups (field + method) with their corrections; once a group has MIN_GROUP of them, a
    rule fix proposed by one model call and accepted or rejected by a second, reviewer call, both
-   on the examples only. A group's proposal is kept until the group grows: no repeated calls.
+   on the examples only. A group's proposal is kept until the group grows: no repeated calls;
+3. the chat decisions (diffy decision commits: the engineer's words and confirmed cards): a rules
+   agent proposes how each one becomes a general rule of the readers (where and what), and the
+   reviewer accepts or rejects it. Proposals only: no code is changed here.
 
     uv run python -m ga2model.memory.postmortem --outputs outputs/tr [--no-model]
 """
@@ -35,6 +38,14 @@ Below are corrections of one field read by one method: what the rules read (with
 text it came from) and what the engineer set. Say in one short paragraph why the rule failed and
 propose one concrete rule change. Use only these examples; do not invent drawings or values.
 Answer JSON: {"diagnosis": "...", "rule_change": "..."}"""
+
+RULES_AGENT = """You maintain the deterministic rules of a GA drawing reader (label vocabulary in
+ga2model/extract/vocab.py, table columns in ga2model/extract/tables.py, value parsing in
+ga2model/extract/units.py and layout.py, nozzle positions in ga2model/extract/nozzle_positions.py).
+An engineer confirmed the corrections below in the review chat. Propose the smallest general rule
+change that would have read it right on this drawing and on others written the same way, or
+say none is general (a one-off value). Use only what is below. Answer JSON:
+{"general": true|false, "file": "...", "rule_change": "...", "risk": "..."}"""
 
 REVIEWER = """You review a proposed rule change for a GA drawing reader. Accept it only if every
 example below supports it and it would not obviously break other drawings. Answer JSON:
@@ -121,6 +132,29 @@ def _examples(items: list[dict]) -> str:
     )
 
 
+def _chat_decisions(outputs: Path) -> list[dict]:
+    """Decision commits the chat wrote in each TAG's diffy log, with their confirmed cards."""
+    found = []
+    for log in sorted(outputs.glob("*/log.jsonl")):
+        for line in log.read_text(encoding="utf-8").splitlines():
+            entry = json.loads(line) if line.strip() else None
+            if entry and entry.get("kind") == "decision" and entry.get("cards"):
+                found.append(entry)
+    return found
+
+
+def _card_text(entry: dict) -> str:
+    cards = "\n".join(
+        f"- {c['kind']} {c['type']} {c['key']} value={c['value']!r} {c['unit']} "
+        f"triggers={c['triggers']} statement={c['statement']!r} (quote: \u201c{c['quote']}\u201d)"
+        for c in entry["cards"]
+    )
+    return (
+        f"{entry['tag']} {entry['revision']}: the engineer said \u201c{entry['said'][:400]}\u201d\n"
+        f"Confirmed cards:\n{cards}"
+    )
+
+
 def _previous(out: Path) -> dict[str, dict]:
     """Groups of the last report by `field|method|n`: a proposal stands until its group grows."""
     path = out / "report.json"
@@ -128,6 +162,15 @@ def _previous(out: Path) -> dict[str, dict]:
         return {}
     groups = json.loads(path.read_text(encoding="utf-8")).get("groups", [])
     return {f"{g['field']}|{g['method']}|{g['n']}": g for g in groups}
+
+
+def _previous_rules(out: Path) -> dict[str, dict]:
+    """Rule proposals already made, by decision commit: a decision is asked about once."""
+    path = out / "report.json"
+    if not path.exists():
+        return {}
+    rules = json.loads(path.read_text(encoding="utf-8")).get("rules", [])
+    return {r["commit"]: r for r in rules}
 
 
 def run(outputs: Path, use_model: bool) -> Path:
@@ -157,9 +200,27 @@ def run(outputs: Path, use_model: bool) -> Path:
             lines += [f"**Proposal:** {json.dumps(proposal, ensure_ascii=False)}", ""]
             lines += [f"**Reviewer:** {json.dumps(verdict, ensure_ascii=False)}", ""]
     out.mkdir(parents=True, exist_ok=True)
+    known_rules = _previous_rules(out)
+    rules = []
+    lines += ["", "## Chat decisions -> rule changes", ""]
+    for entry in _chat_decisions(outputs):
+        rule = known_rules.get(entry["commit"], {})
+        text = _card_text(entry)
+        if use_model and not rule:
+            proposal = _ask(RULES_AGENT, text)
+            verdict = _ask(REVIEWER, f"{text}\n\nProposal: {json.dumps(proposal)}")
+            rule = {"commit": entry["commit"], "proposal": proposal, "review": verdict}
+        if rule:
+            rules.append(rule)
+        lines += [f"### decision {entry['commit']}", "", text, ""]
+        if rule:
+            lines += [f"**Rule change:** {json.dumps(rule['proposal'], ensure_ascii=False)}", ""]
+            lines += [f"**Reviewer:** {json.dumps(rule['review'], ensure_ascii=False)}", ""]
     (out / "report.md").write_text("\n".join(lines), encoding="utf-8")
     (out / "report.json").write_text(
-        json.dumps({"calibration": cal, "groups": groups}, indent=1, ensure_ascii=False)
+        json.dumps(
+            {"calibration": cal, "groups": groups, "rules": rules}, indent=1, ensure_ascii=False
+        )
     )
     return out / "report.md"
 
