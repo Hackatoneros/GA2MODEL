@@ -306,7 +306,6 @@ def _initial_task(eq: Equipment, sheets: list[Sheet], focus: str) -> list[dict]:
         if f.severity != "info"
     ][:MAX_FINDINGS_LISTED]
     gaps = position_gaps(eq, set()) if focus == "nozzles" else []
-    clash = clash_lines(eq) if focus == "nozzles" else []
     text = (
         f"{FOCUS[focus]}\n\n"
         f"Equipment {eq.tag.value}, {eq.revision}. Documents: "
@@ -319,11 +318,6 @@ def _initial_task(eq: Equipment, sheets: list[Sheet], focus: str) -> list[dict]:
             if gaps
             else ""
         )
-        + (
-            f"\n\n3D check (re-read these; the 3D never moves a value): {'; '.join(clash)}"
-            if clash
-            else ""
-        )  # fmt: skip
         + "\n\nFindings:\n"
         + ("\n".join(findings) or "none")
         + "\n\nThe model (path = value unit | confidence | source document, page, raw text):\n"
