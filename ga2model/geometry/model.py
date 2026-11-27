@@ -515,6 +515,12 @@ def _flange_stack(flange: standards.Flange, kind: str) -> float:
     return hub + flange.thickness + flange.face_height
 
 
+def min_nozzle_length(nozzle: Nozzle) -> float:
+    """The shortest neck-and-flange that keeps the flange face where it is drawn."""
+    flange, _, kind, _ = nozzle_hardware(nozzle)
+    return _flange_stack(flange, kind) + MIN_NECK_OUTSIDE
+
+
 def flanged_nozzle(
     nozzle: Nozzle, start: Vec3, axis: Vec3, length: float
 ) -> tuple[list[Solid], list[str]]:

@@ -32,6 +32,7 @@ from ga2model.geometry.model import (
     Solid,
     Vec3,
     flanged_nozzle,
+    min_nozzle_length,
     nozzle_hardware,
     nozzle_paths,
 )
@@ -51,6 +52,8 @@ CASING_SHARE = 0.42  # of a pump's length
 SHAFT_STUB_SHARE = 0.28  # of a pump's length: shaft end bare inside the coupling guard
 BEARING_RADIUS = 0.55  # of the casing radius (BOMBA-GA1: ~215 round a ~390 casing)
 CASING_FOOT_WIDTH = 0.45  # of the casing radius: the pedestal each side of a centreline casing
+THROAT_MIN = 0.5  # of the casing radius: a discharge this far off the shaft line has a throat
+THROAT_LENGTH = 1.4  # of the discharge pipe's diameter: the throat along the shaft
 # of the shaft height over the base: a pump's volute and its motor reach about this far round
 # the shaft (BOMBA-GA1: casing ~360 and motor ~440 over a 600 rise; 0.9 swallowed the flanges)
 MACHINE_RADIUS = 0.65
@@ -96,7 +99,6 @@ PLACED = "faces out of the package from where the terminal point table puts it"
 RISER = "pipe from the base up to the terminal point: route not read"
 INTO_CASING = "level pipe from the casing it drains, up into its bottom: route not read"
 CLEARED = "face read inside the body: shown standing off its surface, the read value kept"
-PANEL_NOTE = "seal plan panel round the connections placed on it: size typical, not read"
 DATUM_GUESS = "connection X datum not read: measured from the middle of the base, a guess"
 IN_PLAN = "faces down into the foundation where the drawing places it in plan: height not given"
 OVERHANG = "driver past the end of the base where the read machine leaves it: block level with it"
@@ -107,9 +109,6 @@ POSITION_FIELDS = ("x", "y", "z")
 PROCESS = re.compile(r"SUCTION|DISCHARGE|PROCESS|STAGE")
 NOT_PROCESS = re.compile(r"SEAL|VENT|DRAIN|LUBE|OIL|AIR|PLAN|FILTER|SCRUBBER|SEPARATION")
 INLET = re.compile(r"SUCTION|INLET")
-PANEL_PLAN = re.compile(r"PLAN\W*(5[23]|7[2-6])\b")  # seal plans with a panel or pot on the base
-PANEL_MARGIN_MM = 150.0
-PANEL_REACH_MM = 600.0  # connections of one plan this close together share a panel
 GROUPS = (
     ("base", re.compile(r"BASE ?PLATE|BASE FRAME|SKID")),
     ("seal", re.compile(r"SEAL|PLAN|QUENCH|ORIFICE|FLUSH")),
@@ -331,6 +330,26 @@ def _feet(lay: Layout, x_mid: float, length: float, radius: float) -> Box:
     return Box((x_mid, lay.shaft_y, lay.base + rise / 2), (length, width, rise))
 
 
+def _throats(eq: Equipment, lay: Layout, connections: list[Nozzle], radius: float) -> list[Box]:
+    """A pump's volute runs out to a discharge drawn off the shaft line (a tangential throat):
+    the casing reaches over to the neck up to its top, so the discharge leaves the volute."""
+    datum, throats = _datum_x(eq), []
+    for n in connections:
+        service = str(n.service.value or "").upper()
+        if not (_placed(n) and _process(n)) or INLET.search(service):
+            continue
+        across, up = float(n.y.number or 0.0), float(n.z.number or 0.0)
+        if abs(across) < THROAT_MIN * radius or up <= 0:
+            continue
+        _, pipe, _, _ = nozzle_hardware(n)
+        reach = abs(across) + pipe.outside_diameter / 2
+        side = 1.0 if across > 0 else -1.0
+        centre = (datum + float(n.x.number or 0.0), lay.shaft_y + side * reach / 2,
+                  lay.shaft_z + radius / 2)  # fmt: skip
+        throats.append(Box(centre, (THROAT_LENGTH * pipe.outside_diameter, reach, radius)))
+    return throats
+
+
 def _casing_feet(lay: Layout, x_mid: float, length: float, radius: float) -> list[Box]:
     """A centreline-mounted pump casing stands on a pedestal each side, from the base up to its
     shaft line, open underneath (BOMBA-GA1: the two blocks either side of the casing in plan)."""
@@ -461,6 +480,7 @@ def _connection(
     note: str,
     length: float = STANDOUT_MM,
 ) -> Part:
+    length = max(length, min_nozzle_length(nozzle))  # the face stays where it is drawn
     start = _plus(face, axis, -length)
     solids, notes = flanged_nozzle(nozzle, start, axis, length)
     return Part(nozzle.mark, "nozzle", solids, nozzle_paths(nozzle, placement), [note, *notes])
@@ -624,43 +644,6 @@ def _plan_part(eq: Equipment, lay: Layout, nozzle: Nozzle) -> Part:
     return part
 
 
-def _near(at: Vec3, cluster: list[Vec3]) -> bool:
-    return any(math.hypot(at[0] - q[0], at[1] - q[1]) <= PANEL_REACH_MM for q in cluster)
-
-
-def _seal_panels(eq: Equipment, lay: Layout, connections: list[Nozzle]) -> list[Part]:
-    """API 682 plans with a panel or pot (52, 53, 72, 74, 75, 76) stand on the base: a panel
-    round the connections the drawing places for each, so they stand on something."""
-    datum = _datum_x(eq)
-    groups: dict[str, list[list[Vec3]]] = {}
-    for n in connections:
-        plan = PANEL_PLAN.search(str(n.service.value or "").upper())
-        if not plan or not _placed(n):
-            continue
-        at = (datum + float(n.x.number or 0.0), lay.shaft_y + float(n.y.number or 0.0),
-              lay.shaft_z + float(n.z.number or 0.0))  # fmt: skip
-        if at[0] < EDGE_MM or at[0] > lay.length - EDGE_MM:
-            continue  # a terminal point at the end of the skid (the plan's inlet), not on the panel
-        clusters = groups.setdefault(plan.group(1), [])
-        near = next((c for c in clusters if _near(at, c)), None)
-        if near is None:
-            clusters.append([at])
-        else:
-            near.append(at)
-    panels = []
-    for plan, points in ((p, c) for p, cs in sorted(groups.items()) for c in cs):
-        x0 = min(p[0] for p in points) - PANEL_MARGIN_MM
-        x1 = max(p[0] for p in points) + PANEL_MARGIN_MM
-        half = lay.width / 2 - EMBED_MM  # inside the base outline: its flanges face out of it
-        y0 = max(min(p[1] for p in points) - PANEL_MARGIN_MM, -half)
-        y1 = min(max(p[1] for p in points) + PANEL_MARGIN_MM, half)
-        top = max(p[2] for p in points) + PANEL_MARGIN_MM
-        box = Box(((x0 + x1) / 2, (y0 + y1) / 2, (lay.base + top) / 2),
-                  (x1 - x0, y1 - y0, top - lay.base))  # fmt: skip
-        panels.append(Part(f"Plan {plan} panel", "support", [box], ["package.width"], [PANEL_NOTE]))
-    return panels
-
-
 def _group(nozzle: Nozzle) -> str:
     if _process(nozzle):
         return "inlet" if INLET.search(str(nozzle.service.value).upper()) else "outlet"
@@ -779,6 +762,8 @@ def build_mechanical_parts(eq: Equipment) -> list[Part]:
     if off > 0:
         parts.append(_driver_foundation(lay, off))
     machine, anchors = _machine(eq, lay, spans["machine"])
+    if eq.equipment_type.value == "pump":
+        machine.solids += _throats(eq, lay, connections, lay.radius)
     reach = anchors.get("guard_reach", 0.0)  # a pump's guard covers its bare shaft too
     side = 2 * anchors["bearing_radius"] if reach else 0.0
     geared = spans["gear"][1] > spans["gear"][0]
@@ -795,7 +780,6 @@ def build_mechanical_parts(eq: Equipment) -> list[Part]:
             part.paths.extend(TRAIN_PATHS.get(part.name, ()))
             part.notes = [READ_NOTE if n == TEMPLATE_NOTE else n for n in part.notes]
     parts += train
-    parts += _seal_panels(eq, lay, connections)
     unplaced = [n for n in connections if n.mark not in positioned]
     template = _template_points(eq, lay, anchors, unplaced)
     for nozzle in connections:
