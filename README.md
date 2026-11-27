@@ -77,40 +77,38 @@ GA2MODEL reads the drawings and produces, in seconds to minutes per revision:
 <table>
   <tr>
     <td width="50%" valign="top">
+      <img src="docs/img/review.png" alt="A review card with the drawing crop of nozzle A1 and the nozzle highlighted in 3D"><br>
       <b>Every number shows where it came from</b><br>
-      <sub>Nozzle A1 was read at 78 % confidence, under the 80 % review threshold, so it is in the queue: the crop of the drawing it was read from sits next to the value, and the nozzle lights up in 3D.</sub><br><br>
-      <img src="docs/img/review.png" alt="A review card with the drawing crop of nozzle A1 and the nozzle highlighted in 3D">
+      <sub>Nozzle A1 was read at 78 % confidence, under the 80 % review threshold, so it is in the queue: the crop of the drawing it was read from sits next to the value, and the nozzle lights up in 3D.</sub>
     </td>
     <td width="50%" valign="top">
+      <img src="docs/img/drawing.png" alt="The vendor drawing opened at the box where the elevation of nozzle A1 was read"><br>
       <b>One click opens the drawing at the exact box</b><br>
-      <sub>The full page of the vendor drawing, zoomed to the value, with every box the reader used marked on it.</sub><br><br>
-      <img src="docs/img/drawing.png" alt="The vendor drawing opened at the box where the elevation of nozzle A1 was read">
+      <sub>The full page of the vendor drawing, zoomed to the value, with every box the reader used marked on it.</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
+      <img src="docs/img/confidence.png" alt="The vessel coloured by the confidence of the values behind each part"><br>
       <b>The 3D coloured by confidence</b><br>
-      <sub>Green parts rest on values read with high confidence; red ones on values that were assumed. The engineer sees at a glance where to look first.</sub><br><br>
-      <img src="docs/img/confidence.png" alt="The vessel coloured by the confidence of the values behind each part">
+      <sub>Green parts rest on values read with high confidence; red ones on values that were assumed. The engineer sees at a glance where to look first.</sub>
     </td>
     <td width="50%" valign="top">
+      <img src="docs/img/delta.png" alt="The delta between rev1 and rev2: modified nozzles and support in orange over a ghost of rev1"><br>
       <b>What changed between revisions</b><br>
-      <sub>Rev1 → rev2 part by part: modified parts in orange over a see-through ghost of the previous revision, grouped by discipline.</sub><br><br>
-      <img src="docs/img/delta.png" alt="The delta between rev1 and rev2: modified nozzles and support in orange over a ghost of rev1">
+      <sub>Rev1 → rev2 part by part: modified parts in orange over a see-through ghost of the previous revision, grouped by discipline.</sub>
     </td>
   </tr>
   <tr>
-    <td colspan="2" valign="top">
+    <td width="50%" valign="top">
+      <img src="docs/img/compare.png" alt="The GA drawing and the data sheet side by side, disagreeing on the state of nozzle S1"><br>
       <b>When the drawing and the data sheet disagree</b><br>
-      <sub>Both documents side by side, each zoomed to its reading. The engineer picks the right one with one click.</sub><br><br>
-      <img src="docs/img/compare.png" alt="The GA drawing and the data sheet side by side, disagreeing on the state of nozzle S1">
+      <sub>Both documents side by side, each zoomed to its reading. The engineer picks the right one with one click.</sub>
     </td>
-  </tr>
-  <tr>
-    <td colspan="2" valign="top">
+    <td width="50%" valign="top">
+      <img src="docs/img/record.png" alt="The review record with the engineer's decisions and the version history"><br>
       <b>A record of who decided what, and every version</b><br>
-      <sub>Each approval, correction and sign-off with its author and time, and every output version saved and comparable line by line.</sub><br><br>
-      <img src="docs/img/record.png" alt="The review record with the engineer's decisions and the version history">
+      <sub>Each approval, correction and sign-off with its author and time, and every output version saved and comparable line by line.</sub>
     </td>
   </tr>
 </table>
