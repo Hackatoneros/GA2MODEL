@@ -31,3 +31,6 @@
 }
 .demo-note button:hover { border-color: var(--accent, #2f7cf6); color: var(--accent, #2f7cf6); }
 .demo-note [data-close] { border: 0; font-size: 16px; padding: 0 0.3rem; }
+
+/* Uploading documents and running the pipeline need the full app: no "New equipment" here. */
+.tile.new { display: none; }

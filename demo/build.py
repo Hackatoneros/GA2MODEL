@@ -101,7 +101,7 @@ def _sources(node) -> set[tuple[str, int, tuple]]:
     found: set[tuple[str, int, tuple]] = set()
     if isinstance(node, dict):
         bbox, page, doc = node.get("bbox"), node.get("page"), node.get("document")
-        if doc and page and isinstance(bbox, list) and len(bbox) == 4:
+        if doc and page and isinstance(bbox, list | tuple) and len(bbox) == 4:
             found.add((doc, int(page), tuple(bbox)))
         for child in node.values():
             found |= _sources(child)
