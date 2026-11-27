@@ -89,6 +89,60 @@ One entry point (`ga2model/pipeline.py`) runs the whole flow. Each step talks to
 through one data contract (Pydantic models in `ga2model/schema/`), so readers, models and
 output formats can be swapped without touching the rest.
 
+## The AI models: what we used, and how to plug in yours
+
+The pipeline does not depend on one AI provider. Two optional steps call a model; everything
+else (reading the PDF, reconciling values, building the IFC, the delta and the viewer) runs
+offline.
+
+| Step | What it does | What we used at the hackathon |
+|---|---|---|
+| **Vision reader** | reads what the PDF text layer does not give (text drawn as lines, scans) and fills the gaps the rules left | Claude Opus 5.5, served on the event's **Databricks** workspace |
+| **Critic + reviewer agents** | two critics check the draft against the documents and propose fixes citing the text they read; a reviewer accepts or rejects each fix | Claude Opus 5.5 on the same workspace |
+
+We used those models because **the organisers gave every team access to them on Databricks
+for the challenge**. They are not built into the code: both steps talk to any server with an
+**OpenAI-compatible `/chat/completions` API**, chosen with environment variables:
+
+```bash
+# Where the models live and how to authenticate (a bearer token; never commit it)
+export GA2MODEL_VLM_URL=https://your-server/v1          # vision reader
+export GA2MODEL_CRITIC_URL=https://your-server/v1       # critic + reviewer agents
+export GA2MODEL_VLM_KEY=...                             # token for both
+
+# Which model does each job
+export GA2MODEL_VLM_MODEL=your-vision-model
+export GA2MODEL_CRITIC_MODEL=your-model
+export GA2MODEL_REVIEWER_MODEL=your-model
+
+uv run python -m ga2model.pipeline --all --data data/your-drawings
+```
+
+- **Without `GA2MODEL_VLM_KEY`**, the token is taken from a Databricks CLI login
+  (`databricks auth login -p hack`; another profile with `GA2MODEL_DATABRICKS_PROFILE`).
+- **A cheaper model for bulk runs:** on our hand-labelled drawings, Claude Haiku 5.5 matched
+  Opus 5.5 as the vision reader at a fraction of the cost
+  (`GA2MODEL_VLM_MODEL=databricks-claude-haiku-5-5`).
+- **Fully local, no data leaves the machine:** the vision reader was tested with Qwen2.5-VL 7B
+  on an 8 GB laptop GPU through llama.cpp (`GA2MODEL_VLM_URL=http://localhost:8080/v1`, then
+  `--reader rules+local`); Ollama works the same way. The critic agents need a model that
+  supports tool calling; we only ran them on Claude.
+- **No model at all:** `--reader rules --critic off` gives the rules' draft, deterministic, free
+  and offline. Every value still has its source, and whatever the rules could not read goes to
+  the review queue.
+
+| Flag | Values |
+|---|---|
+| `--reader` | `auto` (default: vision model when reachable) · `rules` · `rules+local` (requires it) |
+| `--critic` | `auto` (default: agents when there is a token) · `on` (requires them) · `off` |
+
+Model answers are cached in `outputs/cache/`, so re-running the same drawings costs nothing.
+
+**The live demo was built with rules only**, so anyone can rebuild it without access to a
+model. With the agents and the vision reader, the review queue of the reference column was
+31–68 % shorter, and drawings whose text is drawn as lines (one of the tanks) get read instead
+of waiting for the engineer.
+
 ## Results
 
 Measured on the challenge dataset from Técnicas Reunidas: **13 real equipment items** (10
@@ -157,7 +211,7 @@ dataset, the agents, the evaluation, how we worked) is in the
 | Layer | Tools |
 |---|---|
 | Reading documents | **PyMuPDF** (text layer, vector paths, local Tesseract OCR), openpyxl |
-| Models | **Claude Opus 5.5 / Haiku 5.5** served on **Databricks** for the vision reader and the critic + reviewer agents; any OpenAI-compatible server works (tested with Qwen2.5-VL 7B on a laptop GPU) |
+| Models | **Claude Opus 5.5 / Haiku 5.5** on the event's **Databricks** workspace for the vision reader and the agents; swappable for any OpenAI-compatible server ([how](#the-ai-models-what-we-used-and-how-to-plug-in-yours)) |
 | Data contract | **Pydantic** (value, unit, source, confidence, review state) |
 | 3D | **IfcOpenShell** (IFC4 writing and tessellation), **three.js** viewer |
 | App | **FastAPI** + vanilla JS, light/dark, English/Spanish |
