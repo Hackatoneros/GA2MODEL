@@ -1201,6 +1201,20 @@ def _plausible(eq: Equipment, path: str, cand: Candidate) -> bool:
     return 0 < cand.value <= min(limit, MAX_THICKNESS_MM)
 
 
+# Characters OCR mixes up in nozzle bubbles: `N4B` read `N4E`, `N13` read `N43` or `NI3`.
+OCR_CONFUSIONS = {"E": "B", "B": "E", "4": "1", "1": "4", "I": "1", "L": "1", "O": "0", "0": "O"}
+
+
+def _misread_mark(mark: str, inventory: set[str]) -> str | None:
+    """The one inventory mark that a mark read off a bubble becomes by one OCR confusion."""
+    found = {
+        mark[:i] + OCR_CONFUSIONS[c] + mark[i + 1 :]
+        for i, c in enumerate(mark)
+        if i and c in OCR_CONFUSIONS
+    } & inventory
+    return found.pop() if len(found) == 1 else None
+
+
 def assemble(
     tag: str, revision: str, candidates: list[Candidate], documents: list[DocumentRef]
 ) -> Equipment:
@@ -1213,12 +1227,14 @@ def assemble(
     }
     by_path: dict[str, list[Candidate]] = defaultdict(list)
     for cand in candidates:
-        if (
-            cand.path.startswith("nozzles.")
-            and inventory
-            and cand.path.split(".")[1] not in inventory
-        ):
-            continue
+        if cand.path.startswith("nozzles.") and inventory:
+            mark = cand.path.split(".")[1]
+            known = mark if mark in inventory else _misread_mark(mark, inventory)
+            if known is None:
+                continue
+            if known != mark:
+                cand.path = cand.path.replace(f".{mark}.", f".{known}.", 1)
+                cand.source.raw_text = f"{cand.source.raw_text} (bubble read {mark})"
         by_path[cand.path].append(cand)
     types = by_path.get("equipment_type")
     if types and resolve("equipment_type", types)[0].value in MECHANICAL_TYPES:

@@ -148,9 +148,12 @@ PROPOSE (tool `propose`, a few per call)
 Propose only what you have seen in the documents. A reviewer agent checks every proposal and sends
 back the ones it rejects, with its reason.
 A set must rest on text, a table cell or a dimension that names that very object, or on arithmetic
-from such values. A plan view gives orientations, never elevations: the order bubbles are stacked
-in says nothing about height. When the only argument is a pattern or a guess, do not change the
-value: leave it for the engineer.
+from such values. A dimension to a centreline locates every nozzle drawn on that line (a level
+pair one above the other on one dash-dot line shares its position along the vessel). A plan view
+gives orientations, never elevations: the order bubbles are stacked in says nothing about height.
+When the only argument is a pattern or a guess, do not change the value: leave it for the engineer.
+Cite the text lines (line_ids) of printed values; a region only for graphics, a tight box around
+what you read.
 
 {FIELDS}
 {COURSES}
@@ -180,8 +183,9 @@ Check the value is in the model's unit and frame, not only that the number is pr
 elevations are from the BASE
 (the task says where the tangent lines sit), so a printed tangent-line elevation copied as is,
 with a support under the vessel, is wrong. A set changes the baseline only on text, a table cell
-or a dimension that names that object (or arithmetic from them): reject a set argued from a
-pattern, a symmetry or the stacking of bubbles in a plan view. The evidence must be where the
+or a dimension that names that object (or arithmetic from them), or a dimension to a centreline
+the object is drawn on: reject a set argued from a pattern, a symmetry or the stacking of bubbles
+in a plan view. The evidence must be where the
 value is read: if the
 cited text shows something else, reject even a right value (the model would point the engineer
 to the wrong place).
