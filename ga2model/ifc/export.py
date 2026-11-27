@@ -284,6 +284,8 @@ class _Writer:
                 items.append(self.prism(solid))
             elif isinstance(solid, Revolved):
                 items.append(self.revolved(solid))
+        if not items:  # every solid degenerate: an element without a shape, never an empty one
+            return None
         rep = self.f.create_entity(
             "IfcShapeRepresentation",
             ContextOfItems=self.body,

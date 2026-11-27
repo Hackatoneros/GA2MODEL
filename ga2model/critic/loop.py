@@ -26,10 +26,12 @@ from ga2model.config import (
     REVIEWER_MODEL,
 )
 from ga2model.critic.agent import Result, Tool, run_agent
+from ga2model.critic.model_view import render_model
 from ga2model.critic.prompts import CRITIC, REVIEWER
 from ga2model.critic.sheets import GRID, Sheet
 from ga2model.critic.tools import GRID_BOX, document_tools
 from ga2model.extract.reconcile import refresh_derived
+from ga2model.geometry import build_parts
 from ga2model.review import review_queue
 from ga2model.schema import Equipment, Finding, Source, Value, get_value
 from ga2model.schema.models import Course, Head, Nozzle
@@ -38,9 +40,11 @@ from ga2model.schema.paths import iter_values, set_value
 VERDICTS = ("accept", "reject")
 # Sizes the 3D is built from: zero or negative cannot be drawn in the model's frame.
 POSITIVE = re.compile(
-    r"^(support\.height|shell\.(inner_diameter|tangent_length|thickness)|heads\.\w+\.thickness"
+    r"^(support\.(height|spacing)|shell\.(inner_diameter|tangent_length|thickness)"
+    r"|heads\.\w+\.(thickness|depth)|nozzles\.[^.]+\.projection"
     r"|shell\.courses\.\d+\.(length|inner_diameter|top_inner_diameter|thickness)"
-    r"|package\.(length|width|height|base_height))$"
+    r"|package\.(length|width|height|base_height|shaft_height|machine_length|driver_length"
+    r"|dbse))$"
 )
 
 
@@ -70,24 +74,103 @@ FOCUS = {
     "main": (
         "YOUR PART: everything but the nozzles: equipment type and tag, main dimensions and shell "
         "courses (sections of several diameters, cones), heads, support, design data, materials, "
-        "weights; for a machine package, the package fields. Another critic handles the nozzles "
-        "at the same time: do not propose nozzle fields."
+        "weights; for a machine package, the package fields but package.datum_x and "
+        "package.shaft_offset. Another critic handles the nozzles at the same time: do not "
+        "propose nozzle fields."
     ),
     "nozzles": (
         "YOUR PART: the nozzles only: every row of every nozzle schedule as a nozzle of the model "
         "(add the missing ones, clear spurious ones), their schedule data (service, size, rating, "
         "facing, flange type, schedule, projection) and their positions (location, elevation, "
-        "orientation, offset, outlet; x, y, z for a machine package). Another critic handles "
-        "everything else at the same time: do not propose other fields."
+        "orientation, offset, outlet; x, y, z for a machine package, with package.datum_x and "
+        "package.shaft_offset, the points their x and y are measured from). Another critic "
+        "handles everything else at the same time: do not propose other fields."
     ),
 }
 
+CLASH_ENDINGS = ("check its position", "check both positions")  # the geometry's own flags
+# Connection X is measured from it: the critic that reads the one sets the other.
+DATUM_PATH = "package.datum_x"
+# The points connection x and y are measured from: the critic that reads them owns them.
+FRAME_PATHS = {DATUM_PATH, "package.shaft_offset"}
+CONNECTION_X = re.compile(r"^nozzles\.[^.]+\.x$")
+CONNECTION_Z = re.compile(r"^nozzles\.[^.]+\.z$")
+# A package connection's z beyond the package by more than this was given from another point.
+Z_SLACK_MM = 100.0
+
 
 def _in_focus(focus: str, path: str) -> bool:
-    return path.startswith("nozzles.") == (focus == "nozzles")
+    nozzle_part = path.startswith("nozzles.") or path in FRAME_PATHS
+    return nozzle_part == (focus == "nozzles")
+
+
+POSITION_AXES = ("x", "y", "z")
+
+
+def position_gaps(eq: Equipment, proposed: set[str], marks: set[str] | None = None) -> list[str]:
+    """Package connections the 3D cannot draw yet, with the coordinates they lack: it draws
+    one only when x, y and z are all set (in the model or
+    among `proposed` paths). `marks` limits it to those connections."""
+    if not eq.mechanical:
+        return []
+    by_mark = {n.mark: n for n in eq.nozzles if n.state.value != "deleted"}
+    gaps = []
+    for mark in sorted(by_mark if marks is None else marks, key=natural_key):
+        nozzle = by_mark.get(mark)
+        missing = [
+            axis
+            for axis in POSITION_AXES
+            if f"nozzles.{mark}.{axis}" not in proposed
+            and not (nozzle and getattr(nozzle, axis).known)
+        ]
+        if missing:
+            gaps.append(f"{mark} ({', '.join(missing)})")
+    return gaps
+
+
+def _package_z(eq: Equipment, item: dict) -> tuple[float | None, str]:
+    """A package connection's z, from the datum point on the shaft centreline. A height read
+    from the bottom of the base (datum base) is converted here with the model's shaft height;
+    a z that puts the flange outside the package was such a height given as is: refused."""
+    shaft, height = eq.package.shaft_height.number, eq.package.height.number
+    if item.get("datum") == "base":
+        printed = item.get("original_value", item.get("value"))
+        if shaft is None or not isinstance(printed, int | float):
+            return None, "package.shaft_height unknown: give z from the shaft centreline"
+        z = round(float(printed) - shaft, 1)
+        return z, f"{printed:g} from the base - shaft height {shaft:g} = z {z:g}"
+    try:
+        z = float(item["value"])
+    except (TypeError, ValueError):
+        return None, "z must be a number of mm"
+    if shaft is None or height is None:
+        return z, ""
+    if -shaft - Z_SLACK_MM <= z <= height - shaft + Z_SLACK_MM:
+        return z, ""
+    return None, (
+        f"z {z:g} puts the flange {shaft + z:g} over the bottom of the base, outside the package "
+        f"(0 to {height:g}): z is from the shaft centreline; a height read from the bottom of "
+        "the base goes as original_value with datum base"
+    )
+
+
+def _datum_missing(eq: Equipment, proposals: list[Proposal], fixes: list[dict]) -> bool:
+    """A package connection's X would be placed from a guessed datum: none in the model, none
+    proposed (still standing) before, none in this call."""
+    if not eq.mechanical or eq.package.datum_x.known:
+        return False
+    earlier = any(p.path == DATUM_PATH and p.action != "clear" and p.verdict != "reject"
+                  for p in proposals)  # fmt: skip
+    now = any(f.get("path") == DATUM_PATH and f.get("action") == "set" for f in fixes)
+    return not (earlier or now)
 
 
 ACTIONS = ("set", "clear", "confirm")
+# What a value rests on: read (printed text, a table cell, a dimension naming the object, or
+# arithmetic from them), measured (scaled off the drawing), inferred (how such equipment is
+# built). Estimates are capped under the review threshold: the engineer always checks them.
+BASES = ("read", "measured", "inferred")
+ESTIMATE_CAP = {"measured": 0.6, "inferred": 0.4}
 
 
 VERDICTS = ("accept", "reject")
@@ -103,6 +186,7 @@ MAX_FINDINGS_LISTED = 40
 
 
 RAW_CHARS = 45
+RAW_ESTIMATE_CHARS = 160  # an estimate's reason, shown as its source text
 
 
 WHOLE_NOZZLE = re.compile(r"^nozzles\.[^.]+$")
@@ -144,6 +228,7 @@ class Proposal:
     original_value: float | str | None = None
     original_unit: str | None = None
     datum: str | None = None
+    basis: str = "read"
     baseline: str = ""  # the value it replaces, as text
     verdict: str | None = None
     review_confidence: float = 0.0
@@ -184,6 +269,17 @@ def listing(eq: Equipment) -> str:
     return "\n".join(rows)
 
 
+def clash_lines(eq: Equipment) -> list[str]:
+    """What the 3D built from the model shows wrong (hidden, run into a body, overlapping):
+    each is a reading to check; the geometry never moves values to hide it."""
+    try:
+        parts = build_parts(eq)
+    except ValueError:  # a model missing a main size builds no 3D yet
+        return []
+    return [f"{p.name}: {note}" for p in parts if p.role == "nozzle" for note in p.notes
+            if note.endswith(CLASH_ENDINGS)]  # fmt: skip
+
+
 def frame_note(eq: Equipment) -> str:
     """Where the tangent lines sit in the model, so agents can tell a converted elevation from a
     copied drawing number."""
@@ -209,12 +305,19 @@ def _initial_task(eq: Equipment, sheets: list[Sheet], focus: str) -> list[dict]:
         for f in eq.findings
         if f.severity != "info"
     ][:MAX_FINDINGS_LISTED]
+    gaps = position_gaps(eq, set()) if focus == "nozzles" else []
     text = (
         f"{FOCUS[focus]}\n\n"
         f"Equipment {eq.tag.value}, {eq.revision}. Documents: "
         + "; ".join(d.describe() for d in sheets)
         + f"\n{frame_note(eq)}"
         + f"\n\nEngineer's queue: {', '.join(review_queue(eq)) or 'empty'}"
+        + (
+            f"\n\nNot drawn in the 3D (coordinates lacking: read, measure or infer them): "
+            f"{'; '.join(gaps)}"
+            if gaps
+            else ""
+        )
         + "\n\nFindings:\n"
         + ("\n".join(findings) or "none")
         + "\n\nThe model (path = value unit | confidence | source document, page, raw text):\n"
@@ -241,12 +344,30 @@ def _propose_tool(
             return _propose(args)
 
     def _propose(args: dict) -> Result:
-        taken, problems = [], []
-        for item in args.get("fixes", []):
+        taken, problems, converted = [], [], []
+        fixes = args.get("fixes", [])
+        first = len(proposals)
+        for item in fixes:
             path, action = item.get("path", ""), item.get("action", "")
             if not _in_focus(focus, path):
                 problems.append(f"{path}: not your part (another critic handles it)")
                 continue
+            unanchored = CONNECTION_X.match(path) and _datum_missing(eq, proposals, fixes)
+            if action == "set" and unanchored:
+                problems.append(
+                    f"{path}: {DATUM_PATH} is empty: set it in the same call (X from the left end "
+                    "of the base of the point you measured from), else the 3D guesses it"
+                )
+                continue
+            if action == "set" and eq.mechanical and CONNECTION_Z.match(path):
+                z, note = _package_z(eq, item)
+                if z is None:
+                    problems.append(f"{path}: {note}")
+                    continue
+                if note:  # keep the printed height: the value follows the final shaft height
+                    printed = item.get("original_value", item.get("value"))
+                    item = {**item, "value": z, "original_value": printed, "original_unit": "mm"}
+                    converted.append(f"{path}: {note}")
             whole = action == "clear" and WHOLE_NOZZLE.match(path)
             if action not in ACTIONS:
                 problems.append(f"{path}: action must be one of {ACTIONS}")
@@ -258,8 +379,8 @@ def _propose_tool(
                 problems.append(f"{path}: set needs a value")
                 continue
             if action == "set" and _not_positive(path, item["value"]):
-                problems.append(f"{path}: must be > 0 (the model's base is the bottom of the "
-                                "support, Z = 0, below the vessel)")  # fmt: skip
+                problems.append(f"{path}: must be > 0: the 3D is built from it (the model's "
+                                "base is the bottom of the support, Z = 0)")  # fmt: skip
                 continue
             doc = by_name.get(item.get("document", ""))
             ids = [x for x in item.get("line_ids") or [] if doc and x in doc.lines]
@@ -290,6 +411,17 @@ def _propose_tool(
                 continue
             if action == "set" and current is not None and _same(current.value, item["value"]):
                 action = "confirm"  # the model already has it: a confirmation, not a change
+            basis = item.get("basis") or "read"
+            if basis not in BASES:
+                problems.append(f"{path}: basis must be one of {BASES}")
+                continue
+            firm = current is not None and current.known and current.confidence >= REVIEW_THRESHOLD
+            if action == "set" and basis != "read" and firm:
+                problems.append(
+                    f"{path}: a {basis} estimate does not replace a value read at "
+                    f"{current.confidence:.2f}: read the drawing, or leave it"
+                )
+                continue
             proposal = Proposal(
                 id=f"{prefix}{len(proposals) + 1}",
                 round=round_,
@@ -307,12 +439,26 @@ def _propose_tool(
                 original_value=item.get("original_value"),
                 original_unit=item.get("original_unit"),
                 datum=item.get("datum"),
+                basis=basis,
                 baseline="whole nozzle" if whole else _show(current),
             )
             proposals.append(proposal)
             taken.append(f"{proposal.id}={path}")
         text = f"taken {len(taken)}: {', '.join(taken)}" if taken else "taken none"
-        return Result(text + ("\nproblems:\n" + "\n".join(problems) if problems else ""))
+        if converted:
+            text += "\nconverted:\n" + "\n".join(converted)
+        if problems:
+            text += "\nproblems:\n" + "\n".join(problems)
+        touched = {
+            path.split(".")[1]
+            for path in (p.path for p in proposals[first:])
+            if path.startswith("nozzles.") and path.split(".")[-1] in POSITION_AXES
+        }
+        standing = {p.path for p in proposals if p.action != "clear" and p.verdict != "reject"}
+        gaps = position_gaps(eq, standing, touched) if touched else []
+        if gaps:
+            text += f"\nstill not drawn in the 3D, lacking: {'; '.join(gaps)}"
+        return Result(text)
 
     fix = {
         "type": "object",
@@ -327,7 +473,19 @@ def _propose_tool(
             "region": GRID_BOX,
             "original_value": {"type": ["number", "string"]},
             "original_unit": {"type": "string"},
-            "datum": {"type": "string", "enum": ["bottom_tl", "base", "other"]},
+            "datum": {
+                "type": "string",
+                "enum": ["bottom_tl", "base", "other"],
+                "description": "where original_value is measured from; for a machine package "
+                "connection z, base = height over the bottom of the base (converted for you)",
+            },
+            "basis": {
+                "type": "string",
+                "enum": list(BASES),
+                "description": "read: printed text, a table cell or a dimension naming it (or "
+                "arithmetic from them); measured: scaled off the drawing with measure; inferred: "
+                "how such equipment is built. Estimates go to the engineer's review.",
+            },
             "reason": {"type": "string"},
             "confidence": {"type": "number", "minimum": 0, "maximum": 1},
         },
@@ -342,6 +500,38 @@ def _propose_tool(
             "required": ["fixes"],
         },
         propose,
+    )
+
+
+MODEL_VIEW_NOTE = (
+    "The 3D built from the model with the proposals so far (rejected ones left out). Hold it "
+    "against the drawing's views: a connection, body or size that differs, a connection the "
+    "drawing shows that is not drawn (no position yet), or one the 3D check flags, needs a fix."
+)
+
+
+def _model_tool(eq: Equipment, proposals: list[Proposal], lock: threading.Lock) -> Tool:
+    """view_model: the 3D as it would be with this pair's proposals, to compare with the GA."""
+
+    def view(_: dict) -> Result:
+        with lock:
+            draft = eq.model_copy(deep=True)
+            for p in proposals:
+                if p.verdict != "reject":
+                    apply(draft, p)
+        image = render_model(refresh_derived(draft))
+        gaps = position_gaps(draft, set())
+        text = MODEL_VIEW_NOTE + (f"\nNot drawn, lacking: {'; '.join(gaps)}" if gaps else "")
+        clash = clash_lines(draft)
+        text += f"\n3D check: {'; '.join(clash)}" if clash else ""
+        return Result(text, [image])
+
+    return Tool(
+        "view_model",
+        "Front and plan views of the 3D built from the model and the proposals so far, to "
+        "compare with the drawing's views.",
+        {"type": "object", "properties": {}},
+        view,
     )
 
 
@@ -434,7 +624,7 @@ def _proposal_line(p: Proposal, sheets: dict[str, Sheet]) -> str:
         box = sheet.to_grid(p.page or 1, sheet.view_of(p.page or 1, p.bbox))
         evidence = f"{p.document} p{p.page} {box} {p.raw_text!r}"
     return (
-        f"{p.id} {p.path}: {target} | baseline {p.baseline} | evidence: {evidence} | "
+        f"{p.id} {p.path}: {target} ({p.basis}) | baseline {p.baseline} | evidence: {evidence} | "
         f"critic ({p.confidence:.2f}): {p.reason}{_evidence_hint(p)}"
     )
 
@@ -470,12 +660,15 @@ def _evidence_source(p: Proposal) -> list[Source]:
     if not p.document:
         return []
     original = p.original_value if isinstance(p.original_value, int | float | str) else None
+    raw = p.raw_text
+    if p.basis != "read":  # the engineer sees at once that it is an estimate, and from what
+        raw = f"{p.basis} ({raw})" if raw else f"{p.basis}: {p.reason}"[:RAW_ESTIMATE_CHARS]
     return [
         Source(
             document=p.document,
             page=p.page,
             bbox=p.bbox,
-            raw_text=p.raw_text,
+            raw_text=raw,
             method="model",
             component="nozzle" if p.path.startswith("nozzles.") else None,
             original_value=original,
@@ -534,10 +727,13 @@ def _unit(p: Proposal, old: Value | None) -> str | None:
 def apply(eq: Equipment, p: Proposal) -> None:
     """An accepted fix: the new value (or the confirmed one) with both agents' reasons."""
     confidence = round((p.confidence + p.review_confidence) / 2, 3)
+    confidence = min(confidence, ESTIMATE_CAP.get(p.basis, confidence))
     checks = [
         f"critic (round {p.round}): was {p.baseline}: {p.reason}",
         f"reviewer: accepted ({p.review_confidence:.2f}) {p.review_reason}",
     ]
+    if p.basis != "read":
+        checks.append(f"{p.basis}, not printed: an estimate for the engineer to check")
     old = None if WHOLE_NOZZLE.match(p.path) else get_value(eq, p.path)
     if p.action == "confirm" and old is not None:
         old.confidence = max(old.confidence, confidence)
@@ -659,7 +855,11 @@ def _focus_loop(
             CRITIC_MODEL,
             CRITIC,
             task,
-            [*document_tools(sheets), _propose_tool(eq, sheets, proposals, round_, focus, lock)],
+            [
+                *document_tools(sheets),
+                _model_tool(eq, proposals, lock),
+                _propose_tool(eq, sheets, proposals, round_, focus, lock),
+            ],
             CRITIC_TURNS[focus],
             history=critic.messages if critic else None,
         )
@@ -677,7 +877,7 @@ def _focus_loop(
             REVIEWER_MODEL,
             REVIEWER,
             review_task,
-            [*document_tools(sheets), _review_tool(pending)],
+            [*document_tools(sheets), _model_tool(eq, proposals, lock), _review_tool(pending)],
             CRITIC_TURNS["reviewer"],
             history=reviewer.messages if reviewer else None,
         )
@@ -761,28 +961,41 @@ def _agent_cluster(p: dict, kept: bool) -> dict:
 
 
 def reanchor_elevations(eq: Equipment) -> None:
-    """Elevations the agents read from the bottom tangent line follow the model's current
-    support height (a placeholder until an engineer enters the real one)."""
+    """Heights the agents read from another datum follow the model's current reference: a
+    vessel's elevations from the bottom tangent line its support height (a placeholder until an
+    engineer enters the real one), a package's connection heights from the bottom of the base
+    its shaft height."""
+    if eq.mechanical:
+        shaft = eq.package.shaft_height.number
+        if shaft is not None:
+            note = f"from the bottom of the base - shaft {shaft:g}"
+            for nozzle in eq.nozzles:
+                _reanchor(nozzle.z, "base", -shaft, note)
+        return
     support = eq.support.height.number
-    if eq.horizontal or eq.mechanical or support is None:
+    if eq.horizontal or support is None:
         return
     for nozzle in eq.nozzles:
-        value = nozzle.elevation
-        source = value.sources[0] if value.known and value.sources else None
-        printed = source.original_value if source else None
-        if (
-            source is None
-            or source.method != "model"
-            or source.datum != "bottom_tl"
-            or not isinstance(printed, int | float)
-            or (source.original_unit or "mm") != "mm"
-        ):
-            continue
-        anchored = round(float(printed) + support, 1)
-        if anchored != value.number:
-            note = f"re-anchored: printed {printed:g} from the bottom tangent line"
-            note += f" + support {support:g}"
-            value.value, value.checks = anchored, [*value.checks, note]
+        note = f"from the bottom tangent line + support {support:g}"
+        _reanchor(nozzle.elevation, "bottom_tl", support, note)
+
+
+def _reanchor(value: Value, datum: str, shift: float, note: str) -> None:
+    """A value the agents read from `datum`: its printed number plus `shift`."""
+    source = value.sources[0] if value.known and value.sources else None
+    printed = source.original_value if source else None
+    if (
+        source is None
+        or source.method != "model"
+        or source.datum != datum
+        or not isinstance(printed, int | float)
+        or (source.original_unit or "mm") != "mm"
+    ):
+        return
+    anchored = round(float(printed) + shift, 1)
+    if anchored != value.number:
+        value.value = anchored
+        value.checks = [*value.checks, f"re-anchored: printed {printed:g} {note}"]
 
 
 def trace_with_decisions(
