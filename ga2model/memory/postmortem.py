@@ -1,12 +1,14 @@
 """Post-mortem: learn from what engineers decided, after the fact. Never part of the pipeline.
 
-Runs only by hand, once engineers have reviewed some equipment in the viewer. It reads every
+Starts when an engineer saves a decision in the viewer (in the background, one run at a time),
+or by hand. With no engineer decisions it finds nothing and calls nothing. It reads every
 `review_log.jsonl` (approve = the reading was right, correct = it was wrong) and writes, without
 changing any code or output:
 
 1. confidence calibration per reading method: stated confidence vs how often it was right;
-2. failure groups (field + method) with their corrections, each with a rule fix proposed by one
-   model call and accepted or rejected by a second, reviewer call, both on the examples only.
+2. failure groups (field + method) with their corrections; once a group has MIN_GROUP of them, a
+   rule fix proposed by one model call and accepted or rejected by a second, reviewer call, both
+   on the examples only. A group's proposal is kept until the group grows: no repeated calls.
 
     uv run python -m ga2model.memory.postmortem --outputs outputs/tr [--no-model]
 """
@@ -15,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import threading
 from collections import defaultdict
 from pathlib import Path
 
@@ -23,6 +26,7 @@ from ga2model.review import REVIEW_LOG_FILE
 
 REPORT_DIR = "postmortem"
 MAX_GROUPS = 5
+MIN_GROUP = 2  # corrections of one failure before asking for a rule fix
 MAX_EXAMPLES = 6
 MAX_TOKENS = 800
 
@@ -117,7 +121,18 @@ def _examples(items: list[dict]) -> str:
     )
 
 
+def _previous(out: Path) -> dict[str, dict]:
+    """Groups of the last report by `field|method|n`: a proposal stands until its group grows."""
+    path = out / "report.json"
+    if not path.exists():
+        return {}
+    groups = json.loads(path.read_text(encoding="utf-8")).get("groups", [])
+    return {f"{g['field']}|{g['method']}|{g['n']}": g for g in groups}
+
+
 def run(outputs: Path, use_model: bool) -> Path:
+    out = outputs / REPORT_DIR
+    previous = _previous(out)
     decisions = _decisions(outputs)
     lines = [f"# Post-mortem of {outputs}", "", f"{len(decisions)} engineer decisions.", ""]
     lines += ["## Confidence calibration", "", "| method | n | stated | observed | gap |"]
@@ -130,23 +145,41 @@ def run(outputs: Path, use_model: bool) -> Path:
     groups = []
     for (field, method), items in failure_groups(decisions):
         examples = _examples(items)
-        proposal = _ask(CRITIC, examples) if use_model else {}
-        verdict = (
-            _ask(REVIEWER, f"{examples}\n\nProposal: {json.dumps(proposal)}") if proposal else {}
-        )
+        known = previous.get(f"{field}|{method}|{len(items)}", {})
+        proposal, verdict = known.get("proposal", {}), known.get("review", {})
+        if use_model and not proposal and len(items) >= MIN_GROUP:
+            proposal = _ask(CRITIC, examples)
+            verdict = _ask(REVIEWER, f"{examples}\n\nProposal: {json.dumps(proposal)}")
         groups.append({"field": field, "method": method, "n": len(items), "proposal": proposal,
                        "review": verdict})  # fmt: skip
         lines += [f"### {field} read by {method} ({len(items)} corrections)", "", examples, ""]
         if proposal:
             lines += [f"**Proposal:** {json.dumps(proposal, ensure_ascii=False)}", ""]
             lines += [f"**Reviewer:** {json.dumps(verdict, ensure_ascii=False)}", ""]
-    out = outputs / REPORT_DIR
     out.mkdir(parents=True, exist_ok=True)
     (out / "report.md").write_text("\n".join(lines), encoding="utf-8")
     (out / "report.json").write_text(
         json.dumps({"calibration": cal, "groups": groups}, indent=1, ensure_ascii=False)
     )
     return out / "report.md"
+
+
+_lock = threading.Lock()
+
+
+def trigger(outputs: Path) -> None:
+    """Run the post-mortem in the background after an engineer's decision; a run already going
+    is left to finish (the next decision starts the next one)."""
+    if not _lock.acquire(blocking=False):
+        return
+
+    def work() -> None:
+        try:
+            run(outputs, use_model=True)
+        finally:
+            _lock.release()
+
+    threading.Thread(target=work, daemon=True).start()
 
 
 def main() -> None:
