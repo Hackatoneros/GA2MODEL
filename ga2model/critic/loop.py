@@ -58,6 +58,7 @@ def _not_positive(path: str, value: object) -> bool:
 
 
 AGENTS_ORIGIN = "critic / reviewer agents"
+MAX_SUGGESTED_LINES = 5
 
 
 def natural_key(text: str) -> list:
@@ -403,6 +404,9 @@ def _propose_tool(
                 if not all(0 <= c <= GRID for c in item["region"]):
                     problems.append(f"{path}: region must be on the 0-{GRID} page grid")
                     continue
+                if printed := _printed_elsewhere(doc, page, item):
+                    problems.append(f"{path}: {printed}")
+                    continue
                 bbox = doc.ingest_points(page, item["region"])
             if action != "clear" and bbox is None:
                 problems.append(f"{path}: no evidence (document + line_ids or region)")
@@ -575,6 +579,21 @@ def _review_tool(pending: list[Proposal]) -> Tool:
 NUMBER = re.compile(r"-?\d+(?:[.,]\d+)?")
 
 
+def _printed_elsewhere(sheet: Sheet, page: int, item: dict) -> str:
+    """A region with no text around a value that is printed on the page: the reviewer rejects
+    such evidence, so the critic hears it now, with the lines to cite instead."""
+    if sheet.lines_in(page, item["region"]):
+        return ""
+    value = str(item.get("original_value") or item.get("value") or "").strip()
+    if not value or len(value) < 2:
+        return ""
+    hits = sheet.search(re.escape(value), page)[:MAX_SUGGESTED_LINES]
+    if not hits:
+        return ""
+    lines = "; ".join(f"{h.id} {h.text[:40]!r}" for h in hits)
+    return f"the region holds no text, but the value is printed on this page: cite {lines}"
+
+
 def _same(a: object, b: object) -> bool:
     try:
         return abs(float(str(a).replace(",", ".")) - float(str(b).replace(",", "."))) < 1e-6
@@ -626,8 +645,11 @@ def _feedback(pending: list[Proposal]) -> str:
     return (
         f"The reviewer accepted (now applied): {', '.join(accepted) or 'none'}.\n"
         "Rejected, with the reviewer's reason:\n" + "\n".join(rejected) + "\n\n"
-        "For each rejected proposal: propose it again with better evidence if you are sure, or "
-        "drop it. Propose anything else you still find, then finish."
+        "For each rejected proposal: when the reviewer says the value is right but the evidence "
+        "is not, propose it again citing the lines it points to; when it says the drawing gives "
+        "another value (or the source was a data sheet the drawing contradicts), read the drawing "
+        "for that field and propose the drawing's value. Drop it only when the documents do not "
+        "give it. Propose anything else you still find, then finish."
     )
 
 

@@ -155,26 +155,10 @@ def side_candidates(page: Page, schedule: list[Candidate], positions: list[Candi
         if name == "orientation" and isinstance(c.value, int | float):
             angles.setdefault(mark, set()).add(float(c.value))
     found = []
-    placed: dict[float, list[float]] = {}  # side angle -> elevations of nozzles known there
-    for angle in SIDES:
-        placed[angle] = [e for m, e in written.items() if angle in angles.get(m, ())]
-        missing = sorted(
-            (m for m, a in angles.items() if angle in a and m not in written and m in projections),
-            key=lambda m: (len(m), m),
-        )
-        if not missing:
-            continue
-        reach = projections[missing[0]] * view.scale
-        free = _unlabelled_heights(page, view, angle, reach, placed[angle])
-        if len(free) != len(missing):
-            continue
-        for mark, (elevation, face) in zip(missing, free, strict=True):
-            text = f"unlabelled flange drawn at EL.+{elevation:g} on its side ({angle:g}°)"
-            source = _source(page, face, mark, f"{text}, which one by mark order")
-            source.reference, source.datum = "tangent", "bottom_tl"
-            found.append(Candidate(f"nozzles.{mark}.elevation", float(elevation), "mm", source,
-                                   "dimension", GUESS_BONUS))  # fmt: skip
-            placed[angle].append(elevation)
+    placed = {  # side angle -> elevations of nozzles known there
+        angle: [e for m, e in written.items() if angle in angles.get(m, ())] for angle in SIDES
+    }
+    # Written elevations first: a flange one of them explains is not free for a guess.
     for mark, elevation in written.items():
         if mark in angles or mark not in projections:
             continue
@@ -195,6 +179,25 @@ def side_candidates(page: Page, schedule: list[Candidate], positions: list[Candi
         )
         found.append(Candidate(f"nozzles.{mark}.orientation", angle, "deg", source, "dimension",
                                SIDE_BONUS))  # fmt: skip
+        placed[angle].append(elevation)
+    for angle in SIDES:
+        missing = sorted(
+            (m for m, a in angles.items() if angle in a and m not in written and m in projections),
+            key=lambda m: (len(m), m),
+        )
+        if not missing:
+            continue
+        reach = projections[missing[0]] * view.scale
+        free = _unlabelled_heights(page, view, angle, reach, placed[angle])
+        if len(free) != len(missing):
+            continue
+        for mark, (elevation, face) in zip(missing, free, strict=True):
+            text = f"unlabelled flange drawn at EL.+{elevation:g} on its side ({angle:g}°)"
+            source = _source(page, face, mark, f"{text}, which one by mark order")
+            source.reference, source.datum = "tangent", "bottom_tl"
+            found.append(Candidate(f"nozzles.{mark}.elevation", float(elevation), "mm", source,
+                                   "dimension", GUESS_BONUS))  # fmt: skip
+            placed[angle].append(elevation)
     for mark, elevation in written.items():
         # Written at two angles (a typo in a stack): the elevation view shows which one.
         options = angles.get(mark, set())

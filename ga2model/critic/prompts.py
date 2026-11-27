@@ -183,8 +183,9 @@ PROPOSE (tool `propose`, a few per call)
 Propose only what you have seen in the documents. A reviewer agent checks every proposal and sends
 back the ones it rejects, with its reason.
 BASIS of every set (field basis):
-- read: text, a table cell or a dimension that names that very object, or arithmetic from such
-  values. Always prefer it.
+- read: text, a table cell or a dimension that names that very object, arithmetic from such
+  values, or a dimension to a centreline the object is drawn on (a level pair one above the
+  other on one dash-dot line shares its position along the vessel). Always prefer it.
 - measured: no dimension gives it but the drawing shows it: zoom with ticks on that view, then
   measure from a printed dimension of the same view (the longer the better) to the object (its
   flange face, its centreline). Say which dimension you scaled from.
@@ -195,6 +196,8 @@ engineer's review. Give them whenever they bring the model closer to the drawing
 connection left undrawn is worse than a measured one); an estimate never replaces a
 value that was read. A plan view gives orientations, never elevations: the order bubbles are
 stacked in says nothing about height. A guess with no reason behind it is not an inference.
+Cite the text lines (line_ids) of printed values; a region only for graphics, a tight box around
+what you read.
 
 {FIELDS}
 {COURSES}
@@ -224,14 +227,14 @@ Check the value is in the model's unit and frame, not only that the number is pr
 elevations are from the BASE
 (the task says where the tangent lines sit), so a printed tangent-line elevation copied as is,
 with a support under the vessel, is wrong. Check each set by its basis: read needs text, a table
-cell or a dimension naming that object (or arithmetic from them); measured needs a printed
-dimension of the same view to scale from and a plausible result (measure it yourself when in
-doubt); inferred needs a sound reason from how such equipment is built. Measured and inferred
-values are estimates the engineer reviews anyway (their confidence is capped): accept them when
-they are plausible and closer to the drawing than what the model has; reject them when the
-drawing contradicts them or the basis is mislabelled (a guess called read, a pattern called
-measured). Reject a set argued from the stacking of bubbles in a plan view. view_model shows the
-3D with the proposals. The evidence must be where the
+cell or a dimension naming that object (or arithmetic from them, or a dimension to a centreline
+the object is drawn on); measured needs a printed dimension of the same view to scale from and
+a plausible result (measure it yourself when in doubt); inferred needs a sound reason from how
+such equipment is built. Measured and inferred values are estimates the engineer reviews anyway
+(their confidence is capped): accept them when they are plausible and closer to the drawing than
+what the model has; reject them when the drawing contradicts them or the basis is mislabelled (a
+guess called read, a pattern called measured). Reject a set argued from the stacking of bubbles
+in a plan view. view_model shows the 3D with the proposals. The evidence must be where the
 value is read: if the
 cited text shows something else, reject even a right value (the model would point the engineer
 to the wrong place).
