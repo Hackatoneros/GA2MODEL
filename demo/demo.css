@@ -1,0 +1,39 @@
+/* The note that says this is the static demo: small, in a corner, out of the review's way. */
+.demo-note {
+  position: fixed;
+  left: 12px;
+  bottom: 12px;
+  z-index: 1000;
+  max-width: min(26rem, calc(100vw - 24px)); /* inside the viewer's side panel, off the 3D buttons */
+  box-sizing: border-box;
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+  padding: 0.45rem 0.6rem 0.45rem 0.8rem;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--text, #1d2433);
+  background: var(--surface, #fff);
+  border: 1px solid var(--border, #d6dae3);
+  border-left: 3px solid var(--accent, #2f7cf6);
+  border-radius: 8px;
+  box-shadow: 0 4px 18px rgb(0 0 0 / 0.12);
+}
+.demo-note b { white-space: nowrap; color: var(--accent, #2f7cf6); }
+.demo-note button,
+.demo-note a {
+  font: inherit;
+  padding: 0.2rem 0.55rem;
+  border: 1px solid var(--border, #d6dae3);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.demo-note a { text-decoration: none; white-space: nowrap; }
+.demo-note button:hover,
+.demo-note a:hover { border-color: var(--accent, #2f7cf6); color: var(--accent, #2f7cf6); }
+.demo-note [data-close] { border: 0; font-size: 16px; padding: 0 0.3rem; }
+
+/* Uploading documents and running the pipeline need the full app: no "New equipment" here. */
+.tile.new { display: none; }
