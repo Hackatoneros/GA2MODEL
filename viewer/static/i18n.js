@@ -23,6 +23,19 @@ const EXACT = {
   Findings: "Avisos",
   Delta: "Cambios",
   Record: "Registro",
+  "Back to all the equipment": "Volver a todos los equipos",
+  "What changed between the two revisions, part by part": "Qué ha cambiado entre las dos revisiones, pieza a pieza",
+  "Who extracted, checked and signed what, and when": "Quién extrajo, revisó y firmó cada cosa, y cuándo",
+  "Read with confidence 80% or more": "Leído con confianza del 80% o más",
+  "Between 50 and 80%: it goes to Review": "Entre 50 y 80%: pasa a Revisión",
+  "Under 50%: weak": "Menos del 50%: floja",
+  "Nobody read it: the model assumed the value": "Nadie lo leyó: el modelo supuso el valor",
+  "Approved by the engineer": "Aprobado por el ingeniero",
+  "Approved by the engineer in rev1":"Aprobado por el ingeniero en rev1",
+  "values still to review": "valores pendientes de revisar",
+  "Values still to review": "Valores pendientes de revisar",
+  value: "valor",
+  values: "valores",
   "Save progress": "Guardar avance",
   "✓ Saved": "✓ Guardado",
   "✓ Progress saved on the record": "✓ Avance guardado en el registro",
@@ -549,6 +562,8 @@ const PATTERNS = [
   [/^The program did not find this value in the documents\.(?: The model uses (.+) so that the 3D can be drawn\.)?$/,
     (v) => `El programa no encontró este valor en los documentos.${v ? ` El modelo usa ${reason(v)} para poder dibujar el 3D.` : ""}`],
 
+  [/^From (\S+) to (\S+)$/, (a, b) => `De ${a} a ${b}`],
+  [/^corrected by the critic loop: (.+)$/s, (what) => `corregido por el revisor automático: ${what}`],
   [/^Equipment “(.+)” was not found: showing (.+)\.$/, (a, b) => `No se encontró el equipo «${a}»: se muestra ${b}.`],
   [/^(.+) has no (\S+): showing (\S+)\.$/, (a, b, c) => `${a} no tiene ${b}: se muestra ${c}.`],
   [/^(\d+) approved, (\d+) corrected, (\d+) flagged$/, (a, c, f) => `${a} aprobados, ${c} corregidos, ${f} marcados`],
@@ -577,10 +592,10 @@ function piece(core) {
 }
 // A whole text: as it is, or in the pieces its " · " or ", " separators make ("Nozzle B1 · Size").
 function t(core) {
-  const quoted = core.match(/^(.*?)(\s*“.*)$/s);
-  if (quoted && quoted[1]) return t(quoted[1]) + quoted[2];
   const whole = piece(core);
   if (whole !== undefined) return whole;
+  const quoted = core.match(/^(.*?)(\s*“.*)$/s);
+  if (quoted && quoted[1]) return t(quoted[1]) + quoted[2];
   for (const separator of [" · ", ", "]) {
     if (!core.includes(separator)) continue;
     const parts = core.split(separator);
