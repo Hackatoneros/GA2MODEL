@@ -71,6 +71,8 @@ PEDESTAL_SHARE = 0.15  # of the barrel: each end pedestal when the process flang
 FLANGE_CLEARANCE_MM = 50.0  # a downward process flange shown this far over the base
 END_BEARING_RADIUS = 0.45  # of the barrel radius
 GUARD_SIDE = 2.4  # coupling guard side, in coupling radii (a pump's guard: its bearing housing)
+VALVE = re.compile(r"\bVALVE\b")  # a service naming a valve on its run
+VALVE_LENGTH, VALVE_SIDE, VALVE_MIN_MM, VALVE_AT = 4.0, 2.5, 100.0, 0.45  # of the pipe OD; share
 MAX_RUN_MM = 600.0  # a level neck runs back this far (a valve and a spool) to its body, else stands
 RUN_STEP_MM = 10.0
 EMBED_MM = 30.0  # a neck runs this far into the casing it leaves
@@ -548,6 +550,15 @@ def _run_back(
     return None
 
 
+def _valve(face: Vec3, axis: Vec3, run: float, pipe_od: float) -> Box:
+    """The valve a service names on a level run ("DRAIN WITH GATE VALVE"), part way back from
+    its flange: its size typical of the pipe."""
+    along = max(VALVE_LENGTH * pipe_od, VALVE_MIN_MM)
+    centre = _plus(face, axis, -min(VALVE_AT * run, run - along / 2))
+    side = max(VALVE_SIDE * pipe_od, VALVE_MIN_MM / 2)
+    return Box(centre, (along, side, side), (abs(axis[0]), abs(axis[1]), 0.0))
+
+
 def _beyond_base(lay: Layout, point: Vec3, axis: Vec3) -> float:
     """How far a flange facing out of the base stands beyond its outline: its neck reaches back
     to it (a drain past a valve), so it never hangs off the edge."""
@@ -606,13 +617,14 @@ def _placed_part(
     run = None if axis[2] else _run_back(point, axis, bodies, body)
     if run is not None:
         back, rise = run
-        if not rise:
-            return _connection(nozzle, point, axis, placement, PLACED, back + EMBED_MM)
-        part = _connection(nozzle, point, axis, placement, PLACED, back)
+        part = _connection(nozzle, point, axis, placement, PLACED, back + (0 if rise else EMBED_MM))
         _, pipe, _, _ = nozzle_hardware(nozzle)
-        corner = _plus(point, axis, -back)  # the level run turns up into the casing over it
-        part.solids.insert(0, Cylinder(corner, UP, rise + EMBED_MM, pipe.outside_diameter / 2))
-        part.notes.append(INTO_CASING)
+        if rise:  # the level run turns up into the casing over it
+            corner = _plus(point, axis, -back)
+            part.solids.insert(0, Cylinder(corner, UP, rise + EMBED_MM, pipe.outside_diameter / 2))
+            part.notes.append(INTO_CASING)
+        if VALVE.search(str(nozzle.service.value or "").upper()):
+            part.solids.insert(0, _valve(point, axis, back, pipe.outside_diameter))
         return part
     length = max(STANDOUT_MM, _beyond_base(lay, point, axis) + EMBED_MM)
     part = _connection(nozzle, point, axis, placement, PLACED, length)
