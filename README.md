@@ -128,7 +128,8 @@ pharma.
 ## Try it
 
 **[Open the live demo →](https://hackatoneros.github.io/ga2model-demo/)**. It runs in your
-browser with no server, on a **synthetic** vessel (no client data). You can orbit the model, open
+browser with no server, on **every equipment item of the challenge dataset**: columns of more
+than 40 m, vertical and horizontal vessels, tanks, pumps and compressors. You can orbit the model, open
 any value's evidence on the drawing, approve, correct, mark as wrong, undo, and sign the
 revision, then look at the rev1 → rev2 delta. Your decisions stay in your browser. The demo
 does not rebuild the 3D after a correction; the full app does.
@@ -142,7 +143,8 @@ uv run python -m ga2model.pipeline --tag SYNTH-V101 # JSON + IFC + delta in outp
 uv run uvicorn viewer.app:app --port 8000           # http://localhost:8000
 ```
 
-To rebuild the static demo: `uv run python demo/build.py --serve`. Everything else (the real
+To rebuild the static demo: `uv run python demo/build.py --source tr --serve` (or
+`--source synthetic` for a build with no client data at all). Everything else (the real
 dataset, the agents, the evaluation, how we worked) is in the
 [developer guide](docs/DEVELOPMENT.md).
 
@@ -171,5 +173,6 @@ dataset, the agents, the evaluation, how we worked) is in the
 | Jorge Carnicero | [@jorgecarnicero](https://github.com/jorgecarnicero) |
 | Liam Esgueva | [@liiiaamm](https://github.com/liiiaamm) |
 
-<sub>The challenge dataset is confidential and is not part of this repository. Released as
+<sub>The challenge drawings are not stored in this repository; the live demo shows the
+pipeline's outputs on them, as published openly for the hackathon. Released as
 <code>v1.0-hackathon</code>.</sub>

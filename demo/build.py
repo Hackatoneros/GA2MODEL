@@ -1,10 +1,13 @@
-"""Static demo of the viewer: no backend, one synthetic vessel, nothing from the TR dataset.
+"""Static demo of the viewer: no backend, outputs precomputed by the pipeline.
 
-    uv run python demo/build.py                  # -> outputs/demo/site
-    uv run python demo/build.py --serve          # build, then open http://localhost:8002
+    uv run python demo/build.py --source tr            # every TR equipment -> outputs/demo/tr/site
+    uv run python demo/build.py --source synthetic     # SYNTH-V101 -> outputs/demo/synthetic/site
+    uv run python demo/build.py --source tr --serve    # build, then open http://localhost:8002
 
-1. Writes the synthetic vessel SYNTH-V101 (eval/synthetic.py: rev1 + rev2 with known changes)
-   and runs the pipeline on it with the rules reader and no critic: no model, no network.
+1. `tr`: runs the pipeline on every TAG of the dataset (data/tr, published openly by TR), reusing
+   the model answers cached in outputs/cache so the agents' work comes back without the network.
+   `synthetic`: writes the synthetic vessel SYNTH-V101 (eval/synthetic.py) and runs the pipeline
+   on it with the rules reader and no critic: no model, no network, no TR data.
 2. Calls the viewer's own API functions and saves every answer the viewer can ask for
    (equipment, meshes, deltas, drawings, evidence crops, traces, record) under `site/api/`.
 3. Copies `viewer/static` with its absolute URLs made relative, so the site works under any
@@ -12,7 +15,7 @@
 4. `sw.js` (a service worker) answers the viewer's `api/...` calls from those files and runs the
    review in the browser: approve, correct, mark, undo, validate, save progress and sign.
    Decisions stay in the visitor's browser. A correction does not rebuild the 3D or the IFC.
-5. Refuses to finish if any file of the site names a TR equipment.
+5. `synthetic` only: refuses to finish if any file of the site names a TR equipment.
 """
 
 from __future__ import annotations
@@ -32,6 +35,9 @@ sys.path.insert(0, str(ROOT))  # run as a script: ga2model and viewer live in th
 DEMO = Path(__file__).resolve().parent
 TAG = "SYNTH-V101"
 DEFAULT_OUT = ROOT / "outputs" / "demo"
+TR_DATA = ROOT / "data" / "tr"
+# Model answers of earlier runs (critic agents, vision reader), wherever they were written.
+CACHES = (ROOT / "outputs" / "cache", ROOT / "outputs" / "tr" / "cache")
 PORT = 8002
 # encodeURIComponent leaves these unescaped: sw.js builds the same keys from the request URL.
 URI_SAFE = "-_.!~*'()"
@@ -77,23 +83,39 @@ class Snapshot:
         (self.site / "api" / "index.json").write_text(json.dumps(index), encoding="utf-8")
 
 
-def folders(work: Path) -> dict[str, str]:
-    """Where the pipeline and the viewer read and write: the build's own folder, not data/."""
+def folders(work: Path, data: Path) -> dict[str, str]:
+    """Where the pipeline and the viewer read and write: outputs in the build's own folder."""
     outputs = work / "outputs"
     return {
-        "GA2MODEL_DATA": str(work / "data"),
+        "GA2MODEL_DATA": str(data),
         "GA2MODEL_OUTPUTS": str(outputs),
         "GA2MODEL_MEMORY": str(outputs / "memory"),
     }
 
 
-def run_pipeline(work: Path) -> None:
-    env = {**os.environ, **folders(work)}
+def run_pipeline(work: Path, data: Path, synthetic: bool) -> None:
+    env = {**os.environ, **folders(work, data), "PYTHONUTF8": "1"}
     python = [sys.executable, "-m"]
-    subprocess.run([*python, "eval.synthetic"], cwd=ROOT, env=env, check=True)
-    pipeline = ["ga2model.pipeline", "--tag", TAG, "--reader", "rules", "--critic", "off"]
-    pipeline += ["--data", str(work / "data"), "--out", str(work / "outputs")]
+    if synthetic:
+        subprocess.run([*python, "eval.synthetic"], cwd=ROOT, env=env, check=True)
+        target = ["--tag", TAG, "--reader", "rules", "--critic", "off"]
+    else:
+        for cache in CACHES:
+            if cache.is_dir():
+                shutil.copytree(cache, work / "outputs" / "cache", dirs_exist_ok=True)
+        target = ["--all"]
+    pipeline = ["ga2model.pipeline", *target, "--data", str(data), "--out", str(work / "outputs")]
     subprocess.run([*python, *pipeline], cwd=ROOT, env=env, check=True)
+
+
+def traces(file: Path) -> dict[str, dict]:
+    """The trace of each value of a revision, read once: the first record of each path wins,
+    as in viewer/insight_api.py."""
+    found: dict[str, dict] = {}
+    for line in file.read_text(encoding="utf-8").splitlines():
+        if line and (record := json.loads(line)).get("path") not in found:
+            found[record["path"]] = record
+    return found
 
 
 def _sources(node) -> set[tuple[str, int, tuple]]:
@@ -111,27 +133,27 @@ def _sources(node) -> set[tuple[str, int, tuple]]:
     return found
 
 
-def snapshot_api(site: Path, work: Path) -> None:
-    os.environ.update(folders(work))  # the viewer reads its folders when it is imported
+def snapshot_api(site: Path, work: Path, data: Path) -> None:
+    os.environ.update(folders(work, data))  # the viewer reads its folders when it is imported
     from fastapi import HTTPException
 
     from ga2model.config import REVIEW_THRESHOLD
     from ga2model.review import PACKAGE_REQUIRED, REQUIRED
     from ga2model.schema.models import MECHANICAL_TYPES
     from viewer import app as viewer
-    from viewer import home_api, insight_api, versioning_api
+    from viewer import home_api, versioning_api
 
     snap = Snapshot(site)
     tags = viewer.tags()
     snap.put("api/tags", tags, "json")
     snap.put("api/home/status", home_api.status(), "json")
     revisions = {t["tag"]: t["revisions"] for t in tags}
-    trees: list = []
     for tag, revs in revisions.items():
+        print(f"  {tag}: {', '.join(revs)}", flush=True)
         tag_dir = work / "outputs" / tag
         deltas = viewer.deltas(tag)
         snap.put(f"api/{tag}/deltas", deltas, "json")
-        trees.append(deltas)
+        trees: list = [deltas]
         history = versioning_api.history(tag)
         snap.put(f"api/{tag}/versioning", history, "json")
         snap.put(f"api/{tag}/activity", versioning_api.activity(tag), "json")
@@ -152,11 +174,11 @@ def snapshot_api(site: Path, work: Path) -> None:
             snap.put(f"{base}/equipment", answer, "json")
             trees.append(answer)
             snap.put(f"{base}/meshes", viewer.meshes(tag, rev), "json")
-            snap.put(f"{base}/model.ifc", (tag_dir / rev / "model.ifc").read_bytes(), "ifc")
-            for line in (tag_dir / rev / "trace.jsonl").read_text(encoding="utf-8").splitlines():
-                if line:
-                    path = json.loads(line)["path"]
-                    trace = insight_api.trace(tag, rev, path)
+            if (ifc := tag_dir / rev / "model.ifc").is_file():
+                snap.put(f"{base}/model.ifc", ifc.read_bytes(), "ifc")
+            if (trace_file := tag_dir / rev / "trace.jsonl").is_file():
+                for path, record in traces(trace_file).items():
+                    trace = {"tag": tag, "rev": rev, **record}
                     snap.put(f"{base}/trace", trace, "json", {"path": path})
         for doc, page, bbox in sorted(_sources(trees)):
             try:
@@ -240,17 +262,22 @@ def check_confidential(site: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    parser.add_argument("--source", choices=("tr", "synthetic"), default="synthetic")
+    parser.add_argument("--data", type=Path, default=TR_DATA, help="the TR dataset (--source tr)")
+    parser.add_argument("--out", type=Path, help=f"default: {DEFAULT_OUT}/<source>")
     parser.add_argument("--serve", action="store_true", help=f"serve the site on :{PORT}")
     args = parser.parse_args()
-    out = args.out.resolve()
+    synthetic = args.source == "synthetic"
+    out = (args.out or DEFAULT_OUT / args.source).resolve()
     work, site = out / "work", out / "site"
+    data = work / "data" if synthetic else args.data.resolve()
     shutil.rmtree(out, ignore_errors=True)
     site.mkdir(parents=True)
-    run_pipeline(work)
-    snapshot_api(site, work)
+    run_pipeline(work, data, synthetic)
+    snapshot_api(site, work, data)
     copy_viewer(site)
-    check_confidential(site)
+    if synthetic:
+        check_confidential(site)
     size = sum(f.stat().st_size for f in site.rglob("*") if f.is_file()) / 1e6
     print(f"site: {site} ({size:.1f} MB)")
     if args.serve:
