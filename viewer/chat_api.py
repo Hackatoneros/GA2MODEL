@@ -14,7 +14,7 @@ from ga2model.config import DATA_DIR, OUTPUTS_DIR
 from ga2model.extract.units import normalize
 from ga2model.ifc.mesh import tessellate
 from ga2model.ingest import discover
-from ga2model.memory import agent
+from ga2model.memory import agent, postmortem
 from ga2model.memory.session import Session, Sessions, build_preview, confirm, discard, preview_dir
 from ga2model.pipeline import EQUIPMENT_FILE, IFC_FILE, publish, write_delta
 from ga2model.versioning import commit
@@ -79,6 +79,7 @@ def confirm_session(tag: str, rev: str, session_id: str) -> dict:
     confirm(session, out, agent.page_texts(tag, rev), publish)
     sessions.save(session)
     commit(out.parent, rev)
+    postmortem.trigger(OUTPUTS_DIR)  # a rules agent learns from the confirmed changes
     docs = discover(DATA_DIR).get(tag)
     revs = sorted(p.name for p in out.parent.iterdir() if (p / EQUIPMENT_FILE).exists())
     if docs is not None:

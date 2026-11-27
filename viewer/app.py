@@ -9,6 +9,7 @@ Approving or correcting a value regenerates the JSON, the IFC and the deltas.
 
 from __future__ import annotations
 
+import json
 import re
 from functools import lru_cache
 from pathlib import Path
@@ -24,6 +25,7 @@ from ga2model.extract.reconcile import refresh_derived
 from ga2model.geometry import build_parts
 from ga2model.ifc.mesh import tessellate
 from ga2model.ingest import discover, render_evidence
+from ga2model.memory import postmortem
 from ga2model.pipeline import EQUIPMENT_FILE, IFC_FILE, load_equipment, publish, write_delta
 from ga2model.review import (
     add_record,
@@ -49,6 +51,13 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 app.include_router(versioning_router)
 app.include_router(insight_router)
 app.include_router(home_router)
+
+
+@app.get("/api/postmortem")
+def postmortem_report() -> dict:
+    """What the post-mortem learnt from the engineers' decisions so far."""
+    path = OUTPUTS_DIR / postmortem.REPORT_DIR / "report.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
 ACTIONS = ("approve", "correct", "flag", "unflag", "note", "undo")
@@ -286,6 +295,8 @@ def review(tag: str, rev: str, decision: Decision) -> dict:
         decision.note,
         before=_dump(current),
     )
+    if decides:
+        postmortem.trigger(OUTPUTS_DIR)  # learns from the decision in the background
     return _regenerate(tag, rev, out, eq, docs)
 
 
