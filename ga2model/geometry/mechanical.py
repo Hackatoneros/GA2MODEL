@@ -12,11 +12,11 @@ process connections, the machine is centred under them.
 A pump's motor is a drum with a fan cowl, a large motor a box frame; a compressor is a barrel
 with a bearing housing at each end; couplings sit in a guard.
 
-Connections stand where the drawing puts them: at the table's X/Y/Z from the datum when it has
-one, facing out of the package from that point, their neck run from the casing when they stand
-over it, else from a pipe rising off the base (the route is not read); without a table, by
-service on the template (a pump's suction on the free end and discharge on top, seal and bearing
-connections at the shaft, auxiliaries along the edge of the base), flagged for review.
+Connections stand where the drawing puts them (X/Y/Z from the datum, read or measured by the
+agents for review), facing out of the package from that point: their neck runs from the body
+they stand over or level back to it, else from a pipe rising off the base (the route is not
+read). One whose position is not read gets no geometry, never an invented spot: it is listed
+for review.
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ from ga2model.geometry.model import (
     nozzle_hardware,
     nozzle_paths,
 )
-from ga2model.schema import Equipment, Nozzle
+from ga2model.schema import Equipment, Nozzle, Value
 
 # Shares of the base length along the shaft, from the driver end (typical, not read).
 TRAIN = {
@@ -67,7 +67,6 @@ COWL_RADIUS = 0.85  # of the motor radius
 BOX_MOTOR_WIDTH = 2.2  # of the radius: a large motor's frame is a box, not a drum
 SHAFT_RADIUS = 0.15  # of the radius: shaft ends between machines
 BARREL_SHARE = 0.7  # of a compressor's length: the barrel; bearing housings at both ends
-PEDESTAL_SHARE = 0.15  # of the barrel: each end pedestal when the process flanges point down
 FLANGE_CLEARANCE_MM = 50.0  # a downward process flange shown this far over the base
 END_BEARING_RADIUS = 0.45  # of the barrel radius
 GUARD_SIDE = 2.4  # coupling guard side, in coupling radii (a pump's guard: its bearing housing)
@@ -84,7 +83,6 @@ STANDOUT_MM = 300.0  # flange face beyond the surface a connection leaves
 EDGE_MM = 300.0  # a terminal point this close to the base outline faces out of the base
 SMALL_DN = 50.0  # connections this size or smaller (instrument, seal, drain) are nipples
 SMALL_STANDOUT_MM = 150.0  # and stand this far off the surface they leave
-VENT_CLEAR = 0.3  # of the half casing: vents stop this far short of the discharge in its middle
 DEFAULT_DATUM_SHARE = 0.5  # datum X when the drawing gives coordinates but not their datum
 READ_SLACK = 0.05  # of the base length: a read train may reach this far past its ends
 TRAIN_PATHS = {  # what each part of a read train stands on
@@ -96,7 +94,7 @@ TRAIN_PATHS = {  # what each part of a read train stands on
 READ_NOTE = "lengths along the shaft read from the drawing; diameters typical, not read"
 
 TEMPLATE_NOTE = "proportions typical of the machine, not read from the drawing"
-UNPLACED = "position not read from the drawing: placed by service on the template"
+UNPLACED = "position not read from the drawing: no geometry until it is read or placed"
 PLACED = "faces out of the package from where the terminal point table puts it"
 RISER = "pipe from the base up to the terminal point: route not read"
 INTO_CASING = "level pipe from the casing it drains, up into its bottom: route not read"
@@ -111,14 +109,6 @@ POSITION_FIELDS = ("x", "y", "z")
 PROCESS = re.compile(r"SUCTION|DISCHARGE|PROCESS|STAGE")
 NOT_PROCESS = re.compile(r"SEAL|VENT|DRAIN|LUBE|OIL|AIR|PLAN|FILTER|SCRUBBER|SEPARATION")
 INLET = re.compile(r"SUCTION|INLET")
-GROUPS = (
-    ("base", re.compile(r"BASE ?PLATE|BASE FRAME|SKID")),
-    ("seal", re.compile(r"SEAL|PLAN|QUENCH|ORIFICE|FLUSH")),
-    ("bearing", re.compile(r"BEARING|OIL|LUBE|LUBRICATION|VIBRATION|INSTRUMENT|GAUGE")),
-    ("drain", re.compile(r"DRAIN")),
-    ("vent", re.compile(r"VENT")),
-)
-
 UP: Vec3 = (0.0, 0.0, 1.0)
 DOWN: Vec3 = (0.0, 0.0, -1.0)
 
@@ -181,8 +171,14 @@ def _process(nozzle: Nozzle) -> bool:
     return bool(PROCESS.search(service)) and not NOT_PROCESS.search(service)
 
 
+def _read(value: Value) -> bool:
+    """A coordinate the drawing gives (or an agent measured, for review); a default is not."""
+    guessed = bool(value.sources) and value.sources[0].method == "default"
+    return value.number is not None and not guessed
+
+
 def _placed(nozzle: Nozzle) -> bool:
-    return all(getattr(nozzle, axis).number is not None for axis in ("x", "y", "z"))
+    return all(_read(getattr(nozzle, axis)) for axis in POSITION_FIELDS)
 
 
 def _in_plan(eq: Equipment, nozzle: Nozzle) -> bool:
@@ -419,7 +415,7 @@ def _gearbox(lay: Layout, span: tuple[float, float]) -> Part:
 
 
 def _machine(eq: Equipment, lay: Layout, span: tuple[float, float]) -> tuple[Part, dict]:
-    """The driven machine and the points its connections stand on."""
+    """The driven machine, and what its coupling guard takes from it (radius, bare shaft)."""
     length, radius = span[1] - span[0], lay.radius
     paths = ["package.shaft_height", "package.shaft_offset"]
     if lay.machine_centre is not None:
@@ -436,16 +432,8 @@ def _machine(eq: Equipment, lay: Layout, span: tuple[float, float]) -> tuple[Par
             Cylinder(lay.shaft(lay.x(span[0] + stub + bearing)), lay.along(), casing, radius),
             *_casing_feet(lay, lay.x(span[1] - casing / 2), casing, radius),
         ]
-        anchors = {
-            "casing": lay.x(span[1] - casing / 2),
-            "free_end": lay.x(span[1]),
-            "seal": lay.x(span[0] + stub + bearing),
-            "bearing": lay.x(span[0] + stub + bearing / 2),
-            "casing_length": casing,
-            "bearing_length": bearing,
-            "bearing_radius": bearing_r,
-            "guard_reach": stub,  # the coupling guard covers the bare shaft up to the housing
-        }
+        # the coupling guard covers the bare shaft up to the housing, as big round as it
+        anchors = {"bearing_radius": bearing_r, "guard_reach": stub}
     else:
         barrel = BARREL_SHARE * length
         end = (length - barrel) / 2
@@ -455,21 +443,12 @@ def _machine(eq: Equipment, lay: Layout, span: tuple[float, float]) -> tuple[Par
             Cylinder(lay.shaft(lay.x(span[0] + end)), lay.along(), barrel, radius),
             Cylinder(lay.shaft(lay.x(span[1] - end)), lay.along(), end, bearing),
         ]
-        if eq.package.process_outlet.value == "down":  # the flanges leave between two pedestals
-            pedestal = PEDESTAL_SHARE * barrel
-            for at in (span[0] + end + pedestal / 2, span[1] - end - pedestal / 2):
-                solids.append(_feet(lay, lay.x(at), pedestal, radius))
+        if eq.package.process_outlet.value == "down":  # flanges leave between end pedestals
+            for at in (span[0] + end / 2, span[1] - end / 2):
+                solids.append(_feet(lay, lay.x(at), end, radius))
         else:
             solids.append(_feet(lay, lay.x((span[0] + span[1]) / 2), barrel, radius))
-        anchors = {
-            "casing": lay.x((span[0] + span[1]) / 2),
-            "free_end": lay.x(span[1]),
-            "seal": lay.x(span[0]),
-            "bearing": lay.x(span[0]),
-            "casing_length": barrel,
-            "bearing_length": end,
-            "bearing_radius": bearing,
-        }
+        anchors = {"bearing_radius": bearing}
     name = "Pump" if eq.equipment_type.value == "pump" else "Compressor"
     return Part(name, "machine", solids, paths, notes), anchors
 
@@ -559,6 +538,16 @@ def _valve(face: Vec3, axis: Vec3, run: float, pipe_od: float) -> Box:
     return Box(centre, (along, side, side), (abs(axis[0]), abs(axis[1]), 0.0))
 
 
+def _inside_base(lay: Layout, point: Vec3, axis: Vec3) -> float:
+    """How deep a flange facing out of the base sits inside its outline (0 when it is not)."""
+    x, y, z = point
+    if not (0.0 < x < lay.length and abs(y) < lay.width / 2 and 0.0 < z < lay.base):
+        return 0.0
+    depth = {(-1.0, 0.0, 0.0): x, (1.0, 0.0, 0.0): lay.length - x,
+             (0.0, -1.0, 0.0): y + lay.width / 2, (0.0, 1.0, 0.0): lay.width / 2 - y}  # fmt: skip
+    return depth.get(axis, 0.0)
+
+
 def _beyond_base(lay: Layout, point: Vec3, axis: Vec3) -> float:
     """How far a flange facing out of the base stands beyond its outline: its neck reaches back
     to it (a drain past a valve), so it never hangs off the edge."""
@@ -614,6 +603,9 @@ def _placed_part(
             return part
         length = max(rise - surface + EMBED_MM, EMBED_MM)
         return _connection(nozzle, point, axis, placement, PLACED, length)
+    sunk = _inside_base(lay, point, axis)
+    if sunk:  # read inside the base frame: its face shown out of the base, the read value kept
+        point = _plus(point, axis, sunk + _standout(nozzle))
     run = None if axis[2] else _run_back(point, axis, bodies, body)
     if run is not None:
         back, rise = run
@@ -656,106 +648,11 @@ def _plan_part(eq: Equipment, lay: Layout, nozzle: Nozzle) -> Part:
     return part
 
 
-def _group(nozzle: Nozzle) -> str:
-    if _process(nozzle):
-        return "inlet" if INLET.search(str(nozzle.service.value).upper()) else "outlet"
-    service = str(nozzle.service.value or "").upper()
-    return next((name for name, pattern in GROUPS if pattern.search(service)), "auxiliary")
-
-
-def _spread(start: float, end: float, count: int) -> list[float]:
-    return [start + (end - start) * (i + 1) / (count + 1) for i in range(count)]
-
-
 def _standout(nozzle: Nozzle) -> float:
     """How far a templated connection's flange stands off the surface it leaves: a small
     instrument or seal connection is a short nipple, not a long pipe."""
     small = (nozzle.size_dn.number or 0.0) <= SMALL_DN
     return SMALL_STANDOUT_MM if small else STANDOUT_MM
-
-
-def _on_side(
-    nozzle: Nozzle, x: float, lay: Layout, radius: float, dz: float, side: float
-) -> tuple[Vec3, Vec3, float]:
-    """A connection leaving the side of a body round the shaft (radius), `dz` over or under
-    the shaft line: its neck starts inside the surface at that height, so it never floats."""
-    surface = math.sqrt(max(radius**2 - dz**2, 0.0))
-    standout = _standout(nozzle)
-    face = (x, lay.shaft_y + side * (surface + standout), lay.shaft_z + dz)
-    return face, (0.0, side, 0.0), standout + EMBED_MM
-
-
-def _on_top(nozzle: Nozzle, x: float, lay: Layout, radius: float) -> tuple[Vec3, Vec3, float]:
-    standout = _standout(nozzle)
-    return (x, lay.shaft_y, lay.shaft_z + radius + standout), UP, standout + EMBED_MM
-
-
-def _template_points(
-    eq: Equipment, lay: Layout, anchors: dict, nozzles: list[Nozzle]
-) -> dict[str, tuple[Vec3, Vec3, float]]:
-    """Flange face, direction and length of each connection whose position was not read, by
-    service, each on the surface of the part it belongs to (casing, bearing housing, base)."""
-    r, y0, z0 = lay.radius, lay.shaft_y, lay.shaft_z
-    pump = eq.equipment_type.value == "pump"
-    down = eq.package.process_outlet.value == "down"
-    groups: dict[str, list[Nozzle]] = {}
-    for nozzle in nozzles:
-        group = _group(nozzle)
-        if not pump and group not in ("inlet", "outlet"):
-            group = "auxiliary"  # a compressor's auxiliaries end at the edge of its skid
-        groups.setdefault(group, []).append(nozzle)
-    out: dict[str, tuple[Vec3, Vec3, float]] = {}
-    half_casing = anchors["casing_length"] / 2
-    centre = anchors["casing"]
-    bearing_r = anchors["bearing_radius"]
-    if pump:
-        inlets = groups.get("inlet", [])
-        for n, dz in zip(inlets, _spread(-r / 2, r / 2, len(inlets)), strict=True):
-            standout = _standout(n)  # out of the free end of the casing, along the shaft
-            face = (anchors["free_end"] + lay.sign * standout, y0, z0 + dz)
-            out[n.mark] = (face, lay.along(), standout + EMBED_MM)
-        outlets = groups.get("outlet", [])
-        xs = _spread(centre - half_casing, centre + half_casing, len(outlets))
-        for n, x in zip(outlets, xs, strict=True):  # on top of the casing
-            out[n.mark] = _on_top(n, x, lay, r)
-    else:
-        process = groups.get("inlet", []) + groups.get("outlet", [])
-        process.sort(key=lambda n: n.mark)
-        xs = _spread(centre - half_casing, centre + half_casing, len(process))
-        for n, x in zip(process, xs, strict=True):
-            if down:  # on their way into the foundation, as the drawing notes: shown at the base
-                face_z = lay.base + FLANGE_CLEARANCE_MM
-                out[n.mark] = ((x, y0, face_z), DOWN, max(z0 - r - face_z, EMBED_MM))
-            else:
-                out[n.mark] = _on_top(n, x, lay, r)
-    seal_at, bearing_length = anchors["seal"], anchors["bearing_length"]
-    seals = groups.get("seal", [])
-    # Along the bearing housing from the seal chamber, never inside the wider casing.
-    toward = 1.0 if anchors["bearing"] >= seal_at else -1.0
-    xs = _spread(seal_at, seal_at + toward * bearing_length, len(seals))
-    for i, (n, x) in enumerate(zip(seals, xs, strict=True)):
-        stagger = (-1) ** i * bearing_r / 2  # neighbours alternate up and down the side
-        out[n.mark] = _on_side(n, x, lay, bearing_r, stagger, 1.0)
-    bearings = groups.get("bearing", [])
-    at = anchors["bearing"]
-    xs = _spread(at - bearing_length / 2, at + bearing_length / 2, len(bearings))
-    for n, x in zip(bearings, xs, strict=True):
-        out[n.mark] = _on_top(n, x, lay, bearing_r)
-    vents = groups.get("vent", [])  # on top of the casing, clear of the discharge in its middle
-    xs = _spread(centre - half_casing, centre - VENT_CLEAR * half_casing, len(vents))
-    for n, x in zip(vents, xs, strict=True):
-        out[n.mark] = _on_top(n, x, lay, r)
-    drains = groups.get("drain", [])  # low on the side of the casing
-    xs = _spread(centre - half_casing, centre + half_casing, len(drains))
-    for n, x in zip(drains, xs, strict=True):
-        out[n.mark] = _on_side(n, x, lay, r, -r / 2, -1.0)
-    edge = groups.get("base", []) + groups.get("auxiliary", [])
-    for i, (n, x) in enumerate(zip(edge, _spread(0.0, lay.length, len(edge)), strict=True)):
-        outwards = 1.0 if i % 2 else -1.0  # out of the side of the base frame, halfway up it
-        standout = _standout(n)
-        face = (x, outwards * (lay.width / 2 + standout), lay.base / 2)
-        out[n.mark] = (face, (0.0, outwards, 0.0), standout + EMBED_MM)
-    return out
 
 
 def build_mechanical_parts(eq: Equipment) -> list[Part]:
@@ -792,18 +689,14 @@ def build_mechanical_parts(eq: Equipment) -> list[Part]:
             part.paths.extend(TRAIN_PATHS.get(part.name, ()))
             part.notes = [READ_NOTE if n == TEMPLATE_NOTE else n for n in part.notes]
     parts += train
-    unplaced = [n for n in connections if n.mark not in positioned]
-    template = _template_points(eq, lay, anchors, unplaced)
     for nozzle in connections:
         if _placed(nozzle):
             bodies = [s for part in parts if part.role != "nozzle" for s in part.solids]
             parts.append(_placed_part(eq, lay, nozzle, machine.solids, bodies))
         elif _in_plan(eq, nozzle):
             parts.append(_plan_part(eq, lay, nozzle))
-        else:
-            face, axis, length = template[nozzle.mark]
-            part = _connection(nozzle, face, axis, (), UNPLACED, length)
-            # the position paths last: the review finding points at what is to be read
-            part.paths.extend(f"nozzles.{nozzle.mark}.{f}" for f in POSITION_FIELDS)
-            parts.append(part)
+        else:  # never drawn at an invented spot: the position paths last, for the review
+            where = [f"nozzles.{nozzle.mark}.{f}" for f in POSITION_FIELDS]
+            parts.append(Part(nozzle.mark, "nozzle", [], [*nozzle_paths(nozzle, ()), *where],
+                              [UNPLACED]))  # fmt: skip
     return parts
