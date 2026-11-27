@@ -45,32 +45,45 @@ diameter, heights, heads, supports, and the position, size and rating of every n
 It is slow, it is repeated at every revision, and the comparison between revisions is done by
 eye, so a weight change reaches the civil team, or a moved nozzle reaches piping, late.
 
-## The solution
+## What we achieved
 
-GA2MODEL reads the drawings and produces, in seconds to minutes per revision:
+<table>
+  <tr>
+    <td align="center" width="25%"><h1>10 / 10</h1><sub>vessels, columns and tanks of the client turned into a valid 3D model</sub></td>
+    <td align="center" width="25%"><h1>360 / 360</h1><sub>values read right on the reference column, none invented</sub></td>
+    <td align="center" width="25%"><h1>24 / 24</h1><sub>nozzles in place against the client's own 3D model</sub></td>
+    <td align="center" width="25%"><h1>&lt; 30 s</h1><sub>per drawing revision for the draft, instead of 2–4 hours</sub></td>
+  </tr>
+</table>
 
-1. **Traceable data.** A JSON where every value has *value + unit + source (document, page, box
-   on the page) + confidence*. A value without a source is treated as a bug.
-2. **A 3D model** in **IFC4**, the open BIM standard: shell, heads, support and nozzles, with
-   the data attached as property sets. It opens in any BIM tool.
-3. **A review that only shows what is doubtful.** Low-confidence values, disagreements between
-   the drawing and the data sheet, and assumed values go to a queue. One click opens the drawing
-   at the exact box a number came from. The engineer confirms or corrects with their name, can
-   undo, and signs the revision.
-4. **What changed between revisions, and who it affects.** Rev1 → rev2 changes, part by part,
-   with before/after evidence, grouped by discipline ("operating weight +800 kg: tell civil").
+Measured on the challenge dataset from Técnicas Reunidas: **13 real equipment items** (10
+vessels, columns and tanks, plus pump and compressor drawings), **23 revisions**.
 
-### What makes it different
+| What | Result |
+|---|---|
+| Equipment processed end to end | **10 / 10** vessels, columns and tanks with a 3D model; **23 / 23** IFC4 files pass schema and EXPRESS rules |
+| Data extraction, reference column (hand-read answer key) | **360 / 360** values correct, 0 spurious |
+| Geometry vs the client's own IFC of that column | height **0.0 %** off, diameter **0.29 %**, **24 / 24** nozzles matched |
+| Change detection rev1 → rev2 (same column) | recall **1.0**, precision **0.84** |
+| Confidence calibration (same column) | expected calibration error **0.045–0.079** with the agents |
+| Speed | **11–30 s** per revision with rules only; all 23 revisions in **8.5 min**; ~1–2 min more with the agents |
 
-- **Rules first, AI second.** A deterministic reader (PDF text layer + vector lines + local OCR)
-  builds the draft offline and for free. Vision and language models then fill gaps and **check
-  the draft against the documents**, citing the text they read. They cannot invent a value
-  without saying where it came from.
-- **Nothing is silently guessed.** What was not read is not drawn: it waits in the queue.
-  Values that agents measured or inferred are capped below the review threshold, so a person
-  always looks at them.
-- **The engineer signs.** Every decision is recorded (who, when, what it was before), versioned,
-  and carried over to the next revision when the drawing still says the same thing.
+<sub>Honest limits: the accuracy, geometry and calibration figures come from the <b>one</b>
+equipment that has both an answer key and a reference model. Most drawings in the dataset are
+vector PDFs; drawings with text drawn as lines need the vision model; pumps and compressors are
+only partly supported.</sub>
+
+### What it means
+
+The draft of an equipment revision goes from **hours of typing** to **a review of the 13–45
+values the system flags**. Our estimate is that this saves 1.5–3.5 h per equipment and
+revision, or **~1,350–7,500 hours on a large project**. This is an estimate: the drafting time
+is measured, the human review time is not yet. A pilot on a live project with logged hours is
+the next step.
+
+The same contract (*value + unit + source + confidence, signed by a person*) applies to any
+industry that receives technical drawings from suppliers: energy, aerospace, shipbuilding,
+pharma.
 
 ## See it in action
 
@@ -113,7 +126,36 @@ GA2MODEL reads the drawings and produces, in seconds to minutes per revision:
   </tr>
 </table>
 
-## How it works
+## How we did it
+
+### What it produces
+
+GA2MODEL reads the drawings and produces, in seconds to minutes per revision:
+
+1. **Traceable data.** A JSON where every value has *value + unit + source (document, page, box
+   on the page) + confidence*. A value without a source is treated as a bug.
+2. **A 3D model** in **IFC4**, the open BIM standard: shell, heads, support and nozzles, with
+   the data attached as property sets. It opens in any BIM tool.
+3. **A review that only shows what is doubtful.** Low-confidence values, disagreements between
+   the drawing and the data sheet, and assumed values go to a queue. One click opens the drawing
+   at the exact box a number came from. The engineer confirms or corrects with their name, can
+   undo, and signs the revision.
+4. **What changed between revisions, and who it affects.** Rev1 → rev2 changes, part by part,
+   with before/after evidence, grouped by discipline ("operating weight +800 kg: tell civil").
+
+### What makes it different
+
+- **Rules first, AI second.** A deterministic reader (PDF text layer + vector lines + local OCR)
+  builds the draft offline and for free. Vision and language models then fill gaps and **check
+  the draft against the documents**, citing the text they read. They cannot invent a value
+  without saying where it came from.
+- **Nothing is silently guessed.** What was not read is not drawn: it waits in the queue.
+  Values that agents measured or inferred are capped below the review threshold, so a person
+  always looks at them.
+- **The engineer signs.** Every decision is recorded (who, when, what it was before), versioned,
+  and carried over to the next revision when the drawing still says the same thing.
+
+### The pipeline
 
 ```mermaid
 flowchart LR
@@ -132,7 +174,7 @@ One entry point (`ga2model/pipeline.py`) runs the whole flow. Each step talks to
 through one data contract (Pydantic models in `ga2model/schema/`), so readers, models and
 output formats can be swapped without touching the rest.
 
-## The AI models: what we used, and how to plug in yours
+### The AI models: what we used, and how to plug in yours
 
 The pipeline does not depend on one AI provider. Two optional steps call a model; everything
 else (reading the PDF, reconciling values, building the IFC, the delta and the viewer) runs
@@ -185,38 +227,6 @@ Model answers are cached in `outputs/cache/`, so re-running the same drawings co
 model. With the agents and the vision reader, the review queue of the reference column was
 31–68 % shorter, and drawings whose text is drawn as lines (one of the tanks) get read instead
 of waiting for the engineer.
-
-## Results
-
-Measured on the challenge dataset from Técnicas Reunidas: **13 real equipment items** (10
-vessels, columns and tanks, plus pump and compressor drawings), **23 revisions**.
-
-| What | Result |
-|---|---|
-| Equipment processed end to end | **10 / 10** vessels, columns and tanks with a 3D model; **23 / 23** IFC4 files pass schema and EXPRESS rules |
-| Data extraction, reference column (hand-read answer key) | **360 / 360** values correct, 0 spurious |
-| Geometry vs the client's own IFC of that column | height **0.0 %** off, diameter **0.29 %**, **24 / 24** nozzles matched |
-| Change detection rev1 → rev2 (same column) | recall **1.0**, precision **0.84** |
-| Confidence calibration (same column) | expected calibration error **0.045–0.079** with the agents |
-| Speed | **11–30 s** per revision with rules only; all 23 revisions in **8.5 min**; ~1–2 min more with the agents |
-
-<sub>Honest limits: the accuracy, geometry and calibration figures come from the <b>one</b>
-equipment that has both an answer key and a reference model. Most drawings in the dataset are
-vector PDFs; drawings with text drawn as lines need the vision model; pumps and compressors are
-only partly supported.</sub>
-
-
-## Impact
-
-The draft of an equipment revision goes from **hours of typing** to **a review of the 13–45
-values the system flags**. Our estimate is that this saves 1.5–3.5 h per equipment and
-revision, or **~1,350–7,500 hours on a large project**. This is an estimate: the drafting time
-is measured, the human review time is not yet. A pilot on a live project with logged hours is
-the next step.
-
-The same contract (*value + unit + source + confidence, signed by a person*) applies to any
-industry that receives technical drawings from suppliers: energy, aerospace, shipbuilding,
-pharma.
 
 ## Try it
 
