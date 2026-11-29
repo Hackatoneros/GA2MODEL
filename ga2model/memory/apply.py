@@ -12,8 +12,8 @@ from pathlib import Path
 
 from ga2model.memory.episodes import Directive, Episode, MemoryStore
 from ga2model.schema import Equipment, Source, Value, get_value, iter_values, set_value
+from ga2model.snapshot import MissingBase, load_base
 
-EQUIPMENT_FILE = "equipment.json"
 STATED_CONFIDENCE = 0.99  # the technician stated this value for this equipment
 FILLED_CONFIDENCE = 0.85  # a general instruction filled a gap: still reviewable
 
@@ -44,12 +44,14 @@ def _value(episode: Episode, value, unit: str | None, note: str, confidence: flo
 
 
 def _other_revision(out_dir: Path, revision: str | None) -> Equipment | None:
+    """What the other revision read: its base snapshot, never its published model, which may hold
+    another directive's value (retired since, or carried from this revision in turn)."""
     if not revision:
         return None
-    path = out_dir.parent / revision / EQUIPMENT_FILE
-    if not path.exists():
+    try:
+        return load_base(out_dir.parent / revision)
+    except MissingBase:
         return None
-    return Equipment.model_validate_json(path.read_text(encoding="utf-8"))
 
 
 def _apply(eq: Equipment, episode: Episode, out_dir: Path) -> list[str]:
