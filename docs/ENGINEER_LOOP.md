@@ -53,11 +53,26 @@ engineer confirms -> candidate rule -> evaluation gate -> a person approves -> a
   label. The same feedback again only adds evidence; a label of another field is a `conflict` for
   a person. A post-mortem proposal that needs new code never becomes a rule (no code is generated
   or applied).
+- **The engineer's value.** Each piece of evidence keeps the value and unit the engineer confirmed
+  for that field in that revision, when they did: a `set` directive on it in the same chat
+  confirmation, or a correction of it in the review. A label card alone carries no value, and one
+  is never taken from a model or from what the candidate rule reads. Evidence added later keeps
+  its own value; two different values for one revision are a conflict for a person.
 - **The gate** (`python -m ga2model.memory rules gate <id>`) runs with the rule and without it, on
-  the same inputs, reader (rules) and cached answers: the feedback's own drawing must be read
-  through the rule; `eval.check` must show no new BROKEN line; `eval.run` + `eval.compare` on the
-  dev and held-out vessels no WORSE metric and no REGRESSED truth field; lint must pass. Without the
-  TR data and the answer keys it stays a candidate: synthetic data alone never activates a rule.
+  the same inputs, reader (rules) and cached answers, each side in its own folders:
+  - the feedback's drawing must be read through the rule, with the confirmed value and unit after
+    the pipeline's own unit parsing (a relative tolerance of 1e-3 only when it converted units);
+  - `eval.check`: no field right without the rule and wrong with it (BROKEN);
+  - `eval.run` + `eval.compare` on the dev and held-out vessels: no WORSE metric, no REGRESSED
+    truth field, every vessel, revision and truth field scored on both sides;
+  - lint passes.
+
+  It fails closed. A rule becomes `gated` only when every step ran cleanly on both sides and found
+  nothing. It becomes `failed` when it was measured wrong or something breaks only with it (a crash,
+  a missing report, a vessel error, an unscored revision or field). It stays a `candidate`, with the
+  reason in its record, when the evaluation cannot be trusted: a failure on the side without the
+  rule, lint, nothing scored, no value confirmed by the engineer, or the TR data and answer keys
+  missing. Synthetic data alone never activates a rule.
 - **Approval** (`rules approve <id> --by <name>`) is the only way to activate one: it writes it into
   the rules file in the repo, with its source decision, evidence, gate results, approver and date.
   The change is then reviewed and committed like any code change.
