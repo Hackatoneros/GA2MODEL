@@ -177,9 +177,12 @@ def publish(
     )
     if previous is not None:
         eq = inherit_review(eq, previous, decisions)
-    eq = apply_review(eq, decisions, load_review_log(review_dir))
+    log = load_review_log(review_dir)
     if corrected:
-        eq = refresh_derived(eq)
+        # Corrections and their dependants first: an approval is compared with what was seen.
+        fixes = {p: d for p, d in decisions.items() if d["action"] == "correct"}
+        eq = refresh_derived(apply_review(eq, fixes, log))
+    eq = apply_review(eq, decisions, log)
     eq.status = reviewed_status(eq, reopened)
     eq.findings = [f for f in eq.findings if not f.message.startswith("geometry: ")]
     out_dir.mkdir(parents=True, exist_ok=True)
