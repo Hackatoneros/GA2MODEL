@@ -156,6 +156,10 @@ GA2MODEL reads the drawings and produces, in seconds to minutes per revision:
   and carried over to the next revision when the drawing still says the same thing. Decisions
   and chat directives are replayed on an untouched copy of what was read, so taking one back
   really removes its effect ([docs/ENGINEER_LOOP.md](docs/ENGINEER_LOOP.md)).
+- **What engineers teach becomes a rule only on approval.** A label convention they confirm
+  (`P. DIS.` is the design pressure) is proposed as a learned rule, evaluated with and without it on
+  the hand-read answers and the held-out vessels, and activated only when a person approves it;
+  every value it reads names the rule and the engineer's decision behind it.
 
 ### The pipeline
 
