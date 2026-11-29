@@ -52,10 +52,12 @@ from ga2model.review import (
     changed_after_signoff,
     inherit_review,
     load_review,
+    load_review_log,
     review_queue,
     reviewed_status,
 )
 from ga2model.schema import DocumentRef, Equipment, Finding, TextChange, get_value
+from ga2model.snapshot import load_base, published_revisions, require_bases, save_base
 from ga2model.versioning import commit, commit_delta, last_commit
 
 READERS = ("auto", "rules", "rules+local", "rules+words")
@@ -152,6 +154,7 @@ def publish(
     store by default; a preview passes its own), so a per-value review decision still wins.
     `review_dir` is where review.json and other revisions live, when it is not `out_dir`."""
     review_dir = review_dir or out_dir
+    eq = eq.model_copy(deep=True)  # never change what the caller holds (a base snapshot)
     eq, remembered = apply_memory(eq, review_dir, memory)
     decisions = load_review(review_dir)
     reopened = changed_after_signoff(review_dir, decisions)
@@ -162,7 +165,7 @@ def publish(
     )
     if previous is not None:
         eq = inherit_review(eq, previous, decisions)
-    eq = apply_review(eq, decisions)
+    eq = apply_review(eq, decisions, load_review_log(review_dir))
     if corrected or remembered:
         eq = refresh_derived(eq)
     eq.status = reviewed_status(eq, reopened)
@@ -280,6 +283,7 @@ def run_tag(
         proposals: list[Proposal] = []
         if critic:
             eq, proposals, usage = check_with_agents(eq, docs, rev)
+        save_base(eq, tag_dir / rev)  # what was read, before memory and review decisions
         issues = publish(eq, tag_dir / rev, previous)
         eq = load_equipment(tag_dir / rev)
         records = trace(eq, readings)
@@ -306,6 +310,27 @@ def run_tag(
         if elements:
             summary += f" (delta ifc: {elements} elements)"
         print(f"{docs.tag} delta: {summary}")
+
+
+def republish_from(tag_dir: Path, rev: str, docs: TagDocuments | None) -> list[str]:
+    """Rebuild `rev` and every later revision from their base snapshots with the memory and
+    review decisions of now, in revision order (each inherits from the one before it), commit
+    them and write every delta. Nothing is written when a snapshot is missing (MissingBase).
+    Returns the IFC issues of `rev`."""
+    revs = published_revisions(tag_dir)
+    index = revs.index(rev)
+    require_bases(tag_dir, revs[index:])
+    previous = load_equipment(tag_dir / revs[index - 1]) if index else None
+    issues: list[str] = []
+    for current in revs[index:]:
+        found = publish(load_base(tag_dir / current), tag_dir / current, previous)
+        issues = found if current == rev else issues
+        commit(tag_dir, current)
+        previous = load_equipment(tag_dir / current)
+    if docs is not None:
+        for old_rev, new_rev in zip(revs, revs[1:], strict=False):
+            write_delta(tag_dir, old_rev, new_rev, docs)
+    return issues
 
 
 def resolve_reader(reader: str) -> str:
