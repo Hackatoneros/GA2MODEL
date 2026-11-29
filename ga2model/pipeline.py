@@ -47,6 +47,7 @@ from ga2model.geometry import Part, build_parts
 from ga2model.ifc import validate_ifc, write_delta_ifc, write_ifc
 from ga2model.ingest import TagDocuments, discover, load_pages
 from ga2model.memory import MemoryStore, apply_memory
+from ga2model.memory.wiki import Wiki
 from ga2model.review import (
     apply_review,
     changed_after_signoff,
@@ -345,6 +346,19 @@ def resolve_reader(reader: str) -> str:
     return "rules"
 
 
+def warn_unused_notes(reader: str) -> None:
+    """Say so when engineers' validated notes are in memory and this reader does not read them:
+    only the word reader does (candidate, conflict and retired entries are not notes in use)."""
+    if reader == "rules+words":
+        return
+    validated = sum(e.status == "validated" for e in Wiki().entries().values())
+    if validated:
+        print(
+            f"notes: {validated} validated engineer note(s) in memory are not used by this "
+            "reader; they apply to a new extraction with --reader rules+words"
+        )
+
+
 def resolve_critic(mode: str) -> bool:
     """`auto` -> the agents when a Databricks token is there, else none, printed either way."""
     if mode != "auto":
@@ -374,6 +388,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"TAG {args.tag!r} not found in {args.data} (found: {sorted(tags)})")
         return 1
     reader = resolve_reader(args.reader)
+    warn_unused_notes(reader)
     critic = resolve_critic(args.critic)
     for docs in selected:
         revisions = docs.revisions if args.rev == "all" else [args.rev]
