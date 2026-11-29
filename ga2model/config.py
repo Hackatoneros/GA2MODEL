@@ -8,7 +8,14 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = Path(os.environ.get("GA2MODEL_DATA", REPO_ROOT / "data"))
 OUTPUTS_DIR = Path(os.environ.get("GA2MODEL_OUTPUTS", REPO_ROOT / "outputs"))
-CACHE_DIR = OUTPUTS_DIR / "cache"
+# Model answers, OCR and reference caches: shareable between output folders (the rules gate
+# evaluates in temporary folders with the same cached answers).
+CACHE_DIR = Path(os.environ.get("GA2MODEL_CACHE", OUTPUTS_DIR / "cache"))
+# Learned extraction rules (ga2model/extract/learned.py): versioned data in the repo; another file
+# only to evaluate a candidate rule.
+RULES_FILE = Path(
+    os.environ.get("GA2MODEL_RULES_FILE", REPO_ROOT / "ga2model" / "extract" / "learned_rules.json")
+)
 # Episodic memory: what technicians told the system (TR data: outputs/, never in git).
 MEMORY_DIR = Path(os.environ.get("GA2MODEL_MEMORY", OUTPUTS_DIR / "memory"))
 
