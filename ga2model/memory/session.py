@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 from ga2model.config import MEMORY_DIR
 from ga2model.memory.contract import Card
 from ga2model.memory.episodes import Directive, Episode, MemoryStore, Scope
+from ga2model.memory.rules import propose as propose_rule
 from ga2model.memory.wiki import Evidence, Rejected, Wiki, WikiEntry
 from ga2model.schema import Equipment, iter_values
 from ga2model.snapshot import load_base, published_revisions
@@ -143,6 +144,7 @@ def confirm(session: Session, rev_dir: Path, page_texts: list[str], republish) -
     outputs with `republish(rev_dir)` (ga2model.pipeline.republish_from: this revision and the
     later ones from their base snapshots, commits and deltas; it returns the IFC issues)."""
     store, wiki, result = MemoryStore(), Wiki(), []
+    aliases: list[tuple[Proposal, WikiEntry]] = []  # validated labels: candidate rules below
     for proposal in session.pending:
         if proposal.kind == "directive":
             episode = store.save(_episode(session, proposal, "active"))
@@ -167,11 +169,13 @@ def confirm(session: Session, rev_dir: Path, page_texts: list[str], republish) -
             try:
                 stored = wiki.admit(entry, page_texts)
                 said = NOTE_SAVED if stored.status == "validated" else NOTE_INACTIVE
+                if stored.status == "validated" and stored.type == "label_alias":
+                    aliases.append((proposal, stored))
                 line = f"wiki {stored.id}: {stored.status} ({stored.type} {stored.key})"
                 result.append(f"{line}: {said}")
             except Rejected as err:
                 result.append(f"wiki rejected: {err}")
-    commit_decision(
+    decision = commit_decision(
         rev_dir.parent,
         session.revision,
         {
@@ -182,6 +186,14 @@ def confirm(session: Session, rev_dir: Path, page_texts: list[str], republish) -
             "knowledge_version": wiki.version(),
         },
     )
+    for proposal, stored in aliases:
+        source = {"from": "chat", "decision": decision["commit"], "episode": session.id,
+                  "quote": proposal.card.quote if proposal.card else stored.quote}  # fmt: skip
+        evidence = [
+            {"tag": e.tag, "revision": e.revision, "document": e.document} for e in stored.evidence
+        ]
+        for label in stored.triggers:
+            result.append(propose_rule(stored.key, label, source, evidence)[1])
     issues = republish(rev_dir)
     shutil.rmtree(rev_dir / PREVIEW / session.id, ignore_errors=True)
     session.status, session.result = "confirmed", result + [f"IFC: {i}" for i in issues]
