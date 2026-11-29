@@ -164,6 +164,10 @@ def publish(
     review_dir = review_dir or out_dir
     eq = eq.model_copy(deep=True)  # never change what the caller holds (a base snapshot)
     eq, remembered = apply_memory(eq, review_dir, memory)
+    if remembered:
+        # Dependants of a directive's value (head depths, nozzle locations) before the review
+        # decisions, which then approve the values the engineer actually saw.
+        eq = refresh_derived(eq)
     decisions = load_review(review_dir)
     reopened = changed_after_signoff(review_dir, decisions)
     corrected = any(
@@ -174,7 +178,7 @@ def publish(
     if previous is not None:
         eq = inherit_review(eq, previous, decisions)
     eq = apply_review(eq, decisions, load_review_log(review_dir))
-    if corrected or remembered:
+    if corrected:
         eq = refresh_derived(eq)
     eq.status = reviewed_status(eq, reopened)
     eq.findings = [f for f in eq.findings if not f.message.startswith("geometry: ")]
