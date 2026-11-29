@@ -13,9 +13,29 @@ voice / text ──► interpreter (one Databricks Haiku call, strict JSON) ─�
                ▼                                     ▼                                      ▼
    directive (memory/episodes)        knowledge card (memory/wiki, files)       diffy decision commit
    set / default / carry_from_rev     guards 2-4, trigger index, log.jsonl      (words + cards + result),
-   applied on every publish           ──► word reader: notes for the page,      parent of the next
-   (deterministic, no model)              cites the ids it used                  revision commit
+   applied on every publish           ──► word reader (opt-in, new extraction   parent of the next
+   (deterministic, no model)              only): notes for the page, cites ids   revision commit
 ```
+
+## Directives and notes do different things
+
+- **Directives** change published values. Every publish rebuilds a revision from its base snapshot
+  (`<rev>/base.json`: what the extraction read, before any memory or review decision), then
+  applies the active directives, the inheritance from the previous revision, the engineer's
+  review decisions and the derived values. Retiring a directive and republishing gives back
+  exactly what the base and the remaining memory give. `carry_from_revision` copies what the
+  other revision *read* (its base), never its published values.
+- **Knowledge notes** never change a published value. Only the word reader reads them
+  (`--reader rules+words`), and only in a new extraction. `auto` and `rules` do not use them: a
+  pipeline run says how many validated notes it left unused. Confirming a note in the chat says
+  the same.
+- **Approvals** approve the value they were given to. If a later republish gives another value (a
+  directive retired since), that value stays a draft, in the queue, saying what was approved; a
+  signed revision with such a value goes back to DRAFT. An approval older than the review log has
+  no record of its value and still approves the current one.
+- **Outputs made before base snapshots existed** cannot be rebuilt without old memory or review
+  effects. The viewer (HTTP 409), the chat and the CLI refuse to republish them and give the
+  command to extract them again.
 
 ## The card contract (`ga2model/memory/contract.py`)
 
@@ -56,7 +76,10 @@ The interpreter may only produce cards; the knowledge base only stores cards.
    note ids it cites are checked against the ones it was shown.
 6. **Traceable.** `diffy why <TAG> <rev> <path>` goes from a value to the directive or notes
    behind it, to the decision commit and the engineer's words.
-7. **Everything can be undone.** Append-only logs; `python -m ga2model.memory retire <id>`.
+7. **Everything can be undone.** Append-only logs. `python -m ga2model.memory retire <id>` retires
+   a directive and republishes, from their base snapshots, every output whose values it changed
+   (revisions in order, version commits, deltas). Undoing a review decision rebuilds from the base
+   too, so a value never comes back from a decision or a directive that no longer stands.
 
 ## Running it
 

@@ -16,9 +16,16 @@ check both. `rules`: rules only (fast, free, deterministic: what eval.check comp
 `rules+words` (opt-in, docs/HYBRID_READER.md): the model reads every text page as located
 words and answers with word ids, a second reading of every field next to the rules.
 
-Outputs go to `outputs/<TAG>/<rev>/` (equipment.json, model.ifc, review.json, trace.jsonl) and
-`outputs/<TAG>/delta_<from>_<to>.{json,md}` plus the readable `report_<from>_<to>.{md,pdf}`
-(generated from the delta; committed to diffy with it). Earlier revisions are never overwritten.
+Engineers' memory (docs/ENGINEER_LOOP.md): each extraction saves `<rev>/base.json` (rules, reader,
+agents; no memory, no review decision). Publishing rebuilds `equipment.json` from it with the active
+directives and the review decisions, so the viewer, the chat and `memory retire` can republish
+without piling up effects (`republish_from`). Knowledge notes do not change published values: only
+`rules+words` reads them, in a new extraction, and a run with another reader says how many it left.
+
+Outputs go to `outputs/<TAG>/<rev>/` (base.json, equipment.json, model.ifc, review.json,
+trace.jsonl) and `outputs/<TAG>/delta_<from>_<to>.{json,md}` plus the readable
+`report_<from>_<to>.{md,pdf}` (generated from the delta; committed to diffy with it). Earlier
+revisions are never overwritten.
 """
 
 from __future__ import annotations
