@@ -5,6 +5,7 @@ uv run python -m ga2model.memory sessions            # chat sessions and what th
 uv run python -m ga2model.memory wiki [--all]        # drawing wiki (default: not retired)
 uv run python -m ga2model.memory stats [--retire]    # how often each note is shown / used
 uv run python -m ga2model.memory retire <id>         # stop applying an episode / wiki entry
+                                                     # (outputs it changed are rebuilt)
 uv run python -m eval.wiki_gate <id>                 # evaluation gate of a wiki entry
 """
 
@@ -66,9 +67,49 @@ def _retire(item: str) -> None:
         episode = store.get(item)
         episode.status = "rejected"
         store.save(episode)
+        print(f"{item} retired")
+        _republish_episode(item)
+        return
     else:
         raise SystemExit(f"no episode or wiki entry {item!r}")
     print(f"{item} retired")
+
+
+def _republish_episode(episode_id: str) -> None:
+    """Rebuild every output whose published values a retired episode changed, from the first
+    such revision on (base snapshots, commits, deltas): the retirement shows at once, everywhere
+    the directive applied. Outputs older than the snapshots are listed with their command."""
+    from ga2model.config import DATA_DIR, OUTPUTS_DIR
+    from ga2model.ingest import discover
+    from ga2model.pipeline import load_equipment, republish_from
+    from ga2model.schema import iter_values
+    from ga2model.snapshot import MissingBase, published_revisions
+
+    marker = f"memory: episode {episode_id} ("
+    docs = discover(DATA_DIR)
+    tags = sorted(p for p in OUTPUTS_DIR.iterdir() if p.is_dir()) if OUTPUTS_DIR.exists() else []
+    found = False
+    for tag_dir in tags:
+        revs = published_revisions(tag_dir)
+        first = next(
+            (
+                rev
+                for rev in revs
+                for _, value in iter_values(load_equipment(tag_dir / rev))
+                if any(check.startswith(marker) for check in value.checks)
+            ),
+            None,
+        )
+        if first is None:
+            continue
+        found = True
+        try:
+            republish_from(tag_dir, first, docs.get(tag_dir.name))
+            print(f"  republished {tag_dir.name} from {first} without it")
+        except MissingBase as err:
+            print(f"  not republished: {err}")
+    if not found:
+        print("  no published output carries it: nothing to rebuild")
 
 
 def main(argv: list[str] | None = None) -> int:
