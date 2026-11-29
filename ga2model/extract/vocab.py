@@ -7,8 +7,10 @@ the real TR documents say.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
+
+from ga2model.extract.learned import learned_labels
 
 
 @dataclass(frozen=True)
@@ -68,6 +70,17 @@ FIELDS: tuple[FieldSpec, ...] = (
     FieldSpec("weights.test", ("TEST WEIGHT", "HYDROTEST WEIGHT", "PESO EN PRUEBA",
                                "PESO DE PRUEBA", "PESO PRUEBA HIDRAULICA"), "mass"),
 )  # fmt: skip
+# The labels written here, without the ones learnt from engineers (extract/learned.py): what a
+# learned rule is checked against (a label already known needs no rule).
+BASE_FIELDS = FIELDS
+# Learned labels: label -> rule ref per field, so a reading says which rule found it.
+LEARNED_LABELS: dict[tuple[str, str], str] = {
+    (path, label): ref for path, labels in learned_labels().items() for label, ref in labels
+}
+FIELDS = tuple(
+    replace(spec, labels=(*spec.labels, *(lb for lb, _ in learned_labels().get(spec.path, []))))
+    for spec in BASE_FIELDS
+)
 
 HEAD_KINDS: dict[str, tuple[str, ...]] = {
     "ellipsoidal_2_1": ("ELLIPTICAL", "ELLIPSOIDAL", "SEMIELIPTICO", "ELIPTICO", "2:1"),
