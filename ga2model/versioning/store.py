@@ -22,6 +22,7 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ga2model.extract.learned import rules_version
 from ga2model.memory.wiki import Wiki
 from ga2model.schema import Equipment
 
@@ -92,6 +93,8 @@ def commit(tag_dir: Path, rev: str) -> dict | None:
             "files": files,
             # What engineers had taught the readers when this was produced (memory/wiki.py).
             "knowledge_version": Wiki().version(),
+            # The learned extraction rules the readers had (extract/learned.py): file version.
+            "rules_version": rules_version(),
         },
     )
 
