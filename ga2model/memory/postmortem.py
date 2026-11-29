@@ -26,6 +26,7 @@ from pathlib import Path
 
 from ga2model.config import OUTPUTS_DIR, VLM_MODEL
 from ga2model.extract.vocab import BASE_FIELDS
+from ga2model.memory.rules import confirmed_value
 from ga2model.memory.rules import propose as propose_rule
 from ga2model.review import REVIEW_LOG_FILE
 
@@ -304,7 +305,11 @@ def run(outputs: Path, use_model: bool) -> Path:
         elif verdict.get("accepted") and (alias := proposal.get("alias")):
             # Accepted and declarative: a candidate rule, never active (memory/rules.py).
             source = {"from": "postmortem", "decision": entry["commit"], "quote": entry["said"]}
+            rev_dir = outputs / entry["tag"] / entry["revision"]
+            expected = confirmed_value(alias["field"], entry["cards"], rev_dir)
             evidence = [{"tag": entry["tag"], "revision": entry["revision"], "document": ""}]
+            if expected:
+                evidence[0]["expected"] = expected
             rule["candidate"] = propose_rule(alias["field"], alias["label"], source, evidence)[1]
         rules.append(rule)
         lines += [f"### decision {entry['commit']}", "", text, ""]

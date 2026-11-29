@@ -135,7 +135,9 @@ def propose(
     rules = store.rules().values()
     same = next((r for r in rules if r.key() == rule.key() and r.status != "retired"), None)
     if same:
-        same.evidence += [e for e in evidence if e not in same.evidence]
+        clash = _merge_evidence(same, evidence)
+        if clash:
+            same.status, same.note = "conflict", clash
         store.save(same)
         return same, f"rule {same.id}: same feedback again, evidence added ({same.status})"
     other = known or next(
@@ -148,6 +150,50 @@ def propose(
         return rule, f"rule {rule.id}: conflict, left for a person ({rule.note})"
     store.save(rule)
     return rule, f"rule {rule.id}: candidate ({rule.field} from {rule.label!r}), not active"
+
+
+def _same_place(a: dict, b: dict) -> bool:
+    return (a.get("tag"), a.get("revision")) == (b.get("tag"), b.get("revision"))
+
+
+def _merge_evidence(rule: Rule, evidence: list[dict]) -> str | None:
+    """Add evidence to a rule, each keeping its own confirmed value. Two different confirmed
+    values for the same equipment revision are a conflict for a person (returned)."""
+    for new in evidence:
+        old = next((e for e in rule.evidence if _same_place(e, new)), None)
+        if old is None:
+            rule.evidence.append(new)
+        elif new.get("expected") and old.get("expected") and new["expected"] != old["expected"]:
+            place = f"{new.get('tag')} {new.get('revision')}"
+            both = f"{old['expected']}, {new['expected']}"
+            return f"two confirmed values for {rule.field} in {place}: {both}"
+        elif new.get("expected") and not old.get("expected"):
+            old["expected"] = new["expected"]
+    return None
+
+
+def confirmed_value(field: str, cards: list, rev_dir: Path | None) -> dict | None:
+    """The value and unit the engineer confirmed for a field, if they did: a `set` directive on
+    it in the same confirmation, else a correction of it in that revision's review. Never what a
+    model or the candidate rule reads."""
+    for card in cards:
+        card = card if isinstance(card, dict) else card.model_dump()
+        if (
+            card.get("kind") == "directive"
+            and card.get("type") == "set"
+            and card.get("key") == field
+        ):
+            return {
+                "value": card["value"],
+                "unit": card.get("unit") or "",
+                "from": "chat directive",
+            }
+    review = rev_dir / "review.json" if rev_dir else None
+    if review and review.exists():
+        decision = json.loads(review.read_text(encoding="utf-8")).get(field, {})
+        if decision.get("action") == "correct":
+            return {"value": str(decision["value"]), "unit": "", "from": "review correction"}
+    return None
 
 
 # ---------- the gate ----------
@@ -219,12 +265,51 @@ def _example(rule: Rule, envs: dict[str, dict], work: Path, found: _Findings) ->
             reads[side] = _read_field(out, e["tag"], e["revision"], rule.field)
         after = reads["candidate"] or {}
         by_rule = any(str(s.get("rule", "")).startswith(rule.id) for s in after.get("sources", []))
+        expected = _expected(rule.field, e.get("expected"))
         examples[name] = {
             "before": (reads["baseline"] or {}).get("value"),
             "after": after.get("value"),
+            "after_unit": after.get("unit"),
             "read_by_rule": by_rule,
+            "expected": expected,
+            "matches": expected is not None and _matches(after, expected),
         }
+        if expected is None:
+            found.problems.append(f"no value confirmed by the engineer for {rule.field} in {name}")
     return examples
+
+
+# Numbers the parser converted (kg/cm2 -> barg) are compared to this relative tolerance; values
+# in the field's own unit must be equal.
+CONVERTED_TOLERANCE = 1e-3
+
+
+def _expected(field: str, confirmed: dict | None) -> dict | None:
+    """The confirmed value normalised like the pipeline reads it (layout.parse_field)."""
+    from ga2model.extract.layout import parse_field
+
+    spec = next((s for s in BASE_FIELDS if s.path == field), None)
+    if not confirmed or spec is None:
+        return None
+    text = f"{confirmed['value']} {confirmed.get('unit') or ''}".strip()
+    parsed = parse_field(spec, text)
+    if parsed is None:
+        return None
+    value, unit = parsed
+    raw = confirmed["value"].replace(",", ".") if isinstance(confirmed["value"], str) else ""
+    converted = (
+        isinstance(value, float) and raw.replace(".", "", 1).isdigit() and float(raw) != value
+    )
+    return {"value": value, "unit": unit, "converted": converted}
+
+
+def _matches(read: dict, expected: dict) -> bool:
+    if read.get("unit") != expected["unit"]:
+        return False
+    value, wanted = read.get("value"), expected["value"]
+    if isinstance(value, int | float) and isinstance(wanted, int | float) and expected["converted"]:
+        return abs(value - wanted) <= CONVERTED_TOLERANCE * max(abs(wanted), 1.0)
+    return value == wanted
 
 
 def _check(envs: dict[str, dict], work: Path, found: _Findings) -> list[str]:
@@ -363,9 +448,19 @@ def gate(rule_id: str, store: RuleStore | None = None) -> Rule:
         broken = _check(envs, work, found)
         compared = _compare(envs, work, found)
         lint = _run(["-m", "ruff", "check", "."], envs["baseline"]).returncode == 0
-    fixed = bool(example) and all(e["read_by_rule"] for e in example.values())
-    if not fixed:
-        found.failures.append("the example behind the feedback is not read through the rule")
+    for name, e in example.items():
+        if e["expected"] is None:
+            continue  # no confirmed value: a problem, the rule stays a candidate
+        if not e["read_by_rule"]:
+            found.failures.append(f"{name}: {rule.field} is not read through the rule")
+        elif not e["matches"]:
+            wanted = f"{e['expected']['value']} {e['expected']['unit']}"
+            found.failures.append(
+                f"{name}: the rule reads {e['after']} {e['after_unit']}, "
+                f"the engineer confirmed {wanted}"
+            )
+    if not example:
+        found.problems.append("the rule has no evidence to check")
     if not lint:
         found.problems.append("lint fails (the code, not the rule)")
     found.failures += [*broken, *compared.get("worse", []), *compared.get("regressed", [])]
