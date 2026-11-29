@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 from ga2model.config import MEMORY_DIR
 from ga2model.memory.contract import Card
 from ga2model.memory.episodes import Directive, Episode, MemoryStore, Scope
+from ga2model.memory.rules import confirmed_value
 from ga2model.memory.rules import propose as propose_rule
 from ga2model.memory.wiki import Evidence, Rejected, Wiki, WikiEntry
 from ga2model.schema import Equipment, iter_values
@@ -189,8 +190,12 @@ def confirm(session: Session, rev_dir: Path, page_texts: list[str], republish) -
     for proposal, stored in aliases:
         source = {"from": "chat", "decision": decision["commit"], "episode": session.id,
                   "quote": proposal.card.quote if proposal.card else stored.quote}  # fmt: skip
+        cards = [p.card for p in session.pending if p.card]
+        expected = confirmed_value(stored.key, cards, rev_dir)
         evidence = [
-            {"tag": e.tag, "revision": e.revision, "document": e.document} for e in stored.evidence
+            {"tag": e.tag, "revision": e.revision, "document": e.document}
+            | ({"expected": expected} if expected and e.revision == session.revision else {})
+            for e in stored.evidence
         ]
         for label in stored.triggers:
             result.append(propose_rule(stored.key, label, source, evidence)[1])

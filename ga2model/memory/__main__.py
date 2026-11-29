@@ -93,8 +93,9 @@ def _rules(action: str, rule_id: str | None, by: str) -> None:
     if action == "gate":
         rule = rules.gate(rule_id)
         print(f"{rule.id}: {rule.status} ({rule.gate.get('result')})")
-        for failure in rule.gate.get("failures", rule.gate.get("missing", [])):
-            print(f"  - {failure}")
+        gate = rule.gate
+        for line in gate.get("failures", []) + gate.get("problems", []) + gate.get("missing", []):
+            print(f"  - {line}")
     elif action == "approve":
         rule = rules.approve(rule_id, by)
         print(f"{rule.id} active, approved by {rule.approved_by}: review and commit {RULES_FILE}")
