@@ -105,9 +105,18 @@ def check_grounded(entry: WikiEntry, page_texts: list[str]) -> None:
         raise Rejected(f"not printed in the drawing: {missing}")
 
 
+# Punctuation stuck to a printed word (`PRESSURE:`, `(DN)`): the trigger matches the word alone.
+WORD_PUNCTUATION = ".,:;()[]\"'"
+
+
+def _words(text: str) -> list[str]:
+    """Normalised words without the punctuation around them: pages and triggers alike."""
+    return [w for word in normalize(text).split() if (w := word.strip(WORD_PUNCTUATION))]
+
+
 def _groups(text: str) -> set[str]:
     """Every run of 1-MAX_TRIGGER_WORDS consecutive normalised words of a text."""
-    words = normalize(text).split()
+    words = _words(text)
     return {
         " ".join(words[i : i + n])
         for n in range(1, MAX_TRIGGER_WORDS + 1)
@@ -249,5 +258,5 @@ def _index(root: Path, version: int) -> dict[str, list[str]]:
     for entry in _load(root, version).values():
         if entry.status == "validated":
             for trigger in entry.triggers:
-                index.setdefault(normalize(trigger), []).append(entry.id)
+                index.setdefault(" ".join(_words(trigger)), []).append(entry.id)
     return index
