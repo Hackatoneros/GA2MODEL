@@ -33,6 +33,12 @@ from ga2model.snapshot import load_base, published_revisions
 from ga2model.versioning import commit_decision
 
 SESSIONS = "sessions"
+# What a confirmed note does, said to the engineer: it never changes the values already published.
+NOTE_SAVED = (
+    "saved; the current values do not change: notes are read only by a new extraction with "
+    "--reader rules+words"
+)
+NOTE_INACTIVE = "kept for a person to review; not used by any reader"
 PREVIEW = "_preview"
 EQUIPMENT_FILE = "equipment.json"
 
@@ -160,7 +166,9 @@ def confirm(session: Session, rev_dir: Path, page_texts: list[str], republish) -
             ]
             try:
                 stored = wiki.admit(entry, page_texts)
-                result.append(f"wiki {stored.id}: {stored.status} ({stored.type} {stored.key})")
+                said = NOTE_SAVED if stored.status == "validated" else NOTE_INACTIVE
+                line = f"wiki {stored.id}: {stored.status} ({stored.type} {stored.key})"
+                result.append(f"{line}: {said}")
             except Rejected as err:
                 result.append(f"wiki rejected: {err}")
     commit_decision(

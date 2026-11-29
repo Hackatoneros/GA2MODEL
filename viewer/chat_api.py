@@ -15,7 +15,15 @@ from ga2model.extract.units import normalize
 from ga2model.ifc.mesh import tessellate
 from ga2model.ingest import discover
 from ga2model.memory import agent, postmortem
-from ga2model.memory.session import Session, Sessions, build_preview, confirm, discard, preview_dir
+from ga2model.memory.session import (
+    NOTE_SAVED,
+    Session,
+    Sessions,
+    build_preview,
+    confirm,
+    discard,
+    preview_dir,
+)
 from ga2model.pipeline import EQUIPMENT_FILE, IFC_FILE, publish, republish_from
 from ga2model.snapshot import MissingBase, published_revisions, require_bases
 
@@ -90,7 +98,13 @@ def confirm_session(tag: str, rev: str, session_id: str) -> dict:
     )
     sessions.save(session)
     postmortem.trigger(OUTPUTS_DIR)  # a rules agent learns from the confirmed changes
-    return _state(session, "Cambios confirmados y guardados.")
+    reply = "Cambios confirmados y guardados."
+    if any(NOTE_SAVED in line for line in session.result):
+        reply += (
+            " La nota queda guardada, pero no cambia los valores actuales: solo la usa una"
+            " extracción nueva con --reader rules+words."
+        )
+    return _state(session, reply)
 
 
 @router.post("/api/{tag}/{rev}/chat/{session_id}/discard")
