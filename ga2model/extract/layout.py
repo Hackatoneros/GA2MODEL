@@ -19,6 +19,7 @@ from ga2model.extract.vocab import (
     EQUIPMENT_TYPES,
     FIELDS,
     HEAD_KINDS,
+    LEARNED_LABELS,
     SUPPORT_KINDS,
     FieldSpec,
     keyword_match,
@@ -240,9 +241,12 @@ def labelled_values(page: Page, method: str = "pdf_text") -> list[Candidate]:
         for index, phrase in enumerate(row_phrases):
             words = [normalize(t.text) for t in phrase]
             for spec in FIELDS:
-                covered = next((n for lb in spec.labels if (n := label_length(words, lb))), 0)
-                if not covered:
+                matched = next(
+                    ((lb, n) for lb in spec.labels if (n := label_length(words, lb))), None
+                )
+                if matched is None:
                     continue
+                label, covered = matched
                 value_tokens = _value_tokens(spec, phrase, covered, row_phrases, index)
                 if not value_tokens:
                     continue
@@ -256,6 +260,7 @@ def labelled_values(page: Page, method: str = "pdf_text") -> list[Candidate]:
                     bbox=union_bbox([t.bbox for t in [*phrase[:covered], *value_tokens]]),
                     raw_text=f"{text_of(phrase[:covered])}: {raw}",
                     method="ocr" if any(t.method == "ocr" for t in value_tokens) else method,
+                    rule=LEARNED_LABELS.get((spec.path, label)),
                 )
                 value, bonus = parsed[0], 0.0
                 if spec.path == "design.material":

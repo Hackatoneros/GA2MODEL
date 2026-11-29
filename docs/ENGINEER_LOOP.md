@@ -13,9 +13,63 @@ voice / text ──► interpreter (one Databricks Haiku call, strict JSON) ─�
                ▼                                     ▼                                      ▼
    directive (memory/episodes)        knowledge card (memory/wiki, files)       diffy decision commit
    set / default / carry_from_rev     guards 2-4, trigger index, log.jsonl      (words + cards + result),
-   applied on every publish           ──► word reader: notes for the page,      parent of the next
-   (deterministic, no model)              cites the ids it used                  revision commit
+   applied on every publish           ──► word reader (opt-in, new extraction   parent of the next
+   (deterministic, no model)              only): notes for the page, cites ids   revision commit
 ```
+
+## Directives and notes do different things
+
+- **Directives** change published values. Every publish rebuilds a revision from its base snapshot
+  (`<rev>/base.json`: what the extraction read, before any memory or review decision), then
+  applies the active directives, the inheritance from the previous revision, the engineer's
+  review decisions and the derived values. Retiring a directive and republishing gives back
+  exactly what the base and the remaining memory give. `carry_from_revision` copies what the
+  other revision *read* (its base), never its published values.
+- **Knowledge notes** never change a published value by themselves. Only the word reader reads
+  them (`--reader rules+words`), and only in a new extraction; `auto` and `rules` do not: a
+  pipeline run says how many validated notes it left unused, and confirming a note says so too. A
+  confirmed `label_alias` note also proposes a learned rule (next section), which is how it can
+  reach the default readers.
+- **Approvals** approve the value they were given to. If a later republish gives another value (a
+  directive retired since), that value stays a draft, in the queue, saying what was approved; a
+  signed revision with such a value goes back to DRAFT. An approval older than the review log has
+  no record of its value and still approves the current one.
+- **Outputs made before base snapshots existed** cannot be rebuilt without old memory or review
+  effects. The viewer (HTTP 409), the chat and the CLI refuse to republish them and give the
+  command to extract them again.
+
+## Learned rules: confirmed feedback that changes later extractions
+
+```
+engineer confirms -> candidate rule -> evaluation gate -> a person approves -> active, versioned rule
+```
+
+- **Where candidates come from.** A confirmed chat card `label_alias` on a field read by label
+  (`P. DIS.` is the design pressure), and a post-mortem rule proposal the reviewer accepted with a
+  declarative `alias`. They stay in memory (`<memory>/rules.jsonl`), never active by themselves.
+- **Declarative only, for now.** A rule is data: another printed label for a field
+  (`ga2model/extract/learned_rules.json`, read by `extract/vocab.py`). Code checks it first: a
+  field read by label, 1-6 printed words, no tag, equipment number or file name, not already a
+  label. The same feedback again only adds evidence; a label of another field is a `conflict` for
+  a person. A post-mortem proposal that needs new code never becomes a rule (no code is generated
+  or applied).
+- **The gate** (`python -m ga2model.memory rules gate <id>`) runs with the rule and without it, on
+  the same inputs, reader (rules) and cached answers: the feedback's own drawing must be read
+  through the rule; `eval.check` must show no new BROKEN line; `eval.run` + `eval.compare` on the
+  dev and held-out vessels no WORSE metric and no REGRESSED truth field; lint must pass. Without the
+  TR data and the answer keys it stays a candidate: synthetic data alone never activates a rule.
+- **Approval** (`rules approve <id> --by <name>`) is the only way to activate one: it writes it into
+  the rules file in the repo, with its source decision, evidence, gate results, approver and date.
+  The change is then reviewed and committed like any code change.
+- **Traceable.** A value read through a rule names it in its source (`rule: <id>@<file version>`),
+  each version commit stamps `rules_version`, and `diffy why <TAG> <rev> <path>` goes from the
+  value to the rule, who approved it, the engineer's words and their decision commit.
+- **Retiring** (`rules retire <id> --by <name>`) keeps the rule in the file as `retired` and lists
+  the equipment read through it. Rules are reading, so it shows on a **new extraction** (`pipeline
+  --tag <TAG>`), not on a republish; the engineer's review decisions are replayed on it.
+- **Knowledge notes in the default flow.** A confirmed `label_alias` note reaches `auto` and `rules`
+  through this path (candidate rule, gate, approval), deterministically. Other note classes stay
+  for the opt-in word reader.
 
 ## The card contract (`ga2model/memory/contract.py`)
 
@@ -38,7 +92,8 @@ The interpreter may only produce cards; the knowledge base only stores cards.
 | Versioning | `ga2model/versioning` | decision commits, `knowledge_version` in revision commits, `why` |
 | Viewer chat | `viewer/chat_api.py`, `viewer/static/chat.js` | Chat panel, mic (browser speech), preview meshes, ✓ / ✗ |
 | Evaluation gate | `eval/wiki_gate.py` | Word reader with vs without an entry; validated only with 0 regressions |
-| CLI | `python -m ga2model.memory` | episodes, sessions, wiki, stats [--retire], retire |
+| Learned rules | `ga2model/memory/rules.py`, `ga2model/extract/learned.py` | Candidates, code checks, evaluation gate, approval, retirement; the active rules file read by the vocabulary |
+| CLI | `python -m ga2model.memory` | episodes, sessions, wiki, stats [--retire], retire, rules [list / gate / approve / retire] |
 
 ## Rules that keep the agents from inventing or over-interpreting
 
@@ -56,7 +111,10 @@ The interpreter may only produce cards; the knowledge base only stores cards.
    note ids it cites are checked against the ones it was shown.
 6. **Traceable.** `diffy why <TAG> <rev> <path>` goes from a value to the directive or notes
    behind it, to the decision commit and the engineer's words.
-7. **Everything can be undone.** Append-only logs; `python -m ga2model.memory retire <id>`.
+7. **Everything can be undone.** Append-only logs. `python -m ga2model.memory retire <id>` retires
+   a directive and republishes, from their base snapshots, every output whose values it changed
+   (revisions in order, version commits, deltas). Undoing a review decision rebuilds from the base
+   too, so a value never comes back from a decision or a directive that no longer stands.
 
 ## Running it
 

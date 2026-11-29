@@ -16,9 +16,16 @@ check both. `rules`: rules only (fast, free, deterministic: what eval.check comp
 `rules+words` (opt-in, docs/HYBRID_READER.md): the model reads every text page as located
 words and answers with word ids, a second reading of every field next to the rules.
 
-Outputs go to `outputs/<TAG>/<rev>/` (equipment.json, model.ifc, review.json, trace.jsonl) and
-`outputs/<TAG>/delta_<from>_<to>.{json,md}` plus the readable `report_<from>_<to>.{md,pdf}`
-(generated from the delta; committed to diffy with it). Earlier revisions are never overwritten.
+Engineers' memory (docs/ENGINEER_LOOP.md): each extraction saves `<rev>/base.json` (rules, reader,
+agents; no memory, no review decision). Publishing rebuilds `equipment.json` from it with the active
+directives and the review decisions, so the viewer, the chat and `memory retire` can republish
+without piling up effects (`republish_from`). Knowledge notes do not change published values: only
+`rules+words` reads them, in a new extraction, and a run with another reader says how many it left.
+
+Outputs go to `outputs/<TAG>/<rev>/` (base.json, equipment.json, model.ifc, review.json,
+trace.jsonl) and `outputs/<TAG>/delta_<from>_<to>.{json,md}` plus the readable
+`report_<from>_<to>.{md,pdf}` (generated from the delta; committed to diffy with it). Earlier
+revisions are never overwritten.
 """
 
 from __future__ import annotations
@@ -47,15 +54,18 @@ from ga2model.geometry import Part, build_parts
 from ga2model.ifc import validate_ifc, write_delta_ifc, write_ifc
 from ga2model.ingest import TagDocuments, discover, load_pages
 from ga2model.memory import MemoryStore, apply_memory
+from ga2model.memory.wiki import Wiki
 from ga2model.review import (
     apply_review,
     changed_after_signoff,
     inherit_review,
     load_review,
+    load_review_log,
     review_queue,
     reviewed_status,
 )
 from ga2model.schema import DocumentRef, Equipment, Finding, TextChange, get_value
+from ga2model.snapshot import load_base, published_revisions, require_bases, save_base
 from ga2model.versioning import commit, commit_delta, last_commit
 
 READERS = ("auto", "rules", "rules+local", "rules+words")
@@ -152,7 +162,12 @@ def publish(
     store by default; a preview passes its own), so a per-value review decision still wins.
     `review_dir` is where review.json and other revisions live, when it is not `out_dir`."""
     review_dir = review_dir or out_dir
+    eq = eq.model_copy(deep=True)  # never change what the caller holds (a base snapshot)
     eq, remembered = apply_memory(eq, review_dir, memory)
+    if remembered:
+        # Dependants of a directive's value (head depths, nozzle locations) before the review
+        # decisions, which then approve the values the engineer actually saw.
+        eq = refresh_derived(eq)
     decisions = load_review(review_dir)
     reopened = changed_after_signoff(review_dir, decisions)
     corrected = any(
@@ -162,8 +177,8 @@ def publish(
     )
     if previous is not None:
         eq = inherit_review(eq, previous, decisions)
-    eq = apply_review(eq, decisions)
-    if corrected or remembered:
+    eq = apply_review(eq, decisions, load_review_log(review_dir))
+    if corrected:
         eq = refresh_derived(eq)
     eq.status = reviewed_status(eq, reopened)
     eq.findings = [f for f in eq.findings if not f.message.startswith("geometry: ")]
@@ -280,6 +295,7 @@ def run_tag(
         proposals: list[Proposal] = []
         if critic:
             eq, proposals, usage = check_with_agents(eq, docs, rev)
+        save_base(eq, tag_dir / rev)  # what was read, before memory and review decisions
         issues = publish(eq, tag_dir / rev, previous)
         eq = load_equipment(tag_dir / rev)
         records = trace(eq, readings)
@@ -308,6 +324,27 @@ def run_tag(
         print(f"{docs.tag} delta: {summary}")
 
 
+def republish_from(tag_dir: Path, rev: str, docs: TagDocuments | None) -> list[str]:
+    """Rebuild `rev` and every later revision from their base snapshots with the memory and
+    review decisions of now, in revision order (each inherits from the one before it), commit
+    them and write every delta. Nothing is written when a snapshot is missing (MissingBase).
+    Returns the IFC issues of `rev`."""
+    revs = published_revisions(tag_dir)
+    index = revs.index(rev)
+    require_bases(tag_dir, revs[index:])
+    previous = load_equipment(tag_dir / revs[index - 1]) if index else None
+    issues: list[str] = []
+    for current in revs[index:]:
+        found = publish(load_base(tag_dir / current), tag_dir / current, previous)
+        issues = found if current == rev else issues
+        commit(tag_dir, current)
+        previous = load_equipment(tag_dir / current)
+    if docs is not None:
+        for old_rev, new_rev in zip(revs, revs[1:], strict=False):
+            write_delta(tag_dir, old_rev, new_rev, docs)
+    return issues
+
+
 def resolve_reader(reader: str) -> str:
     """`auto` -> `rules+local` when the vision model answers, else `rules`, printed either way."""
     if reader != "auto":
@@ -318,6 +355,19 @@ def resolve_reader(reader: str) -> str:
         return "rules+local"
     print(f"reader: rules only (no vision model at {VLM_URL}: `databricks auth login -p hack`)")
     return "rules"
+
+
+def warn_unused_notes(reader: str) -> None:
+    """Say so when engineers' validated notes are in memory and this reader does not read them:
+    only the word reader does (candidate, conflict and retired entries are not notes in use)."""
+    if reader == "rules+words":
+        return
+    validated = sum(e.status == "validated" for e in Wiki().entries().values())
+    if validated:
+        print(
+            f"notes: {validated} validated engineer note(s) in memory are not used by this "
+            "reader; they apply to a new extraction with --reader rules+words"
+        )
 
 
 def resolve_critic(mode: str) -> bool:
@@ -349,6 +399,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"TAG {args.tag!r} not found in {args.data} (found: {sorted(tags)})")
         return 1
     reader = resolve_reader(args.reader)
+    warn_unused_notes(reader)
     critic = resolve_critic(args.critic)
     for docs in selected:
         revisions = docs.revisions if args.rev == "all" else [args.rev]

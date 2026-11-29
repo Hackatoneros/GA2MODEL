@@ -5,6 +5,7 @@ uv run python -m ga2model.memory sessions            # chat sessions and what th
 uv run python -m ga2model.memory wiki [--all]        # drawing wiki (default: not retired)
 uv run python -m ga2model.memory stats [--retire]    # how often each note is shown / used
 uv run python -m ga2model.memory retire <id>         # stop applying an episode / wiki entry
+                                                     # (outputs it changed are rebuilt)
 uv run python -m eval.wiki_gate <id>                 # evaluation gate of a wiki entry
 """
 
@@ -66,9 +67,80 @@ def _retire(item: str) -> None:
         episode = store.get(item)
         episode.status = "rejected"
         store.save(episode)
+        print(f"{item} retired")
+        _republish_episode(item)
+        return
     else:
         raise SystemExit(f"no episode or wiki entry {item!r}")
     print(f"{item} retired")
+
+
+def _rules(action: str, rule_id: str | None, by: str) -> None:
+    from ga2model.extract.learned import RULES_FILE, all_rules, rules_version
+    from ga2model.memory import rules
+
+    if action == "list":
+        for r in rules.RuleStore().rules().values():
+            gate = r.gate.get("result", "not gated")
+            print(f"{r.id} {r.status:9} {r.field} <- {r.label!r} | gate: {gate} | {r.note}")
+        print(f"rules file {RULES_FILE} (version {rules_version()}):")
+        for r in all_rules():
+            print(f"  {r['id']} {r['status']:7} {r['field']} <- {r['label']!r} "
+                  f"(approved by {r.get('approved_by')})")  # fmt: skip
+        return
+    if not rule_id:
+        raise SystemExit(f"rules {action} needs a rule id")
+    if action == "gate":
+        rule = rules.gate(rule_id)
+        print(f"{rule.id}: {rule.status} ({rule.gate.get('result')})")
+        for failure in rule.gate.get("failures", rule.gate.get("missing", [])):
+            print(f"  - {failure}")
+    elif action == "approve":
+        rule = rules.approve(rule_id, by)
+        print(f"{rule.id} active, approved by {rule.approved_by}: review and commit {RULES_FILE}")
+        print("  it applies to new extractions: re-run the pipeline on the equipment to see it")
+    else:
+        tags = rules.retire(rule_id, by)
+        print(f"{rule_id} retired in {RULES_FILE}: commit the change; it shows on a new extraction")
+        for tag in tags:
+            print(f"  re-extract {tag}: uv run python -m ga2model.pipeline --tag {tag}")
+
+
+def _republish_episode(episode_id: str) -> None:
+    """Rebuild every output whose published values a retired episode changed, from the first
+    such revision on (base snapshots, commits, deltas): the retirement shows at once, everywhere
+    the directive applied. Outputs older than the snapshots are listed with their command."""
+    from ga2model.config import DATA_DIR, OUTPUTS_DIR
+    from ga2model.ingest import discover
+    from ga2model.pipeline import load_equipment, republish_from
+    from ga2model.schema import iter_values
+    from ga2model.snapshot import MissingBase, published_revisions
+
+    marker = f"memory: episode {episode_id} ("
+    docs = discover(DATA_DIR)
+    tags = sorted(p for p in OUTPUTS_DIR.iterdir() if p.is_dir()) if OUTPUTS_DIR.exists() else []
+    found = False
+    for tag_dir in tags:
+        revs = published_revisions(tag_dir)
+        first = next(
+            (
+                rev
+                for rev in revs
+                for _, value in iter_values(load_equipment(tag_dir / rev))
+                if any(check.startswith(marker) for check in value.checks)
+            ),
+            None,
+        )
+        if first is None:
+            continue
+        found = True
+        try:
+            republish_from(tag_dir, first, docs.get(tag_dir.name))
+            print(f"  republished {tag_dir.name} from {first} without it")
+        except MissingBase as err:
+            print(f"  not republished: {err}")
+    if not found:
+        print("  no published output carries it: nothing to rebuild")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -82,6 +154,12 @@ def main(argv: list[str] | None = None) -> int:
     stats.add_argument("--retire", action="store_true")
     retire = sub.add_parser("retire")
     retire.add_argument("item")
+    rules = sub.add_parser("rules", help="learned extraction rules: list, gate, approve, retire")
+    rules.add_argument(
+        "action", nargs="?", default="list", choices=("list", "gate", "approve", "retire")
+    )
+    rules.add_argument("id", nargs="?")
+    rules.add_argument("--by", default="")
     args = parser.parse_args(argv)
     if args.command == "episodes":
         _episodes()
@@ -91,6 +169,8 @@ def main(argv: list[str] | None = None) -> int:
         _wiki(args.all)
     elif args.command == "stats":
         _stats(args.retire)
+    elif args.command == "rules":
+        _rules(args.action, args.id, args.by)
     else:
         _retire(args.item)
     return 0

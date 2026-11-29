@@ -39,6 +39,7 @@ from ga2model.memory.episodes import Directive, Scope
 from ga2model.memory.session import ChatTurn, Proposal, Session, build_preview, preview_dir
 from ga2model.memory.wiki import Evidence, Rejected, WikiEntry, check_form, check_grounded
 from ga2model.schema import Equipment, Nozzle, get_value, iter_values
+from ga2model.snapshot import MissingBase
 
 EQUIPMENT_FILE = "equipment.json"
 NOZZLE_FIELDS = sorted(set(Nozzle.model_fields) - {"mark"})
@@ -339,7 +340,10 @@ def _accept(card: Card, session: Session, eq: Equipment, rev_dir: Path) -> Propo
 def _preview_text(session: Session, rev_dir: Path, publish) -> str:
     if not any(p.kind == "directive" for p in session.pending):
         return ""
-    changed = build_preview(session, rev_dir, publish)
+    try:
+        changed = build_preview(session, rev_dir, publish)
+    except MissingBase as err:
+        return f"\n\nSin vista previa: {err}"
     shown = changed[:MAX_PREVIEW_LINES]
     more = len(changed) - len(shown)
     lines = "\n".join(f"· {c}" for c in shown) + (f"\n· (+{more} más)" if more > 0 else "")

@@ -160,6 +160,10 @@ def record_decision(
             entry["by"] = by
     if signing:
         entry["signing"] = True  # approved by the sign-off, not one by one
+    if action == "approve" and before is not None:
+        # What was approved: replayed later, a different value (a directive retired since) is
+        # not approved by this decision.
+        entry["approved"] = {"value": before.get("value"), "unit": before.get("unit")}
     if note is not None:
         entry["note"] = note
     if not entry.get("note"):
@@ -248,7 +252,36 @@ def inherit_review(eq: Equipment, previous: Equipment, decisions: dict[str, dict
     return eq
 
 
-def apply_review(eq: Equipment, decisions: dict[str, dict]) -> Equipment:
+def _approved(path: str, decision: dict, log: list[dict]) -> dict | None:
+    """The value an approval was given to: kept in the decision, or, for approvals saved before
+    it was, in the log entry of that same decision. None when neither says (older than the log)."""
+    if "approved" in decision:
+        return decision["approved"]
+    for entry in reversed(log):
+        same = entry["path"] == path and entry["action"] == "approve"
+        if same and entry["at"] == decision["at"] and entry.get("before") is not None:
+            return {"value": entry["before"].get("value"), "unit": entry["before"].get("unit")}
+    return None
+
+
+def _stale(current: Value, approved: dict) -> Value:
+    """An approval of another value: the value stays a draft and goes back to the engineer."""
+    was = f"{approved['value']} {approved['unit']}" if approved["unit"] else f"{approved['value']}"
+    current.review = "draft"
+    check = f"{RECHECK_CHECK} this revision: approved as {was}"
+    if check not in current.checks:
+        current.checks = [*current.checks, check]
+    return current
+
+
+def apply_review(
+    eq: Equipment, decisions: dict[str, dict], log: list[dict] | None = None
+) -> Equipment:
+    """Apply the engineer's decisions. An approval only approves the value it was given to
+    (`approved`, or its log entry): replayed on another value it leaves that one a draft, queued,
+    saying what was approved. An approval with no record of its value (older than the log)
+    approves the current value, as before."""
+    log = log or []
     for path, decision in decisions.items():
         if decision["action"] == "note":
             continue
@@ -259,6 +292,13 @@ def apply_review(eq: Equipment, decisions: dict[str, dict]) -> Equipment:
             continue
         current = get_value(eq, path) or Value()
         if decision["action"] == "approve":
+            approved = _approved(path, decision, log)
+            if approved is not None and (current.value, current.unit) != (
+                approved["value"],
+                approved["unit"],
+            ):
+                set_value(eq, path, _stale(current, approved))
+                continue
             current.review = "approved"
             current.checks = [c for c in current.checks if not c.startswith(ENGINEER_CHECKS)]
             set_value(eq, path, current)

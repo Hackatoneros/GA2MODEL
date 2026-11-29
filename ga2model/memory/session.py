@@ -27,11 +27,19 @@ from pydantic import BaseModel, Field
 from ga2model.config import MEMORY_DIR
 from ga2model.memory.contract import Card
 from ga2model.memory.episodes import Directive, Episode, MemoryStore, Scope
+from ga2model.memory.rules import propose as propose_rule
 from ga2model.memory.wiki import Evidence, Rejected, Wiki, WikiEntry
 from ga2model.schema import Equipment, iter_values
+from ga2model.snapshot import load_base, published_revisions
 from ga2model.versioning import commit_decision
 
 SESSIONS = "sessions"
+# What a confirmed note does, said to the engineer: it never changes the values already published.
+NOTE_SAVED = (
+    "saved; the current values do not change: notes are read only by a new extraction with "
+    "--reader rules+words"
+)
+NOTE_INACTIVE = "kept for a person to review; not used by any reader"
 PREVIEW = "_preview"
 EQUIPMENT_FILE = "equipment.json"
 
@@ -101,9 +109,21 @@ def _values(eq: Equipment) -> dict[str, object]:
 
 
 def build_preview(session: Session, rev_dir: Path, publish) -> list[str]:
-    """Rebuild the revision with the pending directives into the preview folder; return the
-    values that change. `publish` is ga2model.pipeline.publish (passed in to avoid a cycle)."""
+    """Rebuild the revision from its base snapshot with the active and the pending directives
+    into the preview folder; return the values that change against the published model. The
+    snapshot and the real outputs are only read. `publish` is ga2model.pipeline.publish (passed in
+    to avoid a cycle). MissingBase when the revision predates snapshots."""
     real = Equipment.model_validate_json((rev_dir / EQUIPMENT_FILE).read_text())
+    base = load_base(rev_dir)
+    revs = published_revisions(rev_dir.parent)
+    index = revs.index(rev_dir.name)
+    previous = (
+        Equipment.model_validate_json(
+            (rev_dir.parent / revs[index - 1] / EQUIPMENT_FILE).read_text()
+        )
+        if index
+        else None
+    )
     out = preview_dir(rev_dir, session)
     shutil.rmtree(out, ignore_errors=True)
     store = MemoryStore(out / "memory")
@@ -112,16 +132,19 @@ def build_preview(session: Session, rev_dir: Path, publish) -> list[str]:
     for proposal in session.pending:
         if proposal.kind == "directive":
             store.save(_episode(session, proposal, "active"))
-    issues = publish(real.model_copy(deep=True), out, memory=store, review_dir=rev_dir)
+    issues = publish(base, out, previous, memory=store, review_dir=rev_dir)
     preview = Equipment.model_validate_json((out / EQUIPMENT_FILE).read_text())
     before, after = _values(real), _values(preview)
     changed = [f"{p}: {before.get(p)!r} -> {v!r}" for p, v in after.items() if before.get(p) != v]
     return changed + [f"IFC: {i}" for i in issues]
 
 
-def confirm(session: Session, rev_dir: Path, page_texts: list[str], publish) -> list[str]:
-    """The engineer validated the preview: send every proposal where it belongs."""
+def confirm(session: Session, rev_dir: Path, page_texts: list[str], republish) -> list[str]:
+    """The engineer validated the preview: send every proposal where it belongs, then rebuild the
+    outputs with `republish(rev_dir)` (ga2model.pipeline.republish_from: this revision and the
+    later ones from their base snapshots, commits and deltas; it returns the IFC issues)."""
     store, wiki, result = MemoryStore(), Wiki(), []
+    aliases: list[tuple[Proposal, WikiEntry]] = []  # validated labels: candidate rules below
     for proposal in session.pending:
         if proposal.kind == "directive":
             episode = store.save(_episode(session, proposal, "active"))
@@ -145,10 +168,14 @@ def confirm(session: Session, rev_dir: Path, page_texts: list[str], publish) -> 
             ]
             try:
                 stored = wiki.admit(entry, page_texts)
-                result.append(f"wiki {stored.id}: {stored.status} ({stored.type} {stored.key})")
+                said = NOTE_SAVED if stored.status == "validated" else NOTE_INACTIVE
+                if stored.status == "validated" and stored.type == "label_alias":
+                    aliases.append((proposal, stored))
+                line = f"wiki {stored.id}: {stored.status} ({stored.type} {stored.key})"
+                result.append(f"{line}: {said}")
             except Rejected as err:
                 result.append(f"wiki rejected: {err}")
-    commit_decision(
+    decision = commit_decision(
         rev_dir.parent,
         session.revision,
         {
@@ -159,8 +186,15 @@ def confirm(session: Session, rev_dir: Path, page_texts: list[str], publish) -> 
             "knowledge_version": wiki.version(),
         },
     )
-    real = Equipment.model_validate_json((rev_dir / EQUIPMENT_FILE).read_text())
-    issues = publish(real, rev_dir)
+    for proposal, stored in aliases:
+        source = {"from": "chat", "decision": decision["commit"], "episode": session.id,
+                  "quote": proposal.card.quote if proposal.card else stored.quote}  # fmt: skip
+        evidence = [
+            {"tag": e.tag, "revision": e.revision, "document": e.document} for e in stored.evidence
+        ]
+        for label in stored.triggers:
+            result.append(propose_rule(stored.key, label, source, evidence)[1])
+    issues = republish(rev_dir)
     shutil.rmtree(rev_dir / PREVIEW / session.id, ignore_errors=True)
     session.status, session.result = "confirmed", result + [f"IFC: {i}" for i in issues]
     return session.result

@@ -15,9 +15,17 @@ from ga2model.extract.units import normalize
 from ga2model.ifc.mesh import tessellate
 from ga2model.ingest import discover
 from ga2model.memory import agent, postmortem
-from ga2model.memory.session import Session, Sessions, build_preview, confirm, discard, preview_dir
-from ga2model.pipeline import EQUIPMENT_FILE, IFC_FILE, publish, write_delta
-from ga2model.versioning import commit
+from ga2model.memory.session import (
+    NOTE_SAVED,
+    Session,
+    Sessions,
+    build_preview,
+    confirm,
+    discard,
+    preview_dir,
+)
+from ga2model.pipeline import EQUIPMENT_FILE, IFC_FILE, publish, republish_from
+from ga2model.snapshot import MissingBase, published_revisions, require_bases
 
 router = APIRouter()
 CONFIRM_WORDS = {"CONFIRMADO", "CONFIRMAR", "CONFIRMO", "CONFIRMED", "CONFIRM"}
@@ -76,16 +84,27 @@ def confirm_session(tag: str, rev: str, session_id: str) -> dict:
     session = _load(sessions, session_id, tag, rev)
     if session.status != "open" or not session.pending:
         raise HTTPException(400, "nothing to confirm in this session")
-    confirm(session, out, agent.page_texts(tag, rev), publish)
-    sessions.save(session)
-    commit(out.parent, rev)
-    postmortem.trigger(OUTPUTS_DIR)  # a rules agent learns from the confirmed changes
+    revs = published_revisions(out.parent)
+    try:  # nothing is stored when the outputs cannot be rebuilt from their snapshots
+        require_bases(out.parent, revs[revs.index(rev) :])
+    except MissingBase as err:
+        raise HTTPException(409, str(err)) from err
     docs = discover(DATA_DIR).get(tag)
-    revs = sorted(p.name for p in out.parent.iterdir() if (p / EQUIPMENT_FILE).exists())
-    if docs is not None:
-        for old_rev, new_rev in zip(revs, revs[1:], strict=False):
-            write_delta(out.parent, old_rev, new_rev, docs)
-    return _state(session, "Cambios confirmados y guardados.")
+    confirm(
+        session,
+        out,
+        agent.page_texts(tag, rev),
+        lambda rev_dir: republish_from(rev_dir.parent, rev_dir.name, docs),
+    )
+    sessions.save(session)
+    postmortem.trigger(OUTPUTS_DIR)  # a rules agent learns from the confirmed changes
+    reply = "Cambios confirmados y guardados."
+    if any(NOTE_SAVED in line for line in session.result):
+        reply += (
+            " La nota queda guardada, pero no cambia los valores actuales: solo la usa una"
+            " extracción nueva con --reader rules+words."
+        )
+    return _state(session, reply)
 
 
 @router.post("/api/{tag}/{rev}/chat/{session_id}/discard")
@@ -103,5 +122,8 @@ def preview_meshes(tag: str, rev: str, session_id: str) -> list[dict]:
     session = _load(Sessions(), session_id, tag, rev)
     ifc = preview_dir(out, session) / IFC_FILE
     if not ifc.exists():
-        build_preview(session, out, publish)
+        try:
+            build_preview(session, out, publish)
+        except MissingBase as err:
+            raise HTTPException(409, str(err)) from err
     return [m.__dict__ for m in tessellate(ifc)] if ifc.exists() else []

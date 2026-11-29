@@ -21,12 +21,11 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from ga2model.config import DATA_DIR, OUTPUTS_DIR
-from ga2model.extract.reconcile import refresh_derived
 from ga2model.geometry import build_parts
 from ga2model.ifc.mesh import tessellate
 from ga2model.ingest import discover, render_evidence
 from ga2model.memory import postmortem
-from ga2model.pipeline import EQUIPMENT_FILE, IFC_FILE, load_equipment, publish, write_delta
+from ga2model.pipeline import EQUIPMENT_FILE, IFC_FILE, load_equipment, republish_from
 from ga2model.review import (
     add_record,
     changed_after_signoff,
@@ -37,8 +36,8 @@ from ga2model.review import (
     review_queue,
     undo_decision,
 )
-from ga2model.schema import Delta, Value, get_value, iter_values, set_value
-from ga2model.versioning import commit
+from ga2model.schema import Delta, Value, get_value, iter_values
+from ga2model.snapshot import MissingBase, require_bases
 from viewer.chat_api import router as chat_router
 from viewer.home_api import router as home_router
 from viewer.insight_api import router as insight_router
@@ -256,21 +255,23 @@ def _docs(tag: str):
     return docs
 
 
-def _regenerate(tag: str, rev: str, out: Path, eq, docs) -> dict:
-    """Publish this revision with its decisions, the later ones against it, and every delta."""
+def _require_base(out: Path) -> None:
+    """Before writing any decision: this revision and the later ones can be rebuilt from their
+    base snapshots (outputs older than the snapshots must be extracted again)."""
     revs = _revisions(out.parent)
-    index = revs.index(rev)
-    previous = load_equipment(out.parent / revs[index - 1]) if index else None
-    publish(eq, out, previous)
-    commit(out.parent, rev)
-    previous = load_equipment(out)
-    for following in revs[index + 1 :]:
-        directory = out.parent / following
-        publish(load_equipment(directory), directory, previous)
-        commit(out.parent, following)
-        previous = load_equipment(directory)
-    for old_rev, new_rev in zip(revs, revs[1:], strict=False):
-        write_delta(out.parent, old_rev, new_rev, docs)
+    try:
+        require_bases(out.parent, revs[revs.index(out.name) :])
+    except MissingBase as err:
+        raise HTTPException(409, str(err)) from err
+
+
+def _regenerate(tag: str, rev: str, out: Path, docs) -> dict:
+    """Rebuild this revision and the later ones from their base snapshots with today's memory and
+    decisions, commit them and write every delta."""
+    try:
+        republish_from(out.parent, rev, docs)
+    except MissingBase as err:
+        raise HTTPException(409, str(err)) from err
     return equipment(tag, rev)
 
 
@@ -281,8 +282,10 @@ def review(tag: str, rev: str, decision: Decision) -> dict:
     if decision.action not in ACTIONS:
         raise HTTPException(400, f"action must be one of {', '.join(ACTIONS)}")
     docs = _docs(tag)
+    _require_base(out)
     if decision.action == "undo":
-        return _regenerate(tag, rev, out, _undo(out, eq, decision), docs)
+        _undo(out, decision)
+        return _regenerate(tag, rev, out, docs)
     decides = decision.action in ("approve", "correct")
     current = get_value(eq, decision.path)
     value = _coerce(decision.path, current, decision.value) if decides else None
@@ -297,22 +300,20 @@ def review(tag: str, rev: str, decision: Decision) -> dict:
     )
     if decides:
         postmortem.trigger(OUTPUTS_DIR)  # learns from the decision in the background
-    return _regenerate(tag, rev, out, eq, docs)
+    return _regenerate(tag, rev, out, docs)
 
 
 def _dump(value: Value | None) -> dict | None:
     return value.model_dump() if value is not None else None
 
 
-def _undo(out: Path, eq, decision: Decision):
-    """Take the last decision on a value back and put the value as it stood before it."""
-    undone = undo_decision(out, decision.path, decision.by)
-    if undone is None:
+def _undo(out: Path, decision: Decision) -> None:
+    """Take the last decision on a value back. review.json returns to what it held before; the
+    rebuild from the base snapshot then gives the value (and what is derived from it) as it is
+    without that decision. The logged `before` is not put back: it could hold the value of a
+    directive retired since."""
+    if undo_decision(out, decision.path, decision.by) is None:
         raise HTTPException(400, "nothing to undo here: this decision is older than the record")
-    if undone["before"] is not None:
-        set_value(eq, decision.path, Value.model_validate(undone["before"]))
-    # A correction may have moved values calculated from it: work them out again.
-    return refresh_derived(eq) if undone["action"] == "correct" else eq
 
 
 def _guessed(value) -> bool:
@@ -339,10 +340,11 @@ def validate(tag: str, rev: str, validation: Validation) -> dict:
     if unread:
         raise HTTPException(400, f"nothing read to approve for {', '.join(unread)}: fill it in")
     docs = _docs(tag)
+    _require_base(out)
     for path in validation.paths:
         before = _dump(get_value(eq, path))
         record_decision(out, path, "approve", None, validation.by, before=before)
-    return _regenerate(tag, rev, out, eq, docs)
+    return _regenerate(tag, rev, out, docs)
 
 
 class Signature(BaseModel):
@@ -390,6 +392,7 @@ def sign(tag: str, rev: str, signature: Signature) -> dict:
     if marked:
         raise HTTPException(400, f"marked as wrong: {', '.join(marked)}")
     docs = _docs(tag)
+    _require_base(out)
     rest = [path for path, value in iter_values(eq) if value.known and value.review == "draft"]
     for path in rest:
         before = _dump(get_value(eq, path))
@@ -398,4 +401,4 @@ def sign(tag: str, rev: str, signature: Signature) -> dict:
     add_record(
         out.parent, "signoff", rev, by, comment=signature.comment or None, rest=len(rest), **counts
     )
-    return _regenerate(tag, rev, out, eq, docs)
+    return _regenerate(tag, rev, out, docs)

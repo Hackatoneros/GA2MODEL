@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from ga2model.config import OUTPUTS_DIR
+from ga2model.extract.learned import all_rules
 from ga2model.memory.wiki import Wiki
 from ga2model.schema import Equipment, get_value
 from ga2model.versioning.store import (
@@ -169,6 +170,27 @@ def cmd_why(args) -> int:
         print(f"  read with note {note}: {entry.statement if entry else '(deleted)'}")
         for evidence in entry.evidence if entry else []:
             _print_decision(log, _decision(log, lambda e, ev=evidence: e["session"] == ev.episode))
+    rules = {r["id"]: r for r in all_rules()}
+    for ref in sorted({s.rule for s in value.sources if s.rule}):
+        found = True
+        rule_id, _, version = ref.partition("@")
+        rule = rules.get(rule_id)
+        if rule is None:
+            print(f"  read by learned rule {ref}: no longer in the rules file")
+            continue
+        print(f"  read by learned rule {rule_id} (rules file version {version}): {rule['field']} "
+              f"from {rule['label']!r}, {rule['status']}, approved by {rule.get('approved_by')} "
+              f"on {rule.get('approved_at')}")  # fmt: skip
+        source = rule.get("source", {})
+        for evidence in rule.get("evidence", []):
+            origin = read_log(_tag_dir(evidence["tag"]))
+            wanted = source.get("decision")
+            made = _decision(origin, lambda e, wanted=wanted: e["commit"] == wanted)
+            if made:
+                _print_decision(origin, made)
+                break
+        else:  # the decision commit is not in these outputs: the rule keeps the words
+            print(f"    engineer said \u201c{source.get('quote', '')[:200]}\u201d")
     if not found:
         print("  no agentic decision: read from the documents (see `blame`)")
     return 0
