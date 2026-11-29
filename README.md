@@ -261,7 +261,7 @@ dataset, the agents, the evaluation, how we worked) is in the
 
 <p align="center">
   <a href="https://hackatoneros.github.io/ga2model-demo/video.html"><img src="docs/img/video-teaser.gif" alt="Demo video: click to watch it whole" width="560"></a>
-  <br><a href="https://hackatoneros.github.io/ga2model-demo/video.html"><b>▶ Watch the full demo video</b></a> <sub>(1:48, captions in Spanish)</sub>
+  <br><a href="https://hackatoneros.github.io/ga2model-demo/video.html"><b>▶ Watch the full demo video</b></a> <sub>(0:53)</sub>
 </p>
 
 ## Stack
