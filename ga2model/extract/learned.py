@@ -28,6 +28,12 @@ def _load() -> tuple[list[dict], str]:
     return json.loads(raw).get("rules", []), hashlib.sha256(raw).hexdigest()[:12]
 
 
+def reload() -> None:
+    """Read the file again (after approving or retiring a rule in this process). The labels
+    the vocabulary was built with change on the next start, as an extraction does."""
+    _load.cache_clear()
+
+
 def all_rules() -> list[dict]:
     """Every rule in the file, active and retired (kept for the record)."""
     return _load()[0]
