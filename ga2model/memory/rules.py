@@ -188,53 +188,135 @@ def _read_field(out: Path, tag: str, rev: str, field: str) -> dict | None:
     return node or None
 
 
-def _example(rule: Rule, envs: dict[str, dict], work: Path) -> dict:
+class _Findings:
+    """What the gate found. `failures`: the rule was measured and is wrong, or something fails
+    only with it (it becomes `failed`). `problems`: the evaluation could not be trusted (a crash
+    or a gap on the baseline side, lint, nothing scored): the rule stays a candidate."""
+
+    def __init__(self) -> None:
+        self.failures: list[str] = []
+        self.problems: list[str] = []
+
+    def side(self, side: str, text: str) -> None:
+        if side == "candidate":
+            self.failures.append(f"with the rule: {text}")
+        else:
+            self.problems.append(f"without the rule: {text}")
+
+
+def _example(rule: Rule, envs: dict[str, dict], work: Path, found: _Findings) -> dict:
     """The feedback's own drawings, extracted with and without the rule."""
-    found = {}
+    examples = {}
     for e in rule.evidence:
         name = f"{e['tag']} {e['revision']}"
         reads = {}
         for side, env in envs.items():
             out = work / f"example_{side}"
             args = ["-m", "ga2model.pipeline", "--tag", e["tag"], "--rev", e["revision"]]
-            _run([*args, "--reader", "rules", "--critic", "off", "--out", str(out)], env)
+            done = _run([*args, "--reader", "rules", "--critic", "off", "--out", str(out)], env)
+            if done.returncode != 0 or not (out / e["tag"] / e["revision"] / "base.json").exists():
+                found.side(side, f"the extraction of {name} failed (exit {done.returncode})")
             reads[side] = _read_field(out, e["tag"], e["revision"], rule.field)
         after = reads["candidate"] or {}
         by_rule = any(str(s.get("rule", "")).startswith(rule.id) for s in after.get("sources", []))
-        found[name] = {
+        examples[name] = {
             "before": (reads["baseline"] or {}).get("value"),
             "after": after.get("value"),
             "read_by_rule": by_rule,
         }
-    return found
+    return examples
 
 
-def _check(envs: dict[str, dict], work: Path) -> list[str]:
-    """New BROKEN lines of eval.check (hand-read answers) with the rule against without it."""
-    out = work / "check"
-    _run(["-m", "eval.check", "--reader", "rules", "--out", str(out), "--save-baseline"],
-         envs["baseline"])  # fmt: skip
-    _run(["-m", "eval.check", "--reader", "rules", "--out", str(out)], envs["candidate"])
-    text = (out / "check.md").read_text(encoding="utf-8") if (out / "check.md").exists() else ""
-    return [line for line in text.splitlines() if "**BROKEN**" in line]
+def _check(envs: dict[str, dict], work: Path, found: _Findings) -> list[str]:
+    """eval.check (hand-read answers) with and without the rule, each in its own folder: the
+    fields that were right without the rule and are not with it (BROKEN)."""
+    results = {}
+    for side, env in envs.items():
+        out = work / f"check_{side}"
+        done = _run(["-m", "eval.check", "--reader", "rules", "--out", str(out)], env)
+        path = out / "results.json"
+        if done.returncode != 0 or not path.exists():
+            found.side(
+                side, f"eval.check failed (exit {done.returncode}, results: {path.exists()})"
+            )
+            continue
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not sum(len(entry["fields"]) for entry in data["tags"].values()):
+            found.problems.append(f"eval.check scored no field ({side})")
+            continue
+        results[side] = data["tags"]
+    if len(results) < 2:
+        return []
+    base, cand = results["baseline"], results["candidate"]
+    for key in sorted(set(base) - set(cand)):
+        found.side("candidate", f"eval.check did not score {key}")
+    for key in sorted(set(cand) - set(base)):
+        found.side("baseline", f"eval.check did not score {key}")
+    broken = []
+    for key in sorted(set(base) & set(cand)):
+        before = {f["path"]: f for f in base[key]["fields"]}
+        after = {f["path"]: f for f in cand[key]["fields"]}
+        for path in sorted(set(before) - set(after)):
+            found.side("candidate", f"eval.check did not score {key} {path}")
+        for path in sorted(set(before) & set(after)):
+            old, new = before[path], after[path]
+            if old["status"] != new["status"] and new["status"] != "ok":
+                broken.append(f"BROKEN {key} `{path}`: {old['status']} ({old['found']}) -> "
+                              f"{new['status']} ({new['found']})")  # fmt: skip
+    return broken
 
 
-def _compare(envs: dict[str, dict], work: Path) -> dict:
+def _truth_keys(report: dict) -> set[tuple[str, str, str]]:
+    """(tag, revision, path) of every truth field an eval.run report scored."""
+    return {
+        (res["tag"], rev, row["path"])
+        for res in report["truth"]
+        for rev, entry in res["revisions"].items()
+        for row in entry.get("rows", [])
+    }
+
+
+def _compare(envs: dict[str, dict], work: Path, found: _Findings) -> dict:
     """eval.run on the dev and held-out vessels with and without the rule, eval.compare's
-    verdicts: health metrics that got WORSE, truth fields REGRESSED, core values that changed."""
-    from eval.compare import compare_summary, compare_tags, compare_truth, compare_values
+    verdicts: health metrics that got WORSE, truth fields REGRESSED, core values that changed.
+    Every vessel and revision must be scored on both sides, without errors."""
+    from eval.compare import (
+        compare_summary,
+        compare_tags,
+        compare_truth,
+        compare_values,
+    )
     from eval.sets import EVAL_SETS
 
     tags = [tag for name in GATE_SETS for tag in EVAL_SETS[name]]
-    runs = {}
+    runs, reports = {}, {}
     for side, env in envs.items():
         label = f"gate-{side}"
-        _run(["-m", "eval.run", "--label", label, "--reader", "rules", "--tags", *tags], env)
-        found = sorted((work / "runs" / "eval" / "runs").glob(f"*_{label}"))
-        runs[side] = found[-1] if found else None
-    if not all(runs.values()):
-        return {"error": "eval.run produced no run"}
-    a, b = (json.loads((runs[s] / "report.json").read_text()) for s in ("baseline", "candidate"))
+        done = _run(["-m", "eval.run", "--label", label, "--reader", "rules", "--tags", *tags], env)
+        dirs = sorted((work / "runs" / "eval" / "runs").glob(f"*_{label}"))
+        if done.returncode != 0 or len(dirs) != 1 or not (dirs[0] / "report.json").exists():
+            found.side(side, f"eval.run failed (exit {done.returncode}, {len(dirs)} run folder(s))")
+            continue
+        report = json.loads((dirs[0] / "report.json").read_text(encoding="utf-8"))
+        errors = sorted(t for t, h in report["health"].items() if "error" in h)
+        absent = sorted(set(tags) - set(report["health"]))
+        if errors or absent:
+            found.side(side, f"eval.run failed on {', '.join(errors + absent)}")
+            continue
+        if not _truth_keys(report):
+            found.problems.append(f"eval.run scored no truth field ({side})")
+            continue
+        runs[side], reports[side] = dirs[0], report
+    if len(reports) < 2:
+        return {}
+    a, b = reports["baseline"], reports["candidate"]
+    for tag in tags:
+        lost = set(a["health"][tag]["revisions"]) - set(b["health"][tag]["revisions"])
+        if lost:
+            found.side("candidate", f"eval.run did not score {tag} {', '.join(sorted(lost))}")
+    unscored = sorted(_truth_keys(a) - _truth_keys(b))
+    if unscored:
+        found.side("candidate", f"{len(unscored)} truth field(s) not scored, as {unscored[0]}")
     lines = compare_summary(a, b) + compare_tags(a, b)
     return {
         "worse": [line for line in lines if "WORSE" in line],
@@ -258,8 +340,10 @@ def _missing_inputs(rule: Rule) -> list[str]:
 
 
 def gate(rule_id: str, store: RuleStore | None = None) -> Rule:
-    """Evaluate a candidate rule; it becomes `gated` (ready for approval) or `failed`, or stays a
-    candidate when the inputs the gate needs are missing. Nothing becomes active here."""
+    """Evaluate a candidate rule. It becomes `gated` (ready for approval) only when every step ran
+    cleanly on both sides and found nothing; `failed` when it was measured wrong or something
+    fails only with it; it stays a candidate when inputs are missing or the evaluation could not
+    be trusted (see _Findings). Nothing becomes active here."""
     store = store or RuleStore()
     rule = store.rules()[rule_id]
     if rule.status not in ("candidate", "failed"):
@@ -268,25 +352,24 @@ def gate(rule_id: str, store: RuleStore | None = None) -> Rule:
     if missing:
         rule.gate = {"result": "missing inputs", "missing": missing}
         return store.save(rule)
+    found = _Findings()
     with tempfile.TemporaryDirectory(prefix="rules-gate-") as tmp:
         work = Path(tmp)
         envs = {
             "baseline": _env(_rules_file(work / "baseline.json", None), work / "runs"),
             "candidate": _env(_rules_file(work / "candidate.json", rule), work / "runs"),
         }
-        example = _example(rule, envs, work)
-        broken = _check(envs, work)
-        compared = _compare(envs, work)
+        example = _example(rule, envs, work, found)
+        broken = _check(envs, work, found)
+        compared = _compare(envs, work, found)
         lint = _run(["-m", "ruff", "check", "."], envs["baseline"]).returncode == 0
     fixed = bool(example) and all(e["read_by_rule"] for e in example.values())
-    failures = [
-        *([] if fixed else ["the example behind the feedback is not read through the rule"]),
-        *broken,
-        *compared.get("worse", []),
-        *compared.get("regressed", []),
-        *([compared["error"]] if "error" in compared else []),
-        *([] if lint else ["lint fails"]),
-    ]
+    if not fixed:
+        found.failures.append("the example behind the feedback is not read through the rule")
+    if not lint:
+        found.problems.append("lint fails (the code, not the rule)")
+    found.failures += [*broken, *compared.get("worse", []), *compared.get("regressed", [])]
+    result = "failed" if found.failures else "could not evaluate" if found.problems else "passed"
     rule.gate = {
         "at": datetime.now(UTC).isoformat(timespec="seconds"),
         "against_rules": rules_version(),
@@ -294,10 +377,11 @@ def gate(rule_id: str, store: RuleStore | None = None) -> Rule:
         "check_broken": broken,
         "compare": compared,
         "lint": lint,
-        "result": "passed" if not failures else "failed",
-        "failures": failures,
+        "result": result,
+        "failures": found.failures,
+        "problems": found.problems,
     }
-    rule.status = "gated" if not failures else "failed"
+    rule.status = {"passed": "gated", "failed": "failed"}.get(result, "candidate")
     return store.save(rule)
 
 
